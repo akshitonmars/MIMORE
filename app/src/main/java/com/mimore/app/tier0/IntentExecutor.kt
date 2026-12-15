@@ -1,0 +1,123 @@
+package com.mimore.app.tier0
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class IntentExecutor @Inject constructor(
+    @ApplicationContext private val context: Context,
+) {
+    private val knownPackages = mapOf(
+        "zomato" to "com.application.zomato",
+        "swiggy" to "in.swiggy.android",
+        "whatsapp" to "com.whatsapp",
+        "blinkit" to "com.grofers.customerapp",
+        "zepto" to "com.zeptoconsumerapp",
+        "amazon" to "in.amazon.mShop.android.shopping",
+        "flipkart" to "com.flipkart.android",
+        "youtube" to "com.google.android.youtube",
+        "chrome" to "com.android.chrome",
+        "maps" to "com.google.android.apps.maps",
+        "gmail" to "com.google.android.gm",
+        "settings" to "com.android.settings",
+    )
+
+    fun resolvePackageFromText(goalOrAppName: String): String? {
+        val textLower = goalOrAppName.trim().lowercase()
+        if (textLower.isEmpty()) return null
+
+        // Direct package name match
+        if (textLower.contains('.') && !textLower.contains(' ')) {
+            if (context.packageManager.getLaunchIntentForPackage(goalOrAppName.trim()) != null) {
+                return goalOrAppName.trim()
+            }
+        }
+
+        // Known app name lookup
+        for ((keyword, pkg) in knownPackages) {
+            if (Regex("""\b${Regex.escape(keyword)}\b""").containsMatchIn(textLower)) {
+                return pkg
+            }
+        }
+
+        // Fallback query across installed launcher apps
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+        val activities = context.packageManager.queryIntentActivities(mainIntent, 0)
+        for (resolveInfo in activities) {
+            val label = resolveInfo.loadLabel(context.packageManager)?.toString()?.lowercase().orEmpty()
+            if (label.length >= 3 && textLower.contains(label)) {
+                return resolveInfo.activityInfo.packageName
+            }
+        }
+        return null
+    }
+
+    fun launchApp(appNameOrPackage: String): Boolean {
+        val pkg = if (appNameOrPackage.contains('.')) {
+            appNameOrPackage.trim()
+        } else {
+            resolvePackageFromText(appNameOrPackage) ?: return false
+        }
+
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return runCatching {
+            context.startActivity(launchIntent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun openDeepLink(uriString: String, targetPackage: String? = null): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            targetPackage?.takeIf { it.isNotBlank() }?.let(::setPackage)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun buildSharePdfIntent(
+        pdfUri: Uri,
+        targetPackage: String? = "com.whatsapp",
+        caption: String? = null,
+    ): Intent {
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, pdfUri)
+            if (!caption.isNullOrBlank()) {
+                putExtra(Intent.EXTRA_TEXT, caption)
+            }
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!targetPackage.isNullOrBlank()) {
+                setPackage(targetPackage)
+            }
+        }
+    }
+
+    fun launchSharePdf(
+        pdfUri: Uri,
+        targetPackage: String? = "com.whatsapp",
+        caption: String? = null,
+    ): Boolean {
+        val targeted = buildSharePdfIntent(pdfUri, targetPackage, caption)
+        val directSuccess = runCatching {
+            context.startActivity(targeted)
+            true
+        }.getOrDefault(false)
+        if (directSuccess) return true
+
+        val chooser = Intent.createChooser(buildSharePdfIntent(pdfUri, null, caption), "Send PDF").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching {
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+    }
+}

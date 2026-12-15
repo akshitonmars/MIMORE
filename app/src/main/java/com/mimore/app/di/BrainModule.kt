@@ -4,12 +4,12 @@ import com.mimore.app.brain.HttpTransport
 import com.mimore.app.brain.HudGateway
 import com.mimore.app.brain.OkHttpTransport
 import com.mimore.app.brain.StubHudGateway
-import com.mimore.app.brain.StubTaskLogSink
-import com.mimore.app.brain.StubTier0Gateway
 import com.mimore.app.brain.TaskLogSink
 import com.mimore.app.brain.Tier0Gateway
+import com.mimore.app.data.db.RoomTaskLogSink
 import com.mimore.app.data.prefs.RouterConfigSource
 import com.mimore.app.data.prefs.SecurePreferences
+import com.mimore.app.tier0.DefaultTier0Gateway
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -30,7 +30,7 @@ abstract class BrainModule {
 
     @Binds
     @Singleton
-    abstract fun bindTier0Gateway(impl: StubTier0Gateway): Tier0Gateway
+    abstract fun bindTier0Gateway(impl: DefaultTier0Gateway): Tier0Gateway
 
     @Binds
     @Singleton
@@ -38,5 +38,5 @@ abstract class BrainModule {
 
     @Binds
     @Singleton
-    abstract fun bindTaskLogSink(impl: StubTaskLogSink): TaskLogSink
+    abstract fun bindTaskLogSink(impl: RoomTaskLogSink): TaskLogSink
 }
