@@ -3,12 +3,12 @@ package com.mimore.app.di
 import com.mimore.app.brain.HttpTransport
 import com.mimore.app.brain.HudGateway
 import com.mimore.app.brain.OkHttpTransport
-import com.mimore.app.brain.StubHudGateway
 import com.mimore.app.brain.TaskLogSink
 import com.mimore.app.brain.Tier0Gateway
 import com.mimore.app.data.db.RoomTaskLogSink
 import com.mimore.app.data.prefs.RouterConfigSource
 import com.mimore.app.data.prefs.SecurePreferences
+import com.mimore.app.overlay.FloatingHudManager
 import com.mimore.app.tier0.DefaultTier0Gateway
 import dagger.Binds
 import dagger.Module
@@ -34,7 +34,7 @@ abstract class BrainModule {
 
     @Binds
     @Singleton
-    abstract fun bindHudGateway(impl: StubHudGateway): HudGateway
+    abstract fun bindHudGateway(impl: FloatingHudManager): HudGateway
 
     @Binds
     @Singleton
