@@ -1,0 +1,3 @@
+# Copy to local.properties (gitignored). Never store provider API keys in this repo.
+# sdk.dir=/path/to/Android/sdk
+# mimore.backend.url=https://your-mimore-backend.vercel.app

@@ -6,7 +6,8 @@ import javax.inject.Singleton
 
 /**
  * Aggressively strips non-interactive layout wrappers from an Accessibility tree,
- * applies mandatory PII redaction, and compacts the screen under ~800 tokens.
+ * applies mandatory PII redaction, detects loading states, and compacts the
+ * screen under ~850 tokens with a volatile-digit-resistant structural fingerprint.
  */
 @Singleton
 class UiTreePruner @Inject constructor(
@@ -43,6 +44,7 @@ class UiTreePruner @Inject constructor(
                 nodeTargets = emptyMap(),
                 compactText = "PKG:unknown\nEMPTY_SCREEN",
                 screenHash = sha256("EMPTY_SCREEN"),
+                structuralFingerprint = sha256("EMPTY_SCREEN"),
                 clickableCount = 0,
                 estimatedTokens = 4,
             )
@@ -50,9 +52,37 @@ class UiTreePruner @Inject constructor(
 
         val redactedRoot = piiRedactor.redactNode(root)
         val candidates = mutableListOf<CandidateNode>()
-        collectRelevantNodes(redactedRoot, candidates)
+        var hasProgressSpinner = false
 
-        // Prioritize interactive controls first while preserving visual order within budget.
+        fun scan(node: RawUiNode) {
+            if (!node.isVisibleToUser) return
+            val shortCls = shortenClassName(node.className)
+            if (shortCls.contains("ProgressBar", ignoreCase = true) ||
+                shortCls.contains("CircularProgress", ignoreCase = true)
+            ) {
+                hasProgressSpinner = true
+            }
+            if (!node.bounds.isValidArea) return
+
+            val hasText = !node.text.isNullOrBlank()
+            val hasDesc = !node.contentDescription.isNullOrBlank()
+            val hasHint = !node.hintText.isNullOrBlank()
+            val isInteractive = node.isClickable || node.isEditable || node.isScrollable || node.isCheckable
+            val isPureWrapper = shortCls in wrapperClasses && !isInteractive && !hasText && !hasDesc && !hasHint
+
+            if (!isPureWrapper && (isInteractive || hasText || hasDesc || hasHint)) {
+                candidates += CandidateNode(
+                    raw = node,
+                    shortClass = shortCls,
+                    isInteractive = isInteractive,
+                )
+            }
+            for (child in node.children) {
+                scan(child)
+            }
+        }
+        scan(redactedRoot)
+
         val limitedCandidates = if (candidates.size > maxNodes) {
             val interactive = candidates.filter { it.isInteractive }
             val passive = candidates.filterNot { it.isInteractive }
@@ -67,9 +97,11 @@ class UiTreePruner @Inject constructor(
         val prunedNodes = mutableListOf<PrunedUiNode>()
         val targets = linkedMapOf<Int, NodeTarget>()
         val lineBuilder = StringBuilder("PKG:${redactedRoot.packageName}\n")
+        val structureBuilder = StringBuilder(redactedRoot.packageName).append('|')
 
         var nextId = 1
         var clickableCount = 0
+        var hasLoadingCopy = false
 
         for (candidate in limitedCandidates) {
             val nodeId = nextId++
@@ -77,6 +109,8 @@ class UiTreePruner @Inject constructor(
                 if (candidate.raw.isClickable) add("click")
                 if (candidate.raw.isEditable) add("edit")
                 if (candidate.raw.isScrollable) add("scroll")
+                if (!candidate.raw.isEnabled) add("disabled")
+                if (candidate.raw.isSelected) add("selected")
                 if (candidate.raw.isCheckable) {
                     add(if (candidate.raw.isChecked) "checked" else "unchecked")
                 }
@@ -89,6 +123,12 @@ class UiTreePruner @Inject constructor(
                 ?.substringAfterLast("/")
                 ?.takeIf { it.isNotBlank() && it.length <= 28 }
 
+            if (textSnippet?.contains("loading", ignoreCase = true) == true ||
+                textSnippet?.contains("fetching", ignoreCase = true) == true
+            ) {
+                hasLoadingCopy = true
+            }
+
             val pruned = PrunedUiNode(
                 nodeId = nodeId,
                 cls = candidate.shortClass,
@@ -100,6 +140,8 @@ class UiTreePruner @Inject constructor(
                 clickable = candidate.raw.isClickable,
                 editable = candidate.raw.isEditable,
                 scrollable = candidate.raw.isScrollable,
+                enabled = candidate.raw.isEnabled,
+                selected = candidate.raw.isSelected,
             )
 
             val formattedLine = formatCompactLine(pruned, flags)
@@ -107,7 +149,7 @@ class UiTreePruner @Inject constructor(
                 break
             }
 
-            if (pruned.clickable) clickableCount++
+            if (pruned.clickable && pruned.enabled) clickableCount++
             prunedNodes += pruned
             targets[nodeId] = NodeTarget(
                 nodeId = nodeId,
@@ -118,6 +160,14 @@ class UiTreePruner @Inject constructor(
                 className = candidate.raw.className,
             )
             lineBuilder.append(formattedLine).append('\n')
+
+            // Build structural signature ignoring transient numeric counters/timestamps.
+            structureBuilder
+                .append(pruned.cls).append(':')
+                .append(pruned.resId ?: "").append(':')
+                .append(flags).append(':')
+                .append((pruned.text ?: pruned.desc ?: "").replace(Regex("""\d+"""), "#"))
+                .append(';')
         }
 
         val compactText = lineBuilder.toString().trimEnd()
@@ -127,37 +177,11 @@ class UiTreePruner @Inject constructor(
             nodeTargets = targets,
             compactText = compactText,
             screenHash = sha256(compactText),
+            structuralFingerprint = sha256(structureBuilder.toString()),
             clickableCount = clickableCount,
             estimatedTokens = (compactText.length + 3) / 4,
+            isLoading = (hasProgressSpinner || hasLoadingCopy) && clickableCount <= 2,
         )
-    }
-
-    private fun collectRelevantNodes(
-        node: RawUiNode,
-        out: MutableList<CandidateNode>,
-    ) {
-        if (!node.isVisibleToUser || !node.bounds.isValidArea) {
-            return
-        }
-
-        val shortCls = shortenClassName(node.className)
-        val hasText = !node.text.isNullOrBlank()
-        val hasDesc = !node.contentDescription.isNullOrBlank()
-        val hasHint = !node.hintText.isNullOrBlank()
-        val isInteractive = node.isClickable || node.isEditable || node.isScrollable || node.isCheckable
-        val isPureWrapper = shortCls in wrapperClasses && !isInteractive && !hasText && !hasDesc && !hasHint
-
-        if (!isPureWrapper && (isInteractive || hasText || hasDesc || hasHint)) {
-            out += CandidateNode(
-                raw = node,
-                shortClass = shortCls,
-                isInteractive = isInteractive,
-            )
-        }
-
-        for (child in node.children) {
-            collectRelevantNodes(child, out)
-        }
     }
 
     private fun formatCompactLine(node: PrunedUiNode, flags: String): String {
@@ -199,8 +223,8 @@ class UiTreePruner @Inject constructor(
     )
 
     companion object {
-        const val DEFAULT_MAX_NODES = 55
-        const val DEFAULT_MAX_CHARS = 3000 // ~750 tokens (< 800 tokens target)
+        const val DEFAULT_MAX_NODES = 60
+        const val DEFAULT_MAX_CHARS = 3200
         private const val MAX_TEXT_LEN = 80
         private const val MAX_DESC_LEN = 60
         private const val MAX_HINT_LEN = 40

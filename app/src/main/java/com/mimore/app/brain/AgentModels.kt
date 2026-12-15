@@ -10,7 +10,9 @@ enum class AgentActionType {
     SCROLL,
     BACK,
     HOME,
+    WAIT,
     OPEN_APP,
+    OPEN_SETTINGS,
     SHARE_FILE,
     ASK_USER,
     DONE,
@@ -24,7 +26,9 @@ enum class AgentActionType {
                 "scroll" -> SCROLL
                 "back" -> BACK
                 "home" -> HOME
+                "wait" -> WAIT
                 "open_app" -> OPEN_APP
+                "open_settings" -> OPEN_SETTINGS
                 "share_file" -> SHARE_FILE
                 "ask_user" -> ASK_USER
                 "done" -> DONE
@@ -46,18 +50,60 @@ data class SummaryCard(
 )
 
 @Serializable
+data class CapturedMemoryCandidate(
+    val title: String,
+    val content: String,
+    val category: String = "fact",
+    @SerialName("source_app")
+    val sourceApp: String = "",
+)
+
+@Serializable
 data class AgentDecision(
     val thought: String = "",
     val action: String = "ask_user",
     @SerialName("node_id")
     val nodeId: Int? = null,
+    @SerialName("x_pct")
+    val xPct: Float? = null,
+    @SerialName("y_pct")
+    val yPct: Float? = null,
     val text: String? = null,
+    val submit: Boolean = false,
     val direction: String? = null,
     @SerialName("summary_cards")
     val summaryCards: List<SummaryCard> = emptyList(),
+    @SerialName("captured_items")
+    val capturedItems: List<CapturedMemoryCandidate> = emptyList(),
 ) {
     val actionType: AgentActionType get() = AgentActionType.fromWire(action)
 }
+
+@Serializable
+data class InstalledAppHint(
+    val name: String,
+    val packageName: String,
+)
+
+@Serializable
+data class DeviceContextSnapshot(
+    @SerialName("foreground_package")
+    val foregroundPackage: String = "",
+    @SerialName("foreground_app")
+    val foregroundAppName: String = "",
+    @SerialName("installed_apps")
+    val installedApps: List<InstalledAppHint> = emptyList(),
+    @SerialName("battery_percent")
+    val batteryPercent: Int = -1,
+    @SerialName("network_online")
+    val isNetworkConnected: Boolean = true,
+    @SerialName("device_locked")
+    val isDeviceLocked: Boolean = false,
+    @SerialName("ime_visible")
+    val isImeVisible: Boolean = false,
+    @SerialName("library_capture_allowed")
+    val libraryCaptureAllowed: Boolean = false,
+)
 
 enum class PermissionLevel {
     LEVEL_1_READ,
@@ -77,6 +123,7 @@ sealed interface AgentRuntimeState {
         val statusLabel: String,
         val lastThought: String = "",
         val activeProvider: String = "",
+        val currentApp: String = "",
     ) : AgentRuntimeState
 
     data class WaitingConfirmation(
@@ -98,6 +145,7 @@ sealed interface AgentRuntimeState {
         val goal: String,
         val summary: String,
         val summaryCards: List<SummaryCard> = emptyList(),
+        val capturedCount: Int = 0,
     ) : AgentRuntimeState
 
     data class Cancelled(

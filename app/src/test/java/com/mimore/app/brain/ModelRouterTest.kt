@@ -1,7 +1,7 @@
 package com.mimore.app.brain
 
-import com.mimore.app.data.prefs.ModelRouterConfig
-import com.mimore.app.data.prefs.RouterConfigSource
+import com.mimore.app.data.prefs.AppPreferencesState
+import com.mimore.app.data.prefs.BackendConfigSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
@@ -12,158 +12,138 @@ import org.junit.Test
 
 class ModelRouterTest {
 
-    private class FakeConfigSource(initial: ModelRouterConfig) : RouterConfigSource {
+    private class FakeBackendConfigSource(initial: AppPreferencesState) : BackendConfigSource {
         private val flow = MutableStateFlow(initial)
-        override val configFlow: StateFlow<ModelRouterConfig> = flow
-        override fun currentConfig(): ModelRouterConfig = flow.value
-        override fun updateConfig(transform: (ModelRouterConfig) -> ModelRouterConfig) {
+        override val configFlow: StateFlow<AppPreferencesState> = flow
+        override fun currentConfig(): AppPreferencesState = flow.value
+        override fun updateConfig(transform: (AppPreferencesState) -> AppPreferencesState) {
             flow.value = transform(flow.value)
         }
     }
 
     private class FakeTransport(
-        private val handler: (url: String, jsonBody: String) -> HttpResult,
+        private val postHandler: (url: String, headers: Map<String, String>, jsonBody: String) -> HttpResult,
+        private val getHandler: (url: String, headers: Map<String, String>) -> HttpResult = { _, _ -> HttpResult(200, """{"ok":true}""") },
     ) : HttpTransport {
         val calledUrls = mutableListOf<String>()
-        override suspend fun postJson(
-            url: String,
-            headers: Map<String, String>,
-            jsonBody: String,
-        ): HttpResult {
+        val capturedHeaders = mutableListOf<Map<String, String>>()
+
+        override suspend fun getJson(url: String, headers: Map<String, String>): HttpResult {
             calledUrls += url
-            return handler(url, jsonBody)
+            capturedHeaders += headers
+            return getHandler(url, headers)
+        }
+
+        override suspend fun postJson(url: String, headers: Map<String, String>, jsonBody: String): HttpResult {
+            calledUrls += url
+            capturedHeaders += headers
+            return postHandler(url, headers, jsonBody)
         }
     }
 
     @Test
-    fun `routes fast xml steps to OpenAiCompatibleProvider and fails over on 429 to Gemini`() = runTest {
-        val config = FakeConfigSource(
-            ModelRouterConfig(
-                geminiApiKey = "gem-key",
-                fastBaseUrl = "https://api.groq.com/openai/v1/",
-                fastApiKey = "groq-key",
-                fastModel = "openai/gpt-oss-120b",
-                preferFastTextProvider = true,
+    fun `routes step through BackendProvider with client token header`() = runTest {
+        val config = FakeBackendConfigSource(
+            AppPreferencesState(
+                backendBaseUrl = "https://mimore-api.example.com",
+                clientAccessToken = "secret-token",
             ),
         )
-
-        val transport = FakeTransport { url, _ ->
-            if (url.contains("groq.com")) {
-                HttpResult(429, """{"error":"rate limit"}""")
-            } else {
+        val transport = FakeTransport(
+            postHandler = { _, _, _ ->
                 HttpResult(
                     200,
-                    """{"candidates":[{"content":{"parts":[{"text":"{\"thought\":\"Tap search bar\",\"action\":\"tap\",\"node_id\":1}"}]}}]}""",
+                    """{"providerUsed":"Groq (openai/gpt-oss-120b)","escalatedToVision":false,"decision":{"thought":"Tap search","action":"tap","node_id":3}}""",
                 )
-            }
-        }
+            },
+        )
 
         val router = ModelRouter(
             configSource = config,
-            geminiProvider = GeminiProvider(transport, config),
+            backendProvider = BackendProvider(transport, config),
             localEdgeProvider = LocalEdgeProvider(),
-            httpTransport = transport,
         )
 
-        val res = router.routeAndInfer(
+        val result = router.routeAndInfer(
             ModelRequest(
                 goal = "Search rasgulla",
                 step = 2,
                 maxSteps = 15,
-                prunedScreenText = "#1 EditText [click,edit] [0,0,100,40]",
+                prunedScreenText = "#3 EditText [click,edit] [0,0,100,40]",
             ),
         )
 
-        assertTrue(res.isSuccess)
-        val routed = res.getOrThrow()
-        assertEquals(2, transport.calledUrls.size)
-        assertTrue(transport.calledUrls[0].contains("groq.com"))
-        assertTrue(transport.calledUrls[1].contains("generativelanguage.googleapis.com"))
-        assertEquals("Gemini", routed.providerUsed)
-        assertNotNull(routed.failoverReason)
+        assertTrue(result.isSuccess)
+        val routed = result.getOrThrow()
+        assertEquals("https://mimore-api.example.com/api/v1/agent-step", transport.calledUrls.first())
+        assertEquals("secret-token", transport.capturedHeaders.first()["X-Mimore-Client-Token"])
+        assertEquals("Groq (openai/gpt-oss-120b)", routed.providerUsed)
         assertEquals(AgentActionType.TAP, routed.decision.actionType)
-        assertEquals(1, routed.decision.nodeId)
+        assertEquals(3, routed.decision.nodeId)
     }
 
     @Test
-    fun `escalates screenshot fallback directly to GeminiProvider`() = runTest {
-        val config = FakeConfigSource(
-            ModelRouterConfig(
-                geminiApiKey = "gem-key",
-                fastBaseUrl = "https://api.groq.com/openai/v1/",
-                fastApiKey = "groq-key",
-                fastModel = "openai/gpt-oss-120b",
-                preferFastTextProvider = true,
-            ),
-        )
-
-        val transport = FakeTransport { _, _ ->
-            HttpResult(
-                200,
-                """{"candidates":[{"content":{"parts":[{"text":"{\"thought\":\"Done comparing\",\"action\":\"done\",\"summary_cards\":[{\"title\":\"Bikanervala\",\"subtitle\":\"Rasgulla 2 pcs\",\"meta\":\"₹140 · 22 mins\"}]}"}]}}]}""",
-            )
-        }
-
-        val router = ModelRouter(
-            configSource = config,
-            geminiProvider = GeminiProvider(transport, config),
-            localEdgeProvider = LocalEdgeProvider(),
-            httpTransport = transport,
-        )
-
-        val res = router.routeAndInfer(
-            ModelRequest(
-                goal = "Check rasgulla prices",
-                step = 4,
-                maxSteps = 15,
-                prunedScreenText = "PKG:com.application.zomato",
-                screenshotJpegBytes = byteArrayOf(1, 2, 3),
-            ),
-        )
-
-        assertTrue(res.isSuccess)
-        val routed = res.getOrThrow()
-        assertEquals("Gemini", routed.providerUsed)
-        assertTrue(routed.escalatedToVision)
-        assertEquals(1, routed.decision.summaryCards.size)
-        assertEquals("Bikanervala", routed.decision.summaryCards.first().title)
-    }
-
-    @Test
-    fun `local edge stub returns NotImplemented and falls back to cloud`() = runTest {
-        val config = FakeConfigSource(
-            ModelRouterConfig(
-                geminiApiKey = "gem-key",
+    fun `local edge stub returns NotImplemented and falls back to BackendProvider`() = runTest {
+        val config = FakeBackendConfigSource(
+            AppPreferencesState(
+                backendBaseUrl = "https://mimore-api.example.com",
                 useLocalEdgeStub = true,
-                preferFastTextProvider = false,
             ),
         )
-
-        val transport = FakeTransport { _, _ ->
-            HttpResult(
-                200,
-                """{"candidates":[{"content":{"parts":[{"text":"{\"thought\":\"Scroll list\",\"action\":\"scroll\",\"direction\":\"down\"}"}]}}]}""",
-            )
-        }
+        val transport = FakeTransport(
+            postHandler = { _, _, _ ->
+                HttpResult(
+                    200,
+                    """{"providerUsed":"Gemini (gemini-2.5-flash)","escalatedToVision":true,"failoverReason":"Groq 429","decision":{"thought":"Done","action":"done","summary_cards":[{"title":"Haldiram","subtitle":"Rasgulla","meta":"₹160 · 20m"}]}}""",
+                )
+            },
+        )
 
         val router = ModelRouter(
             configSource = config,
-            geminiProvider = GeminiProvider(transport, config),
+            backendProvider = BackendProvider(transport, config),
             localEdgeProvider = LocalEdgeProvider(),
-            httpTransport = transport,
         )
 
-        val res = router.routeAndInfer(
+        val result = router.routeAndInfer(
             ModelRequest(
-                goal = "Scroll results",
+                goal = "Compare rasgulla",
                 step = 2,
                 maxSteps = 15,
-                prunedScreenText = "#1 RecyclerView [scroll] [0,0,1080,1920]",
+                prunedScreenText = "#1 TextView \"Haldiram\"",
             ),
         )
 
-        assertTrue(res.isSuccess)
-        assertEquals("Gemini", res.getOrThrow().providerUsed)
-        assertTrue(res.getOrThrow().failoverReason!!.contains("Phase 3"))
+        assertTrue(result.isSuccess)
+        val routed = result.getOrThrow()
+        assertEquals("Gemini (gemini-2.5-flash)", routed.providerUsed)
+        assertNotNull(routed.failoverReason)
+        assertTrue(routed.failoverReason!!.contains("Phase 3"))
+        assertTrue(routed.failoverReason!!.contains("Groq 429"))
+        assertEquals(1, routed.decision.summaryCards.size)
+    }
+
+    @Test
+    fun `health check parses server provider availability without exposing keys`() = runTest {
+        val config = FakeBackendConfigSource(
+            AppPreferencesState(backendBaseUrl = "https://mimore-api.example.com"),
+        )
+        val transport = FakeTransport(
+            postHandler = { _, _, _ -> HttpResult(500, "") },
+            getHandler = { _, _ ->
+                HttpResult(
+                    200,
+                    """{"ok":true,"version":"1.0.0","providers":{"gemini":true,"groq":true,"nvidia":true,"openrouter":false}}""",
+                )
+            },
+        )
+
+        val health = BackendProvider(transport, config).checkHealth()
+        assertTrue(health.isSuccess)
+        val body = health.getOrThrow()
+        assertTrue(body.ok)
+        assertTrue(body.providers.gemini)
+        assertTrue(body.providers.groq)
+        assertTrue(body.providers.nvidia)
     }
 }

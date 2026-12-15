@@ -2,6 +2,7 @@ package com.mimore.app.di
 
 import android.content.Context
 import androidx.room.Room
+import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.db.MimoreDatabase
 import com.mimore.app.data.db.TaskLogDao
 import com.mimore.app.data.db.VipRuleDao
@@ -25,7 +26,9 @@ object DatabaseModule {
             context,
             MimoreDatabase::class.java,
             "mimore_database.db",
-        ).build()
+        )
+            .fallbackToDestructiveMigration()
+            .build()
     }
 
     @Provides
@@ -33,4 +36,7 @@ object DatabaseModule {
 
     @Provides
     fun provideTaskLogDao(db: MimoreDatabase): TaskLogDao = db.taskLogDao()
+
+    @Provides
+    fun provideLibraryDao(db: MimoreDatabase): LibraryDao = db.libraryDao()
 }

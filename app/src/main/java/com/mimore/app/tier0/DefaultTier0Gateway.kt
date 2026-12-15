@@ -24,6 +24,15 @@ class DefaultTier0Gateway @Inject constructor(
         }
     }
 
+    override suspend fun openSettings(target: String): Tier0ActionOutcome {
+        val ok = intentExecutor.openSettingsScreen(target)
+        return if (ok) {
+            Tier0ActionOutcome(true, "Opened $target settings")
+        } else {
+            Tier0ActionOutcome(false, "Could not open '$target' settings")
+        }
+    }
+
     override suspend fun shareLocalFile(
         keywordOrPath: String,
         targetPackage: String?,

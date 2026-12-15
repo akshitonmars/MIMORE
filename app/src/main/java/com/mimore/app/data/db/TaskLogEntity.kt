@@ -26,7 +26,7 @@ data class TaskLogEntity(
 @Dao
 interface TaskLogDao {
     @Query("SELECT * FROM task_logs ORDER BY timestampMs DESC LIMIT :limit")
-    fun observeRecentLogs(limit: Int = 80): Flow<List<TaskLogEntity>>
+    fun observeRecentLogs(limit: Int = 250): Flow<List<TaskLogEntity>>
 
     @Insert
     suspend fun insert(log: TaskLogEntity): Long

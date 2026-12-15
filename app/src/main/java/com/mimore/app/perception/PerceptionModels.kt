@@ -33,6 +33,7 @@ data class RawUiNode(
     val isScrollable: Boolean = false,
     val isCheckable: Boolean = false,
     val isChecked: Boolean = false,
+    val isSelected: Boolean = false,
     val isPassword: Boolean = false,
     val isEnabled: Boolean = true,
     val isVisibleToUser: Boolean = true,
@@ -52,6 +53,8 @@ data class PrunedUiNode(
     val clickable: Boolean = false,
     val editable: Boolean = false,
     val scrollable: Boolean = false,
+    val enabled: Boolean = true,
+    val selected: Boolean = false,
 )
 
 data class NodeTarget(
@@ -69,8 +72,10 @@ data class PrunedScreen(
     val nodeTargets: Map<Int, NodeTarget>,
     val compactText: String,
     val screenHash: String,
+    val structuralFingerprint: String,
     val clickableCount: Int,
     val estimatedTokens: Int,
+    val isLoading: Boolean = false,
 ) {
     val isEmptyOrUnclickable: Boolean
         get() = nodes.isEmpty() || clickableCount == 0

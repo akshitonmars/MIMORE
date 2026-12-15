@@ -19,6 +19,24 @@ class OkHttpTransport @Inject constructor() : HttpTransport {
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    override suspend fun getJson(
+        url: String,
+        headers: Map<String, String>,
+    ): HttpResult = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
+            .url(url)
+            .get()
+        for ((key, value) in headers) {
+            builder.header(key, value)
+        }
+        client.newCall(builder.build()).execute().use { response ->
+            HttpResult(
+                statusCode = response.code,
+                body = response.body?.string().orEmpty(),
+            )
+        }
+    }
+
     override suspend fun postJson(
         url: String,
         headers: Map<String, String>,

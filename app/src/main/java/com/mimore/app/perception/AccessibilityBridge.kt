@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -145,6 +146,38 @@ class AccessibilityBridge @Inject constructor(
     fun getScreenDimensions(): Pair<Int, Int> {
         val metrics = service?.resources?.displayMetrics
         return (metrics?.widthPixels ?: 1080) to (metrics?.heightPixels ?: 2400)
+    }
+
+    fun isImeVisible(): Boolean {
+        val svc = service ?: return false
+        return runCatching {
+            svc.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        }.getOrDefault(false)
+    }
+
+    fun findFirstFocusedEditableNode(): AccessibilityNodeInfo? {
+        val root = service?.rootInActiveWindow ?: return null
+        fun walk(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+            if (depth > 30) return null
+            if (node.isEditable && node.isVisibleToUser && node.isFocused) return node
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                walk(child, depth + 1)?.let { return it }
+            }
+            return null
+        }
+        walk(root, 0)?.let { return it }
+
+        fun findAnyEditable(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+            if (depth > 30) return null
+            if (node.isEditable && node.isVisibleToUser) return node
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                findAnyEditable(child, depth + 1)?.let { return it }
+            }
+            return null
+        }
+        return findAnyEditable(root, 0)
     }
 
     private suspend fun dispatchGesture(

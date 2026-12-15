@@ -48,47 +48,76 @@ class ActionExecutor @Inject constructor(
         return ActionResult.Failed("Node #$nodeId not found or could not be tapped")
     }
 
-    suspend fun typeText(nodeId: Int, text: String): ActionResult {
+    suspend fun tapNormalizedCoordinates(xPct: Float, yPct: Float): ActionResult {
+        checkBlocked()?.let { return it }
+        val (width, height) = accessibilityBridge.getScreenDimensions()
+        val x = (xPct.coerceIn(0.02f, 0.98f) * width)
+        val y = (yPct.coerceIn(0.02f, 0.98f) * height)
+        val tapped = accessibilityBridge.dispatchTapGesture(x, y)
+        return if (tapped) {
+            ActionResult.Success("Tapped coordinates (${(xPct * 100).toInt()}%, ${(yPct * 100).toInt()}%)")
+        } else {
+            ActionResult.Failed("Coordinate tap failed at (${(xPct * 100).toInt()}%, ${(yPct * 100).toInt()}%)")
+        }
+    }
+
+    suspend fun typeText(nodeId: Int, text: String, submit: Boolean = false): ActionResult {
         checkBlocked()?.let { return it }
 
-        val node = accessibilityBridge.getLiveNode(nodeId)
+        var focusTarget = accessibilityBridge.getLiveNode(nodeId)
         val target = accessibilityBridge.lastPrunedScreen?.nodeTargets?.get(nodeId)
 
-        val focusTarget = node ?: run {
-            if (target != null && target.bounds.isValidArea) {
-                accessibilityBridge.dispatchTapGesture(
-                    target.bounds.centerX.toFloat(),
-                    target.bounds.centerY.toFloat(),
-                )
-                delay(180)
-                accessibilityBridge.getLiveNode(nodeId)
-            } else {
-                null
-            }
-        } ?: return ActionResult.Failed("Input node #$nodeId not found")
+        if (focusTarget == null && target != null && target.bounds.isValidArea) {
+            accessibilityBridge.dispatchTapGesture(
+                target.bounds.centerX.toFloat(),
+                target.bounds.centerY.toFloat(),
+            )
+            delay(250)
+            focusTarget = accessibilityBridge.getLiveNode(nodeId) ?: accessibilityBridge.findFirstFocusedEditableNode()
+        }
+
+        if (focusTarget == null) {
+            return ActionResult.Failed("Input node #$nodeId not found")
+        }
+
+        // If node is a clickable non-editable search container (common in food/e-commerce apps),
+        // tap it first to reveal the actual EditText screen, then locate the focused input.
+        if (!focusTarget.isEditable && findEditableChild(focusTarget) == null) {
+            performClickOrAncestor(focusTarget)
+            delay(420)
+            focusTarget = accessibilityBridge.findFirstFocusedEditableNode() ?: focusTarget
+        }
 
         focusTarget.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         performClickOrAncestor(focusTarget)
-        delay(120)
+        delay(150)
+
+        val editableNode = if (focusTarget.isEditable) {
+            focusTarget
+        } else {
+            findEditableChild(focusTarget) ?: accessibilityBridge.findFirstFocusedEditableNode()
+        }
+
+        if (editableNode == null) {
+            return ActionResult.Failed("No editable input ready for node #$nodeId")
+        }
 
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        val setOk = focusTarget.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (setOk) {
-            return ActionResult.Success("Entered text into node #$nodeId")
+        val setOk = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!setOk) {
+            return ActionResult.Failed("Failed to type text into node #$nodeId")
         }
 
-        // Some Compose / custom inputs reject SET_TEXT directly on wrapper; try child EditText.
-        val editableChild = findEditableChild(focusTarget)
-        if (editableChild != null) {
-            editableChild.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            if (editableChild.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-                return ActionResult.Success("Entered text into editable child of #$nodeId")
-            }
+        if (submit) {
+            delay(180)
+            editableNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
 
-        return ActionResult.Failed("Failed to type text into node #$nodeId")
+        return ActionResult.Success(
+            if (submit) "Typed '$text' and submitted" else "Typed '$text' into node #$nodeId",
+        )
     }
 
     suspend fun scroll(direction: ScrollDirection, nodeId: Int? = null): ActionResult {
@@ -160,8 +189,8 @@ class ActionExecutor @Inject constructor(
     }
 
     private fun findEditableChild(node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
-        if (depth > 5) return null
-        if (node.isEditable) return node
+        if (depth > 6) return null
+        if (node.isEditable && node.isVisibleToUser) return node
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             val match = findEditableChild(child, depth + 1)

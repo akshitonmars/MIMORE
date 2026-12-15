@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Mimore" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">#F8F7F4</item>
-        <item name="android:navigationBarColor">#F8F7F4</item>
+        <item name="android:statusBarColor">#F7F5F0</item>
+        <item name="android:navigationBarColor">#F7F5F0</item>
         <item name="android:windowLightStatusBar">true</item>
+    </style>
+
+    <style name="Theme.Mimore.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/mimore_paper_white</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_mimore_splash_mark</item>
+        <item name="postSplashScreenTheme">@style/Theme.Mimore</item>
     </style>
 </resources>

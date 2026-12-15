@@ -7,6 +7,21 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+import java.util.Properties
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use(::load)
+    }
+}
+
+fun resolveConfigValue(propertyKey: String, envKey: String): String {
+    val fromProps = localProperties.getProperty(propertyKey)?.trim().orEmpty()
+    val raw = fromProps.ifEmpty { System.getenv(envKey)?.trim().orEmpty() }
+    return raw.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
 android {
     namespace = "com.mimore.app"
     compileSdk = 34
@@ -16,10 +31,16 @@ android {
         applicationId = "com.mimore.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-mvp"
+        versionCode = 2
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField(
+            "String",
+            "MIMORE_BACKEND_URL",
+            "\"${resolveConfigValue("mimore.backend.url", "MIMORE_BACKEND_URL")}\"",
+        )
     }
 
     buildTypes {
@@ -58,6 +79,7 @@ android {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

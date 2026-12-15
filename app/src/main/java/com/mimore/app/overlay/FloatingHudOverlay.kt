@@ -1,28 +1,30 @@
 package com.mimore.app.overlay
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -31,6 +33,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mimore.app.brain.AgentRuntimeState
 import com.mimore.app.brain.SummaryCard
+import com.mimore.app.ui.components.EditorialStamp
+import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.theme.MimoreColors
 import com.mimore.app.ui.theme.MimoreTheme
 
@@ -44,313 +48,329 @@ fun FloatingHudOverlay(
     onOpenCardTarget: (SummaryCard) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var telemetryExpanded by remember { mutableStateOf(false) }
+
     MimoreTheme {
-        Column(
+        val isActiveRun = state is AgentRuntimeState.Running || state is AgentRuntimeState.WaitingConfirmation
+        val hasDrawer = state is AgentRuntimeState.WaitingConfirmation ||
+            state is AgentRuntimeState.Completed ||
+            state is AgentRuntimeState.PausedBlocked ||
+            state is AgentRuntimeState.Failed ||
+            (state is AgentRuntimeState.Running && telemetryExpanded)
+
+        Surface(
             modifier = Modifier
-                .widthIn(min = 240.dp, max = 336.dp)
+                .widthIn(min = 264.dp, max = 340.dp)
                 .pointerInput(Unit) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
                         onDrag(dragAmount.x, dragAmount.y)
                     }
                 },
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            color = MimoreColors.PaperWhite,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.5.dp, MimoreColors.InkBlack),
+            shadowElevation = 6.dp,
         ) {
-            CompactStatusPill(
-                state = state,
-                onKillSwitch = onKillSwitch,
-                onDismiss = onDismiss,
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Header instrument bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    MimorePorcupineMark(size = 22.dp)
 
-            when (state) {
-                is AgentRuntimeState.WaitingConfirmation -> {
-                    ConfirmationSheetCard(
-                        prompt = state.prompt,
-                        detail = state.detail,
-                        onConfirm = onConfirm,
-                        onCancel = onCancelConfirm,
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(enabled = state is AgentRuntimeState.Running) {
+                                telemetryExpanded = !telemetryExpanded
+                            },
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            text = headerCodeLine(state),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MimoreColors.InkBlack,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = headerSubLine(state),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MimoreColors.GraphiteGray,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (state is AgentRuntimeState.Running) {
+                        EditorialStamp(
+                            text = if (telemetryExpanded) "-" else "+",
+                            onClick = { telemetryExpanded = !telemetryExpanded },
+                        )
+                    }
+
+                    Surface(
+                        color = MimoreColors.InkBlack,
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.clickable {
+                            if (isActiveRun) onKillSwitch() else onDismiss()
+                        },
+                    ) {
+                        Text(
+                            text = if (isActiveRun) "STOP" else "HIDE",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MimoreColors.PaperWhite,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
+                if (state is AgentRuntimeState.Running) {
+                    LinearProgressIndicator(
+                        progress = { (state.step.toFloat() / state.maxSteps.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                        color = MimoreColors.InkBlack,
+                        trackColor = MimoreColors.WarmLinen,
                     )
                 }
-                is AgentRuntimeState.Completed -> {
-                    ResultComparisonCard(
-                        summary = state.summary,
-                        cards = state.summaryCards,
-                        onOpenTarget = onOpenCardTarget,
-                        onDismiss = onDismiss,
-                    )
+
+                AnimatedVisibility(visible = hasDrawer) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(color = MimoreColors.SubtleInkBorder)
+                        when (state) {
+                            is AgentRuntimeState.Running -> {
+                                RunningTelemetryBody(state)
+                            }
+                            is AgentRuntimeState.WaitingConfirmation -> {
+                                ConfirmationDrawerBody(
+                                    prompt = state.prompt,
+                                    detail = state.detail,
+                                    onConfirm = onConfirm,
+                                    onCancel = onCancelConfirm,
+                                )
+                            }
+                            is AgentRuntimeState.Completed -> {
+                                CompletedDrawerBody(
+                                    summary = state.summary,
+                                    cards = state.summaryCards,
+                                    capturedCount = state.capturedCount,
+                                    onOpenTarget = onOpenCardTarget,
+                                    onDismiss = onDismiss,
+                                )
+                            }
+                            is AgentRuntimeState.PausedBlocked -> {
+                                NoticeDrawerBody(
+                                    badge = "LEVEL 4 · PROTECTED APP",
+                                    body = "Perception blinded for ${state.packageName.ifBlank { "protected app" }}.",
+                                    onDismiss = onDismiss,
+                                )
+                            }
+                            is AgentRuntimeState.Failed -> {
+                                NoticeDrawerBody(
+                                    badge = "EXECUTION STOPPED",
+                                    body = state.message,
+                                    onDismiss = onDismiss,
+                                )
+                            }
+                            else -> Unit
+                        }
+                    }
                 }
-                is AgentRuntimeState.PausedBlocked -> {
-                    NoticeCard(
-                        title = state.message,
-                        subtitle = "Perception blinded for ${state.packageName.ifBlank { "protected app" }}.",
-                        onDismiss = onDismiss,
-                    )
-                }
-                is AgentRuntimeState.Failed -> {
-                    NoticeCard(
-                        title = "Stopped",
-                        subtitle = state.message,
-                        onDismiss = onDismiss,
-                    )
-                }
-                else -> Unit
             }
         }
     }
 }
 
-@Composable
-private fun CompactStatusPill(
-    state: AgentRuntimeState,
-    onKillSwitch: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val label = when (state) {
-        AgentRuntimeState.Idle -> "MIMORE · STANDBY"
-        is AgentRuntimeState.Running -> "STEP ${state.step}/${state.maxSteps} · ${state.statusLabel}"
-        is AgentRuntimeState.WaitingConfirmation -> "STEP ${state.step}/${state.maxSteps} · CONFIRM"
-        is AgentRuntimeState.PausedBlocked -> "PAUSED · PROTECTED APP"
-        is AgentRuntimeState.Completed -> "DONE · RESULTS READY"
-        is AgentRuntimeState.Cancelled -> "STOPPED · KILL SWITCH"
-        is AgentRuntimeState.Failed -> "STOPPED · ERROR"
+private fun headerCodeLine(state: AgentRuntimeState): String = when (state) {
+    AgentRuntimeState.Idle -> "MIMORE · STANDBY"
+    is AgentRuntimeState.Running -> {
+        val stepStr = state.step.toString().padStart(2, '0')
+        val maxStr = state.maxSteps.toString().padStart(2, '0')
+        "$stepStr/$maxStr · ${state.statusLabel}"
     }
+    is AgentRuntimeState.WaitingConfirmation -> "LEVEL 3 · APPROVAL REQUIRED"
+    is AgentRuntimeState.PausedBlocked -> "PAUSED · PROTECTED APP"
+    is AgentRuntimeState.Completed -> "COMPLETED · RESULTS"
+    is AgentRuntimeState.Cancelled -> "STOPPED · KILL SWITCH"
+    is AgentRuntimeState.Failed -> "STOPPED · NOTICE"
+}
 
-    val isActiveRun = state is AgentRuntimeState.Running || state is AgentRuntimeState.WaitingConfirmation
+private fun headerSubLine(state: AgentRuntimeState): String = when (state) {
+    AgentRuntimeState.Idle -> "Ready for your command"
+    is AgentRuntimeState.Running -> state.lastThought.ifBlank { state.goal }
+    is AgentRuntimeState.WaitingConfirmation -> state.prompt
+    is AgentRuntimeState.PausedBlocked -> state.message
+    is AgentRuntimeState.Completed -> state.summary
+    is AgentRuntimeState.Cancelled -> state.message
+    is AgentRuntimeState.Failed -> state.message
+}
 
-    Surface(
-        color = MimoreColors.PaperWhite,
-        shape = RoundedCornerShape(100.dp),
-        border = BorderStroke(1.dp, MimoreColors.InkBlack),
-        shadowElevation = 4.dp,
+@Composable
+private fun RunningTelemetryBody(state: AgentRuntimeState.Running) {
+    Column(
+        modifier = Modifier.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .background(
-                        color = if (isActiveRun) MimoreColors.InkBlack else MimoreColors.GraphiteGray,
-                        shape = RoundedCornerShape(50),
-                    ),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MimoreColors.InkBlack,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-
-            Surface(
-                color = MimoreColors.InkBlack,
-                shape = RoundedCornerShape(100.dp),
-                modifier = Modifier.clickable {
-                    if (isActiveRun) onKillSwitch() else onDismiss()
-                },
-            ) {
-                Text(
-                    text = if (isActiveRun) "STOP" else "HIDE",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MimoreColors.PaperWhite,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                )
-            }
+        Text(
+            text = "GOAL: ${state.goal}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MimoreColors.CharcoalInk,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (state.activeProvider.isNotBlank()) {
+            EditorialStamp(text = "MODEL · ${state.activeProvider}")
         }
     }
 }
 
 @Composable
-private fun ConfirmationSheetCard(
+private fun ConfirmationDrawerBody(
     prompt: String,
     detail: String,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    Surface(
-        color = MimoreColors.PaperWhite,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MimoreColors.InkBlack),
-        shadowElevation = 6.dp,
+    Column(
+        modifier = Modifier.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Text(text = prompt, style = MaterialTheme.typography.titleSmall, color = MimoreColors.InkBlack)
+        Text(text = detail, style = MaterialTheme.typography.bodySmall, color = MimoreColors.GraphiteGray)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "LEVEL 3 · APPROVAL REQUIRED",
-                style = MaterialTheme.typography.labelSmall,
-                color = MimoreColors.GraphiteGray,
-            )
-            Text(
-                text = prompt,
-                style = MaterialTheme.typography.titleMedium,
-                color = MimoreColors.InkBlack,
-            )
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MimoreColors.GraphiteGray,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            OutlinedButton(
+                onClick = onCancel,
+                modifier = Modifier.weight(1f),
+                border = BorderStroke(1.dp, MimoreColors.InkBlack),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MimoreColors.InkBlack),
+                shape = RoundedCornerShape(6.dp),
             ) {
-                OutlinedButton(
-                    onClick = onCancel,
-                    modifier = Modifier.weight(1f),
-                    border = BorderStroke(1.dp, MimoreColors.InkBlack),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MimoreColors.InkBlack),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("Cancel", style = MaterialTheme.typography.labelLarge)
-                }
-                Button(
-                    onClick = onConfirm,
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MimoreColors.InkBlack,
-                        contentColor = MimoreColors.PaperWhite,
-                    ),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("Confirm", style = MaterialTheme.typography.labelLarge)
-                }
+                Text("Cancel", style = MaterialTheme.typography.labelMedium)
+            }
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MimoreColors.InkBlack,
+                    contentColor = MimoreColors.PaperWhite,
+                ),
+                shape = RoundedCornerShape(6.dp),
+            ) {
+                Text("Confirm", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
 }
 
 @Composable
-private fun ResultComparisonCard(
+private fun CompletedDrawerBody(
     summary: String,
     cards: List<SummaryCard>,
+    capturedCount: Int,
     onOpenTarget: (SummaryCard) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Surface(
-        color = MimoreColors.PaperWhite,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MimoreColors.InkBlack),
-        shadowElevation = 6.dp,
+    Column(
+        modifier = Modifier.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Text(text = summary, style = MaterialTheme.typography.bodySmall, color = MimoreColors.CharcoalInk)
+        if (capturedCount > 0) {
             Text(
-                text = "RESULT SHEET",
+                text = "Filed $capturedCount entry to Library.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MimoreColors.GraphiteGray,
             )
-            Text(
-                text = summary,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MimoreColors.InkBlack,
-            )
-
-            if (cards.isNotEmpty()) {
-                HorizontalDivider(color = MimoreColors.SubtleInkBorder)
-                cards.take(3).forEach { item ->
-                    Surface(
-                        color = MimoreColors.CardStock,
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MimoreColors.InkBlack,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (item.subtitle.isNotBlank()) {
-                                    Text(
-                                        text = item.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MimoreColors.GraphiteGray,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (item.meta.isNotBlank()) {
-                                    Text(
-                                        text = item.meta,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MimoreColors.InkBlack,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            Surface(
+        }
+        cards.take(3).forEach { card ->
+            Surface(
+                color = MimoreColors.WarmLinen,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, MimoreColors.SubtleInkBorder),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = card.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MimoreColors.InkBlack,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (card.subtitle.isNotBlank()) {
+                            Text(
+                                text = card.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MimoreColors.GraphiteGray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (card.meta.isNotBlank()) {
+                            Text(
+                                text = card.meta,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MimoreColors.InkBlack,
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.clickable { onOpenTarget(item) },
-                            ) {
-                                Text(
-                                    text = item.actionLabel.ifBlank { "Open" },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MimoreColors.PaperWhite,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
-                            }
+                                maxLines = 1,
+                            )
                         }
                     }
+                    EditorialStamp(
+                        text = card.actionLabel.ifBlank { "OPEN" }.uppercase(),
+                        filled = true,
+                        onClick = { onOpenTarget(card) },
+                    )
                 }
             }
-
-            Spacer(modifier = Modifier.height(2.dp))
-            OutlinedButton(
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth(),
-                border = BorderStroke(1.dp, MimoreColors.GraphiteGray),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MimoreColors.InkBlack),
-                shape = RoundedCornerShape(8.dp),
-            ) {
-                Text("Dismiss", style = MaterialTheme.typography.labelLarge)
-            }
+        }
+        OutlinedButton(
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, MimoreColors.SubtleInkBorder),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MimoreColors.InkBlack),
+            shape = RoundedCornerShape(6.dp),
+        ) {
+            Text("Dismiss", style = MaterialTheme.typography.labelMedium)
         }
     }
 }
 
 @Composable
-private fun NoticeCard(
-    title: String,
-    subtitle: String,
+private fun NoticeDrawerBody(
+    badge: String,
+    body: String,
     onDismiss: () -> Unit,
 ) {
-    Surface(
-        color = MimoreColors.PaperWhite,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MimoreColors.InkBlack),
-        shadowElevation = 6.dp,
+    Column(
+        modifier = Modifier.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        EditorialStamp(text = badge, filled = true)
+        Text(text = body, style = MaterialTheme.typography.bodySmall, color = MimoreColors.CharcoalInk)
+        OutlinedButton(
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, MimoreColors.InkBlack),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MimoreColors.InkBlack),
+            shape = RoundedCornerShape(6.dp),
         ) {
-            Text(text = title, style = MaterialTheme.typography.titleSmall, color = MimoreColors.InkBlack)
-            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MimoreColors.GraphiteGray)
-            OutlinedButton(
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth(),
-                border = BorderStroke(1.dp, MimoreColors.InkBlack),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MimoreColors.InkBlack),
-                shape = RoundedCornerShape(8.dp),
-            ) {
-                Text("Close", style = MaterialTheme.typography.labelMedium)
-            }
+            Text("Close", style = MaterialTheme.typography.labelMedium)
         }
     }
 }

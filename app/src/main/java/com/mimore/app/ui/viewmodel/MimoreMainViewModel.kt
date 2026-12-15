@@ -7,13 +7,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mimore.app.brain.AgentOrchestrator
 import com.mimore.app.brain.AgentRuntimeState
+import com.mimore.app.brain.BackendHealthResponse
+import com.mimore.app.brain.BackendProvider
 import com.mimore.app.brain.MimoreAgentForegroundService
 import com.mimore.app.brain.SummaryCard
+import com.mimore.app.data.db.LibraryDao
+import com.mimore.app.data.db.LibraryItemEntity
 import com.mimore.app.data.db.TaskLogDao
 import com.mimore.app.data.db.TaskLogEntity
 import com.mimore.app.data.db.VipRuleDao
 import com.mimore.app.data.db.VipRuleEntity
-import com.mimore.app.data.prefs.ModelRouterConfig
+import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.prefs.SecurePreferences
 import com.mimore.app.overlay.FloatingHudManager
 import com.mimore.app.perception.AccessibilityBridge
@@ -26,31 +30,54 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+data class TaskSessionUi(
+    val taskId: Long,
+    val goal: String,
+    val status: String,
+    val summary: String,
+    val startedAtMs: Long,
+    val steps: List<TaskLogEntity>,
+)
+
+sealed interface BackendHealthUi {
+    data object Idle : BackendHealthUi
+    data object Checking : BackendHealthUi
+    data class Connected(val health: BackendHealthResponse) : BackendHealthUi
+    data class Error(val message: String) : BackendHealthUi
+}
 
 @HiltViewModel
 class MimoreMainViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val orchestrator: AgentOrchestrator,
     private val floatingHudManager: FloatingHudManager,
+    private val backendProvider: BackendProvider,
     private val permissionChecker: PermissionChecker,
     private val accessibilityBridge: AccessibilityBridge,
     private val securePreferences: SecurePreferences,
     private val vipRuleDao: VipRuleDao,
     private val taskLogDao: TaskLogDao,
+    private val libraryDao: LibraryDao,
     private val intentExecutor: IntentExecutor,
 ) : ViewModel() {
 
     val agentState: StateFlow<AgentRuntimeState> = orchestrator.state
-    val routerConfig: StateFlow<ModelRouterConfig> = securePreferences.configFlow
+    val preferences: StateFlow<AppPreferencesState> = securePreferences.configFlow
     val activePackage: StateFlow<String> = accessibilityBridge.activePackage
 
     val vipRules: StateFlow<List<VipRuleEntity>> = vipRuleDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val recentLogs: StateFlow<List<TaskLogEntity>> = taskLogDao.observeRecentLogs()
+    val libraryItems: StateFlow<List<LibraryItemEntity>> = libraryDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val taskSessions: StateFlow<List<TaskSessionUi>> = taskLogDao.observeRecentLogs()
+        .map { logs -> groupLogsIntoSessions(logs) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _permissions = MutableStateFlow(permissionChecker.snapshot())
@@ -58,6 +85,9 @@ class MimoreMainViewModel @Inject constructor(
 
     private val _goalInput = MutableStateFlow("")
     val goalInput: StateFlow<String> = _goalInput.asStateFlow()
+
+    private val _backendHealth = MutableStateFlow<BackendHealthUi>(BackendHealthUi.Idle)
+    val backendHealth: StateFlow<BackendHealthUi> = _backendHealth.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -74,6 +104,9 @@ class MimoreMainViewModel @Inject constructor(
                     ),
                 )
             }
+        }
+        if (securePreferences.currentConfig().hasBackendUrl) {
+            checkBackendHealth()
         }
     }
 
@@ -113,6 +146,67 @@ class MimoreMainViewModel @Inject constructor(
         intentExecutor.launchApp(target)
     }
 
+    fun saveSummaryToLibrary(goal: String, cards: List<SummaryCard>) {
+        if (cards.isEmpty() || !preferences.value.allowLibraryCapture) return
+        viewModelScope.launch {
+            val content = cards.joinToString("\n") { card ->
+                listOf(card.title, card.subtitle, card.meta)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
+            }
+            libraryDao.insert(
+                LibraryItemEntity(
+                    title = goal.take(60).ifBlank { cards.first().title },
+                    content = content,
+                    category = "comparison",
+                    sourceApp = cards.firstOrNull()?.targetPackage?.substringAfterLast('.').orEmpty(),
+                    promptGoal = goal,
+                ),
+            )
+        }
+    }
+
+    fun toggleLibraryCapture(enabled: Boolean) {
+        securePreferences.updateConfig { it.copy(allowLibraryCapture = enabled) }
+    }
+
+    fun toggleCaptureComparisons(enabled: Boolean) {
+        securePreferences.updateConfig { it.copy(allowCaptureComparisons = enabled) }
+    }
+
+    fun toggleCaptureFacts(enabled: Boolean) {
+        securePreferences.updateConfig { it.copy(allowCaptureFacts = enabled) }
+    }
+
+    fun toggleLibraryPin(item: LibraryItemEntity) {
+        viewModelScope.launch {
+            libraryDao.update(item.copy(pinned = !item.pinned))
+        }
+    }
+
+    fun addManualLibraryNote(title: String, content: String) {
+        if (title.isBlank() || content.isBlank()) return
+        viewModelScope.launch {
+            libraryDao.insert(
+                LibraryItemEntity(
+                    title = title.trim(),
+                    content = content.trim(),
+                    category = "note",
+                    sourceApp = "User",
+                    promptGoal = "Manual entry",
+                ),
+            )
+        }
+    }
+
+    fun deleteLibraryItem(id: Long) {
+        viewModelScope.launch { libraryDao.deleteById(id) }
+    }
+
+    fun clearLibrary() {
+        viewModelScope.launch { libraryDao.clearAll() }
+    }
+
     fun addVipRule(
         senderPattern: String,
         triggerKeyword: String,
@@ -149,19 +243,26 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun deleteVipRule(id: Long) {
-        viewModelScope.launch {
-            vipRuleDao.deleteById(id)
-        }
+        viewModelScope.launch { vipRuleDao.deleteById(id) }
     }
 
     fun clearLogs() {
-        viewModelScope.launch {
-            taskLogDao.clearAll()
-        }
+        viewModelScope.launch { taskLogDao.clearAll() }
     }
 
-    fun saveRouterConfig(updated: ModelRouterConfig) {
-        securePreferences.updateConfig { updated }
+    fun updatePreferences(transform: (AppPreferencesState) -> AppPreferencesState) {
+        securePreferences.updateConfig(transform)
+    }
+
+    fun checkBackendHealth() {
+        viewModelScope.launch {
+            _backendHealth.value = BackendHealthUi.Checking
+            val res = backendProvider.checkHealth()
+            _backendHealth.value = res.fold(
+                onSuccess = { BackendHealthUi.Connected(it) },
+                onFailure = { BackendHealthUi.Error(it.message ?: "Unreachable") },
+            )
+        }
     }
 
     fun persistSafFolderUri(uri: Uri) {
@@ -179,4 +280,29 @@ class MimoreMainViewModel @Inject constructor(
     fun openOverlaySettings() = context.startActivity(permissionChecker.overlaySettingsIntent())
     fun openNotificationListenerSettings() = context.startActivity(permissionChecker.notificationListenerSettingsIntent())
     fun openAllFilesSettings() = context.startActivity(permissionChecker.allFilesSettingsIntent())
+
+    private fun groupLogsIntoSessions(logs: List<TaskLogEntity>): List<TaskSessionUi> {
+        if (logs.isEmpty()) return emptyList()
+        return logs
+            .groupBy { it.taskId }
+            .entries
+            .map { (taskId, items) ->
+                val ordered = items.sortedBy { it.timestampMs }
+                val first = ordered.first()
+                val finishRow = ordered.lastOrNull { it.action == "finish" || it.step < 0 }
+                val stepsOnly = ordered.filter { it.step >= 0 && it.action != "start" && it.action != "finish" }
+                val goal = ordered.firstOrNull { it.goal.isNotBlank() }?.goal ?: "Task #$taskId"
+                val status = finishRow?.status ?: ordered.lastOrNull()?.status ?: "RUNNING"
+                val summary = finishRow?.result ?: stepsOnly.lastOrNull()?.result ?: "In progress"
+                TaskSessionUi(
+                    taskId = taskId,
+                    goal = goal,
+                    status = status,
+                    summary = summary,
+                    startedAtMs = first.timestampMs,
+                    steps = stepsOnly,
+                )
+            }
+            .sortedByDescending { it.startedAtMs }
+    }
 }

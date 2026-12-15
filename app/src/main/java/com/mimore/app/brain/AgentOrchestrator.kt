@@ -1,8 +1,10 @@
 package com.mimore.app.brain
 
+import com.mimore.app.data.prefs.BackendConfigSource
 import com.mimore.app.perception.AccessibilityBridge
 import com.mimore.app.perception.ActionExecutor
 import com.mimore.app.perception.ActionResult
+import com.mimore.app.perception.DeviceContextCollector
 import com.mimore.app.perception.HardBlockGuard
 import com.mimore.app.perception.PerceptionState
 import com.mimore.app.perception.PiiRedactor
@@ -24,19 +26,21 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Core Observe -> Think -> Check Permission -> Act loop.
- * Enforces maxSteps = 15, Level 4 hard-block protection, Level 3 confirmations,
- * loop detection with screenshot escalation, and an instant kill switch.
+ * Context-aware Observe -> Think -> Check Permission -> Act orchestrator
+ * with execution-state tracking, action blacklisting, and graceful loop exit.
  */
 @Singleton
 class AgentOrchestrator @Inject constructor(
     private val accessibilityBridge: AccessibilityBridge,
     private val actionExecutor: ActionExecutor,
+    private val deviceContextCollector: DeviceContextCollector,
     private val modelRouter: ModelRouter,
     private val piiRedactor: PiiRedactor,
+    private val configSource: BackendConfigSource,
     private val tier0Gateway: Tier0Gateway,
     private val hudGateway: HudGateway,
     private val taskLogSink: TaskLogSink,
+    private val librarySink: LibrarySink,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -49,13 +53,14 @@ class AgentOrchestrator @Inject constructor(
     fun startTask(
         goal: String,
         vipAutoApproved: Boolean = false,
-        maxSteps: Int = DEFAULT_MAX_STEPS,
+        maxSteps: Int? = null,
     ) {
         val trimmedGoal = goal.trim()
         if (trimmedGoal.isEmpty()) return
 
         activeJob?.cancel()
-        val cappedSteps = maxSteps.coerceIn(1, DEFAULT_MAX_STEPS)
+        val configuredCap = configSource.currentConfig().maxStepsCap
+        val cappedSteps = (maxSteps ?: configuredCap).coerceIn(1, 20)
 
         activeJob = scope.launch {
             runTaskLoop(
@@ -69,8 +74,7 @@ class AgentOrchestrator @Inject constructor(
     fun killSwitch() {
         activeJob?.cancel()
         activeJob = null
-        val cancelled = AgentRuntimeState.Cancelled("Kill switch activated")
-        updateState(cancelled)
+        updateState(AgentRuntimeState.Cancelled("Kill switch activated"))
     }
 
     fun dismissResult() {
@@ -86,25 +90,23 @@ class AgentOrchestrator @Inject constructor(
         maxSteps: Int,
     ) {
         val taskId = taskLogSink.startTask(goal)
+        val tracker = ExecutionStateTracker()
         hudGateway.showHud()
 
-        var lastScreenHash: String? = null
-        var sameScreenCount = 0
-        var lastActionSignature = ""
-        var sameActionCount = 0
         var lastActionSummary = ""
 
         try {
-            // Tier 0 deterministic launch shortcut if goal explicitly targets a known app on step 0.
             tier0Gateway.resolvePackageHint(goal)?.let { pkg ->
+                val appLabel = shortAppLabel(pkg)
                 updateState(
                     AgentRuntimeState.Running(
                         taskId = taskId,
                         goal = goal,
                         step = 1,
                         maxSteps = maxSteps,
-                        statusLabel = "OPENING ${shortAppLabel(pkg)}",
-                        lastThought = "Launching target app via Tier 0 intent",
+                        statusLabel = "OPENING $appLabel",
+                        lastThought = "Launching $appLabel via Tier 0 shortcut",
+                        currentApp = appLabel,
                     ),
                 )
                 val launched = tier0Gateway.launchApp(pkg)
@@ -119,14 +121,10 @@ class AgentOrchestrator @Inject constructor(
                 if (!scope.isActive) break
 
                 // 1. OBSERVE
-                val perception = accessibilityBridge.captureScreen()
-                val screen: PrunedScreen = when (perception) {
+                val screen = when (val perception = accessibilityBridge.captureScreen()) {
                     is PerceptionState.Blocked -> {
-                        val blockedState = AgentRuntimeState.PausedBlocked(
-                            packageName = perception.packageName,
-                            message = perception.message,
-                        )
-                        updateState(blockedState)
+                        val blocked = AgentRuntimeState.PausedBlocked(perception.packageName, perception.message)
+                        updateState(blocked)
                         taskLogSink.recordStep(
                             taskId,
                             step,
@@ -140,7 +138,7 @@ class AgentOrchestrator @Inject constructor(
                         return
                     }
                     PerceptionState.Unavailable -> {
-                        val msg = "Accessibility service not connected. Enable Mimore OS Agent in Settings."
+                        val msg = "Accessibility service is off. Turn on Mimore OS Agent in Settings."
                         updateState(AgentRuntimeState.Failed(msg))
                         taskLogSink.finishTask(taskId, "FAILED", msg)
                         return
@@ -148,37 +146,52 @@ class AgentOrchestrator @Inject constructor(
                     is PerceptionState.Ready -> perception.screen
                 }
 
-                // Loop detection
-                if (screen.screenHash == lastScreenHash) {
-                    sameScreenCount++
-                } else {
-                    sameScreenCount = 0
-                }
-                lastScreenHash = screen.screenHash
+                tracker.onScreenObserved(screen)
 
-                val needsScreenshot = screen.isEmptyOrUnclickable || sameScreenCount >= 2 || sameActionCount >= 2
-                val screenshotBytes = if (needsScreenshot) {
-                    accessibilityBridge.captureCompressedScreenshot()
-                } else {
-                    null
-                }
+                val activeAppLabel = shortAppLabel(screen.packageName)
 
-                // Fast deterministic popup-dismissal reflex before spending an LLM call if a known promo modal blocks screen.
-                val popupDismissNode = detectBlockingPromoDismissNode(screen)
-                if (popupDismissNode != null && sameScreenCount < 2) {
+                // If screen is clearly loading, wait briefly instead of firing blind clicks.
+                if (screen.isLoading && !tracker.isInStallOrLoop) {
                     updateState(
                         AgentRuntimeState.Running(
                             taskId = taskId,
                             goal = goal,
                             step = step,
                             maxSteps = maxSteps,
-                            statusLabel = "DISMISSING POPUP",
-                            lastThought = "Clearing promo overlay (${popupDismissNode.text ?: popupDismissNode.desc})",
+                            statusLabel = "WAITING · $activeAppLabel",
+                            lastThought = "Screen is loading; waiting before acting",
+                            activeProvider = "Guard-Wait",
+                            currentApp = activeAppLabel,
+                        ),
+                    )
+                    delay(1200)
+                    continue
+                }
+
+                // One-time promo/overlay dismissal reflex per screen fingerprint.
+                val popupDismissNode = if (tracker.shouldTryPromoDismiss(screen)) {
+                    detectBlockingPromoDismissNode(screen)
+                } else {
+                    null
+                }
+
+                if (popupDismissNode != null) {
+                    tracker.markPromoDismissed(screen)
+                    updateState(
+                        AgentRuntimeState.Running(
+                            taskId = taskId,
+                            goal = goal,
+                            step = step,
+                            maxSteps = maxSteps,
+                            statusLabel = "CLEARING POPUP",
+                            lastThought = "Dismissing overlay (${popupDismissNode.text ?: popupDismissNode.desc})",
                             activeProvider = "Tier0-Reflex",
+                            currentApp = activeAppLabel,
                         ),
                     )
                     val dismissResult = actionExecutor.tap(popupDismissNode.nodeId)
-                    lastActionSummary = "Dismissed popup #${popupDismissNode.nodeId}: $dismissResult"
+                    val detail = dismissResult.describe()
+                    lastActionSummary = "Dismissed popup #${popupDismissNode.nodeId}: $detail"
                     taskLogSink.recordStep(
                         taskId,
                         step,
@@ -192,7 +205,13 @@ class AgentOrchestrator @Inject constructor(
                     continue
                 }
 
-                val activeAppLabel = shortAppLabel(screen.packageName)
+                val needsScreenshot = screen.isEmptyOrUnclickable || tracker.isInStallOrLoop
+                val screenshotBytes = if (needsScreenshot) {
+                    accessibilityBridge.captureCompressedScreenshot()
+                } else {
+                    null
+                }
+
                 updateState(
                     AgentRuntimeState.Running(
                         taskId = taskId,
@@ -200,11 +219,13 @@ class AgentOrchestrator @Inject constructor(
                         step = step,
                         maxSteps = maxSteps,
                         statusLabel = "THINKING · $activeAppLabel",
-                        lastThought = lastActionSummary.ifBlank { "Inspecting screen" },
+                        lastThought = lastActionSummary.ifBlank { "Analyzing screen context" },
+                        currentApp = activeAppLabel,
                     ),
                 )
 
-                // 2. THINK
+                // 2. THINK (Device-aware + execution trace + blocked actions)
+                val deviceContext = deviceContextCollector.collect(screen.packageName)
                 val safeGoal = piiRedactor.redactText(goal)
                 val request = ModelRequest(
                     goal = safeGoal,
@@ -212,32 +233,49 @@ class AgentOrchestrator @Inject constructor(
                     maxSteps = maxSteps,
                     prunedScreenText = screen.compactText,
                     previousActionSummary = lastActionSummary,
+                    stepHistory = tracker.stepHistory,
+                    blockedActions = tracker.blockedActionsFor(screen),
+                    deviceContext = deviceContext,
                     screenshotJpegBytes = screenshotBytes,
                     requiresPlanning = step == 1,
-                    isLoopRecovery = sameScreenCount >= 2 || sameActionCount >= 2,
+                    isLoopRecovery = tracker.isInStallOrLoop,
                 )
 
                 val routedResult = modelRouter.routeAndInfer(request)
                 if (routedResult.isFailure) {
-                    val errMsg = routedResult.exceptionOrNull()?.message ?: "Model inference failed"
+                    val errMsg = routedResult.exceptionOrNull()?.message ?: "Backend request failed"
                     updateState(AgentRuntimeState.Failed(errMsg))
                     taskLogSink.finishTask(taskId, "FAILED", errMsg)
                     return
                 }
 
                 val modelResult = routedResult.getOrThrow()
-                val decision = modelResult.decision
+                var decision = modelResult.decision
+
+                // Loop-prevention safeguard before execution
+                when (val loopEval = tracker.evaluateProposedAction(screen, decision)) {
+                    is LoopDecision.GracefulStop -> {
+                        updateState(AgentRuntimeState.Failed(loopEval.reason))
+                        taskLogSink.finishTask(taskId, "STOPPED_LOOP_GUARD", loopEval.reason)
+                        return
+                    }
+                    is LoopDecision.ForceRecovery -> {
+                        if (loopEval.fallbackAction != null) {
+                            decision = loopEval.fallbackAction
+                        } else {
+                            val recoverMsg = "Stopped gracefully: repeated stalled action on $activeAppLabel."
+                            updateState(AgentRuntimeState.Failed(recoverMsg))
+                            taskLogSink.finishTask(taskId, "STOPPED_LOOP_GUARD", recoverMsg)
+                            return
+                        }
+                    }
+                    LoopDecision.Proceed -> Unit
+                }
+
                 val targetNode = decision.nodeId?.let { id -> screen.nodes.firstOrNull { it.nodeId == id } }
 
-                val actionSignature = "${decision.actionType}:${decision.nodeId}:${decision.text}:${decision.direction}"
-                if (actionSignature == lastActionSignature) {
-                    sameActionCount++
-                } else {
-                    sameActionCount = 0
-                }
-                lastActionSignature = actionSignature
-
                 // 3. CHECK PERMISSION
+                val strictConfirm = configSource.currentConfig().strictLevel3Confirm
                 val permissionLevel = PermissionEvaluator.classify(
                     decision = decision,
                     targetNode = targetNode,
@@ -250,7 +288,7 @@ class AgentOrchestrator @Inject constructor(
                     return
                 }
 
-                if (permissionLevel == PermissionLevel.LEVEL_3_CONFIRM) {
+                if (permissionLevel == PermissionLevel.LEVEL_3_CONFIRM && strictConfirm) {
                     val confirmPrompt = "Confirm ${decision.actionType.name.lowercase().replace('_', ' ')}"
                     val detail = decision.thought.ifBlank {
                         "About to interact with '${targetNode?.text ?: targetNode?.desc ?: decision.text ?: "action"}'"
@@ -284,61 +322,75 @@ class AgentOrchestrator @Inject constructor(
                         statusLabel = "${decision.actionType.name} · $activeAppLabel",
                         lastThought = decision.thought,
                         activeProvider = modelResult.providerUsed,
+                        currentApp = activeAppLabel,
                     ),
                 )
 
-                val stepOutcome = executeDecision(decision, screen.packageName)
-                lastActionSummary = "${decision.actionType.name}: $stepOutcome"
+                val (succeeded, outcomeDetail) = executeDecision(decision, screen.packageName)
+                lastActionSummary = "${decision.actionType.name}: $outcomeDetail"
                 taskLogSink.recordStep(
                     taskId = taskId,
                     step = step,
                     packageName = screen.packageName,
                     thought = decision.thought,
-                    action = actionSignature,
-                    result = stepOutcome,
+                    action = ExecutionStateTracker.buildActionSignature(decision),
+                    result = outcomeDetail,
                     provider = modelResult.providerUsed,
                 )
 
-                when (decision.actionType) {
-                    AgentActionType.DONE -> {
-                        val summary = decision.thought.ifBlank { "Task completed" }
-                        updateState(
-                            AgentRuntimeState.Completed(
-                                taskId = taskId,
-                                goal = goal,
-                                summary = summary,
-                                summaryCards = decision.summaryCards,
-                            ),
-                        )
-                        taskLogSink.finishTask(taskId, "COMPLETED", summary)
+                if (decision.actionType == AgentActionType.DONE) {
+                    val summary = decision.thought.ifBlank { "Task completed" }
+                    val capturedCount = handleLibraryCapture(goal, decision)
+                    updateState(
+                        AgentRuntimeState.Completed(
+                            taskId = taskId,
+                            goal = goal,
+                            summary = summary,
+                            summaryCards = decision.summaryCards,
+                            capturedCount = capturedCount,
+                        ),
+                    )
+                    taskLogSink.finishTask(taskId, "COMPLETED", summary)
+                    return
+                }
+
+                if (decision.actionType == AgentActionType.ASK_USER) {
+                    val prompt = decision.text ?: decision.thought.ifBlank { "Needs your input" }
+                    updateState(
+                        AgentRuntimeState.WaitingConfirmation(
+                            taskId = taskId,
+                            step = step,
+                            maxSteps = maxSteps,
+                            prompt = "Mimore asks",
+                            detail = prompt,
+                            decision = decision,
+                        ),
+                    )
+                    val resume = hudGateway.requestUserConfirmation("Continue?", prompt, decision)
+                    if (!resume) {
+                        updateState(AgentRuntimeState.Cancelled("Stopped at user prompt"))
+                        taskLogSink.finishTask(taskId, "CANCELLED", "Stopped at user prompt")
                         return
                     }
-                    AgentActionType.ASK_USER -> {
-                        val prompt = decision.text ?: decision.thought.ifBlank { "Needs your input" }
-                        updateState(
-                            AgentRuntimeState.WaitingConfirmation(
-                                taskId = taskId,
-                                step = step,
-                                maxSteps = maxSteps,
-                                prompt = "Mimore asks",
-                                detail = prompt,
-                                decision = decision,
-                            ),
-                        )
-                        val resume = hudGateway.requestUserConfirmation("Continue?", prompt, decision)
-                        if (!resume) {
-                            updateState(AgentRuntimeState.Cancelled("Stopped at user prompt"))
-                            taskLogSink.finishTask(taskId, "CANCELLED", "Stopped at user prompt")
-                            return
-                        }
-                    }
-                    else -> Unit
+                }
+
+                val postRecord = tracker.recordOutcome(step, screen, decision, succeeded, outcomeDetail)
+                if (postRecord is LoopDecision.GracefulStop) {
+                    updateState(AgentRuntimeState.Failed(postRecord.reason))
+                    taskLogSink.finishTask(taskId, "FAILED", postRecord.reason)
+                    return
                 }
 
                 delay(STEP_SETTLE_DELAY_MS)
+
+                // Detect zero-delta screen immediately after action so next step avoids repeating it.
+                val afterPerception = accessibilityBridge.captureScreen()
+                if (afterPerception is PerceptionState.Ready) {
+                    tracker.checkPostActionStall(screen, afterPerception.screen, decision)
+                }
             }
 
-            val capMessage = "Reached max step limit ($maxSteps/$maxSteps)"
+            val capMessage = "Reached step limit ($maxSteps/$maxSteps) without completion"
             updateState(AgentRuntimeState.Failed(capMessage))
             taskLogSink.finishTask(taskId, "MAX_STEPS", capMessage)
         } catch (ce: CancellationException) {
@@ -351,24 +403,34 @@ class AgentOrchestrator @Inject constructor(
         }
     }
 
-    private suspend fun executeDecision(decision: AgentDecision, currentPackage: String): String {
+    private suspend fun handleLibraryCapture(goal: String, decision: AgentDecision): Int {
+        val prefs = configSource.currentConfig()
+        if (!prefs.allowLibraryCapture) return 0
+        if (decision.capturedItems.isEmpty() && decision.summaryCards.isEmpty()) return 0
+        return librarySink.saveCapturedItems(
+            goal = goal,
+            items = decision.capturedItems,
+            summaryCards = decision.summaryCards,
+        )
+    }
+
+    private suspend fun executeDecision(decision: AgentDecision, currentPackage: String): Pair<Boolean, String> {
         return when (decision.actionType) {
             AgentActionType.TAP -> {
-                val id = decision.nodeId ?: return "Missing node_id for tap"
-                when (val r = actionExecutor.tap(id)) {
-                    is ActionResult.Success -> r.detail
-                    is ActionResult.Blocked -> r.reason
-                    is ActionResult.Failed -> r.reason
+                val id = decision.nodeId
+                val result = when {
+                    id != null -> actionExecutor.tap(id)
+                    decision.xPct != null && decision.yPct != null ->
+                        actionExecutor.tapNormalizedCoordinates(decision.xPct, decision.yPct)
+                    else -> ActionResult.Failed("Missing node_id or coordinates for tap")
                 }
+                (result is ActionResult.Success) to result.describe()
             }
             AgentActionType.TYPE -> {
-                val id = decision.nodeId ?: return "Missing node_id for type"
+                val id = decision.nodeId ?: return false to "Missing node_id for type"
                 val text = decision.text.orEmpty()
-                when (val r = actionExecutor.typeText(id, text)) {
-                    is ActionResult.Success -> r.detail
-                    is ActionResult.Blocked -> r.reason
-                    is ActionResult.Failed -> r.reason
-                }
+                val result = actionExecutor.typeText(id, text, submit = decision.submit)
+                (result is ActionResult.Success) to result.describe()
             }
             AgentActionType.SCROLL -> {
                 val dir = if (decision.direction.equals("up", ignoreCase = true)) {
@@ -376,42 +438,53 @@ class AgentOrchestrator @Inject constructor(
                 } else {
                     ScrollDirection.DOWN
                 }
-                when (val r = actionExecutor.scroll(dir, decision.nodeId)) {
-                    is ActionResult.Success -> r.detail
-                    is ActionResult.Blocked -> r.reason
-                    is ActionResult.Failed -> r.reason
-                }
+                val result = actionExecutor.scroll(dir, decision.nodeId)
+                (result is ActionResult.Success) to result.describe()
             }
-            AgentActionType.BACK -> when (val r = actionExecutor.back()) {
-                is ActionResult.Success -> r.detail
-                is ActionResult.Blocked -> r.reason
-                is ActionResult.Failed -> r.reason
+            AgentActionType.BACK -> {
+                val r = actionExecutor.back()
+                (r is ActionResult.Success) to r.describe()
             }
-            AgentActionType.HOME -> when (val r = actionExecutor.home()) {
-                is ActionResult.Success -> r.detail
-                is ActionResult.Blocked -> r.reason
-                is ActionResult.Failed -> r.reason
+            AgentActionType.HOME -> {
+                val r = actionExecutor.home()
+                (r is ActionResult.Success) to r.describe()
+            }
+            AgentActionType.WAIT -> {
+                delay(1400)
+                true to "Waited for UI update"
             }
             AgentActionType.OPEN_APP -> {
                 val target = decision.text.orEmpty()
                 val outcome = tier0Gateway.launchApp(target)
+                if (outcome.success) delay(900)
+                outcome.success to outcome.detail
+            }
+            AgentActionType.OPEN_SETTINGS -> {
+                val target = decision.text.orEmpty()
+                val outcome = tier0Gateway.openSettings(target)
                 if (outcome.success) delay(800)
-                outcome.detail
+                outcome.success to outcome.detail
             }
             AgentActionType.SHARE_FILE -> {
                 val keywordOrPath = decision.text.orEmpty()
                 val outcome = tier0Gateway.shareLocalFile(keywordOrPath, currentPackage, null)
-                outcome.detail
+                outcome.success to outcome.detail
             }
-            AgentActionType.ASK_USER -> decision.text ?: "Waiting for user"
-            AgentActionType.DONE -> decision.thought
+            AgentActionType.ASK_USER -> true to (decision.text ?: "Waiting for user")
+            AgentActionType.DONE -> true to decision.thought
         }
+    }
+
+    private fun ActionResult.describe(): String = when (this) {
+        is ActionResult.Success -> detail
+        is ActionResult.Blocked -> reason
+        is ActionResult.Failed -> reason
     }
 
     private fun detectBlockingPromoDismissNode(screen: PrunedScreen): PrunedUiNode? {
         val dismissLabels = setOf("skip", "not now", "maybe later", "no thanks", "dismiss")
         return screen.nodes.firstOrNull { node ->
-            if (!node.clickable) return@firstOrNull false
+            if (!node.clickable || !node.enabled) return@firstOrNull false
             val textLower = node.text?.trim()?.lowercase().orEmpty()
             val descLower = node.desc?.trim()?.lowercase().orEmpty()
             textLower in dismissLabels || descLower in dismissLabels
@@ -434,7 +507,6 @@ class AgentOrchestrator @Inject constructor(
     }
 
     companion object {
-        const val DEFAULT_MAX_STEPS = 15
-        private const val STEP_SETTLE_DELAY_MS = 900L
+        private const val STEP_SETTLE_DELAY_MS = 850L
     }
 }
