@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">MIMORE</string>
+    <string name="app_name">Mimore</string>
+    <string name="accessibility_service_label">Mimore OS Agent</string>
+    <string name="accessibility_service_description">Lets Mimore read pruned on-screen controls and tap or type on your behalf while keeping sensitive apps blocked and passwords masked.</string>
+    <string name="notification_listener_label">Mimore VIP Watch</string>
 </resources>
