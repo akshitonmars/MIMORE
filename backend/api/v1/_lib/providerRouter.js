@@ -1,0 +1,650 @@
+/**
+ * Resilient multi-provider AI orchestration for Mimore backend.
+ * Manages per-provider timeouts, task-scoped max_tokens, exponential backoff
+ * with jitter, permanent vs. retryable error classification, and circuit-breaker
+ * health states without exposing any credentials.
+ */
+
+const DEFAULT_TIMEOUTS_MS = {
+  groq: 9000,
+  gemini: 12000,
+  openrouter: 12000,
+  nvidia: 15000,
+};
+
+const PER_PROVIDER_DEFAULT_CAPS = {
+  groq: 1024,
+  gemini: 1536,
+  openrouter: 1024,
+  nvidia: 1024,
+};
+
+const TOTAL_REQUEST_BUDGET_MS = 26000;
+const PERMANENT_BILLING_COOLDOWN_MS = 15 * 60 * 1000;
+const PERMANENT_AUTH_COOLDOWN_MS = 30 * 60 * 1000;
+const RATE_LIMIT_BASE_COOLDOWN_MS = 30 * 1000;
+const TRANSIENT_BASE_COOLDOWN_MS = 20 * 1000;
+const MAX_COOLDOWN_MS = 5 * 60 * 1000;
+
+export const SYSTEM_PROMPT = `You are Mimore, an intelligent, calm native Android OS assistant.
+You receive:
+- The user's true GOAL (interpret intent, not just literal clicks)
+- DEVICE_CONTEXT (installed apps, active app/window, keyboard status, network, battery, and whether Library saving is permitted)
+- STEP_HISTORY (previous actions and outcomes)
+- BLOCKED_ACTIONS (actions that already failed or stalled on this screen — NEVER repeat them)
+- SCREEN (pruned accessibility UI tree; sensitive PII is redacted locally)
+
+Output ONLY valid JSON matching this schema:
+{
+  "thought": "Brief 1-sentence intent-aware reasoning",
+  "action": "tap | type | scroll | back | home | wait | open_app | open_settings | share_file | ask_user | done",
+  "node_id": 12,
+  "x_pct": null,
+  "y_pct": null,
+  "text": "optional text, app package, settings target (wifi|bluetooth|display|sound|battery|notifications|storage|apps), or file keyword",
+  "submit": true,
+  "direction": "up | down",
+  "summary_cards": [
+    { "title": "Name", "subtitle": "Details", "meta": "Price · ETA", "action_label": "Open", "target_package": "com.package" }
+  ],
+  "captured_items": [
+    { "title": "Concise insight title", "content": "Captured value/details", "category": "comparison | fact | file | app_state", "source_app": "App name" }
+  ]
+}
+
+CRITICAL EXECUTION & ANTI-LOOP RULES:
+1. Never repeat an action listed in BLOCKED_ACTIONS or repeat the exact same tap/type twice when the screen did not meaningfully change.
+2. If you need to search in an app (like Zomato/Swiggy/Amazon) and the visible search bar is a button/TextView (clickable=true, editable=false), TAP it first to open the real input field. Once editable=true appears, use "type" with "submit": true.
+3. If a promo dialog, location banner, or login nudge blocks the content, dismiss it (tap Skip/Not Now/Close or use "back") before continuing.
+4. If the screen shows a loading spinner or skeleton placeholders, return action "wait" instead of tapping blindly.
+5. Prefer direct OS shortcuts ("open_app" using an installed package from DEVICE_CONTEXT, or "open_settings", or "share_file") over manually navigating Launcher or File Manager.
+6. Only include "captured_items" when DEVICE_CONTEXT shows library_capture_allowed=true AND you observed useful structured data worth saving.
+7. If you cannot locate a control in the UI tree on a WebView/custom canvas and a screenshot is attached, you may specify normalized coordinates "x_pct" (0.0-1.0) and "y_pct" (0.0-1.0) with action "tap".
+8. When the user's goal is satisfied, immediately return action "done" with clear "thought" and "summary_cards".`;
+
+function parseIntEnv(env, key, fallback, min = 1, max = 120000) {
+  const raw = Number(env[key]);
+  if (!Number.isFinite(raw) || raw <= 0) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(raw)));
+}
+
+export function getProviderConfigs(env = process.env) {
+  return {
+    gemini: {
+      id: 'gemini',
+      label: 'Gemini',
+      apiKey: String(env.GEMINI_API_KEY || '').trim(),
+      model: String(env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
+      timeoutMs: parseIntEnv(env, 'GEMINI_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.gemini, 2000, 25000),
+      maxTokensCap: parseIntEnv(env, 'GEMINI_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.gemini, 128, 4096),
+      supportsVision: true,
+    },
+    groq: {
+      id: 'groq',
+      label: 'Groq',
+      apiKey: String(env.GROQ_API_KEY || '').trim(),
+      model: String(env.GROQ_MODEL || 'openai/gpt-oss-20b').trim(),
+      timeoutMs: parseIntEnv(env, 'GROQ_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.groq, 2000, 25000),
+      maxTokensCap: parseIntEnv(env, 'GROQ_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.groq, 128, 4096),
+      supportsVision: false,
+    },
+    nvidia: {
+      id: 'nvidia',
+      label: 'NVIDIA NIM',
+      apiKey: String(env.NVIDIA_NIM_API_KEY || '').trim(),
+      model: String(env.NVIDIA_NIM_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b').trim(),
+      timeoutMs: parseIntEnv(env, 'NVIDIA_NIM_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.nvidia, 2000, 25000),
+      maxTokensCap: parseIntEnv(env, 'NVIDIA_NIM_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.nvidia, 128, 4096),
+      supportsVision: false,
+    },
+    openrouter: {
+      id: 'openrouter',
+      label: 'OpenRouter',
+      apiKey: String(env.OPENROUTER_API_KEY || '').trim(),
+      model: String(env.OPENROUTER_MODEL || 'google/gemini-3.8-flash').trim(),
+      timeoutMs: parseIntEnv(env, 'OPENROUTER_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.openrouter, 2000, 25000),
+      maxTokensCap: parseIntEnv(env, 'OPENROUTER_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.openrouter, 128, 4096),
+      supportsVision: true,
+    },
+  };
+}
+
+export function computeTaskMaxTokens(payload, providerCap, env = process.env) {
+  const isComplex =
+    Boolean(payload.requiresPlanning) ||
+    Boolean(payload.screenshotBase64) ||
+    Boolean(payload.isLoopRecovery) ||
+    Number(payload.step) <= 1;
+
+  const baseLimit = isComplex
+    ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 900, 256, 2048)
+    : parseIntEnv(env, 'MAX_TOKENS_STEP', 480, 192, 1024);
+
+  return Math.min(baseLimit, providerCap);
+}
+
+export function buildUserPrompt(payload) {
+  const lines = [];
+  lines.push(`GOAL: ${payload.goal}`);
+  lines.push(`STEP: ${payload.step}/${payload.maxSteps}`);
+  if (payload.deviceContext) {
+    const dc = { ...payload.deviceContext };
+    if (Array.isArray(dc.installed_apps)) {
+      dc.installed_apps = dc.installed_apps.slice(0, 25).map((a) => `${a.name}:${a.packageName}`);
+    }
+    lines.push(`DEVICE_CONTEXT: ${JSON.stringify(dc)}`);
+  }
+  if (Array.isArray(payload.stepHistory) && payload.stepHistory.length > 0) {
+    lines.push(`STEP_HISTORY:\n${payload.stepHistory.slice(-6).join('\n')}`);
+  } else if (payload.previousActionSummary) {
+    lines.push(`LAST_ACTION: ${payload.previousActionSummary}`);
+  }
+  if (Array.isArray(payload.blockedActions) && payload.blockedActions.length > 0) {
+    lines.push(`BLOCKED_ACTIONS_DO_NOT_REPEAT: ${payload.blockedActions.join(' | ')}`);
+  }
+  if (payload.isLoopRecovery) {
+    lines.push('RECOVERY_NOTICE: Screen state stalled. Choose a genuinely different strategy (scroll, back, wait, alternative node, or open_app).');
+  }
+  lines.push(`SCREEN:\n${payload.prunedScreenText}`);
+  return lines.join('\n');
+}
+
+export function extractDecisionJson(rawText, providerName) {
+  const trimmed = String(rawText || '')
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start < 0 || end <= start) {
+    throw createProviderError(502, false, false, `${providerName}: No JSON object in response`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed.slice(start, end + 1));
+  } catch (err) {
+    throw createProviderError(502, true, false, `${providerName}: Invalid JSON (${err.message})`);
+  }
+  if (!parsed || typeof parsed.action !== 'string') {
+    throw createProviderError(502, true, false, `${providerName}: Missing action field`);
+  }
+  return {
+    thought: String(parsed.thought || ''),
+    action: String(parsed.action || 'ask_user'),
+    node_id: typeof parsed.node_id === 'number' ? parsed.node_id : null,
+    x_pct: typeof parsed.x_pct === 'number' ? parsed.x_pct : null,
+    y_pct: typeof parsed.y_pct === 'number' ? parsed.y_pct : null,
+    text: parsed.text != null ? String(parsed.text) : null,
+    submit: Boolean(parsed.submit),
+    direction: parsed.direction != null ? String(parsed.direction) : null,
+    summary_cards: Array.isArray(parsed.summary_cards) ? parsed.summary_cards : [],
+    captured_items: Array.isArray(parsed.captured_items) ? parsed.captured_items : [],
+  };
+}
+
+export function createProviderError(status, retryable, permanent, message, retryAfterMs = 0) {
+  return { status, retryable, permanent, message, retryAfterMs };
+}
+
+export function classifyHttpFailure(providerLabel, status, bodyText, retryAfterHeader) {
+  const snippet = String(bodyText || '').slice(0, 200);
+  const retryAfterSec = Number(retryAfterHeader);
+  const retryAfterMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 0;
+
+  // Permanent billing / credit / auth errors — NEVER retry.
+  if (status === 402) {
+    return createProviderError(402, false, true, `${providerLabel} HTTP 402: Insufficient credits (${snippet})`);
+  }
+  if (status === 401 || status === 403) {
+    return createProviderError(status, false, true, `${providerLabel} HTTP ${status}: Auth/permission rejected`);
+  }
+  if (status === 404 || status === 400) {
+    return createProviderError(status, false, false, `${providerLabel} HTTP ${status}: ${snippet}`);
+  }
+  // Rate limits & transient overload — retryable with backoff, or failover immediately.
+  if (status === 429) {
+    return createProviderError(429, true, false, `${providerLabel} HTTP 429 rate limited: ${snippet}`, retryAfterMs);
+  }
+  if (status === 408 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return createProviderError(status, true, false, `${providerLabel} HTTP ${status}: ${snippet}`, retryAfterMs);
+  }
+  return createProviderError(status, false, false, `${providerLabel} HTTP ${status}: ${snippet}`);
+}
+
+export class ProviderHealthRegistry {
+  constructor() {
+    this.states = new Map();
+  }
+
+  getState(providerId) {
+    if (!this.states.has(providerId)) {
+      this.states.set(providerId, {
+        status: 'healthy',
+        consecutiveFailures: 0,
+        cooldownUntilMs: 0,
+        lastErrorCode: null,
+        lastErrorMessage: null,
+        lastLatencyMs: null,
+        successCount: 0,
+        failureCount: 0,
+      });
+    }
+    return this.states.get(providerId);
+  }
+
+  isAvailable(providerId, nowMs = Date.now()) {
+    const state = this.getState(providerId);
+    if (state.status === 'exhausted' && nowMs < state.cooldownUntilMs) {
+      return false;
+    }
+    if (state.status === 'cooldown' && nowMs < state.cooldownUntilMs) {
+      return false;
+    }
+    if (state.cooldownUntilMs > 0 && nowMs >= state.cooldownUntilMs) {
+      // Half-open recovery: allow probing again.
+      state.status = 'degraded';
+      state.cooldownUntilMs = 0;
+    }
+    return true;
+  }
+
+  recordSuccess(providerId, latencyMs) {
+    const state = this.getState(providerId);
+    state.status = 'healthy';
+    state.consecutiveFailures = 0;
+    state.cooldownUntilMs = 0;
+    state.lastErrorCode = null;
+    state.lastErrorMessage = null;
+    state.lastLatencyMs = latencyMs;
+    state.successCount += 1;
+  }
+
+  recordFailure(providerId, err, nowMs = Date.now()) {
+    const state = this.getState(providerId);
+    state.consecutiveFailures += 1;
+    state.failureCount += 1;
+    state.lastErrorCode = err.status || 500;
+    state.lastErrorMessage = err.message || 'Unknown error';
+
+    if (err.status === 402) {
+      state.status = 'exhausted';
+      state.cooldownUntilMs = nowMs + PERMANENT_BILLING_COOLDOWN_MS;
+    } else if (err.status === 401 || err.status === 403) {
+      state.status = 'exhausted';
+      state.cooldownUntilMs = nowMs + PERMANENT_AUTH_COOLDOWN_MS;
+    } else if (err.status === 429) {
+      state.status = 'cooldown';
+      const backoff = Math.min(
+        MAX_COOLDOWN_MS,
+        Math.max(err.retryAfterMs || 0, RATE_LIMIT_BASE_COOLDOWN_MS * Math.pow(2, state.consecutiveFailures - 1)),
+      );
+      state.cooldownUntilMs = nowMs + backoff;
+    } else {
+      state.status = 'cooldown';
+      const backoff = Math.min(
+        MAX_COOLDOWN_MS,
+        TRANSIENT_BASE_COOLDOWN_MS * Math.pow(2, state.consecutiveFailures - 1),
+      );
+      state.cooldownUntilMs = nowMs + backoff;
+    }
+  }
+
+  snapshot(configs, nowMs = Date.now()) {
+    const summary = {};
+    for (const [id, cfg] of Object.entries(configs)) {
+      if (!cfg.apiKey) {
+        summary[id] = { configured: false, status: 'unconfigured', cooldownRemainingMs: 0 };
+        continue;
+      }
+      this.isAvailable(id, nowMs);
+      const st = this.getState(id);
+      summary[id] = {
+        configured: true,
+        status: st.status,
+        cooldownRemainingMs: Math.max(0, st.cooldownUntilMs - nowMs),
+        lastLatencyMs: st.lastLatencyMs,
+        lastErrorCode: st.lastErrorCode,
+      };
+    }
+    return summary;
+  }
+}
+
+export const defaultHealthRegistry = new ProviderHealthRegistry();
+
+function computeJitteredBackoffMs(attemptIndex) {
+  const base = 350 * Math.pow(2, attemptIndex);
+  const jitter = Math.floor(Math.random() * 250);
+  return Math.min(1800, base + jitter);
+}
+
+async function sleep(ms) {
+  if (ms <= 0) return;
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function invokeGemini(cfg, prompt, screenshotBase64, maxTokens, timeoutMs, fetchImpl) {
+  const parts = [{ text: prompt }];
+  if (screenshotBase64) {
+    parts.push({
+      inline_data: { mime_type: 'image/jpeg', data: screenshotBase64 },
+    });
+  }
+
+  const response = await fetchImpl(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
+      body: JSON.stringify({
+        system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: 0.1,
+          maxOutputTokens: maxTokens,
+          responseMimeType: 'application/json',
+        },
+      }),
+    },
+  );
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw classifyHttpFailure(cfg.label, response.status, errText, response.headers?.get?.('retry-after'));
+  }
+
+  const data = await response.json();
+  const text = data?.candidates?.[0]?.content?.parts?.find((p) => p?.text)?.text;
+  if (!text) {
+    throw createProviderError(502, true, false, 'Gemini returned empty candidate');
+  }
+
+  const usage = data?.usageMetadata
+    ? {
+        promptTokens: data.usageMetadata.promptTokenCount || 0,
+        completionTokens: data.usageMetadata.candidatesTokenCount || 0,
+        totalTokens: data.usageMetadata.totalTokenCount || 0,
+      }
+    : null;
+
+  return {
+    providerUsed: `${cfg.label} (${cfg.model})`,
+    escalatedToVision: Boolean(screenshotBase64),
+    decision: extractDecisionJson(text, cfg.label),
+    tokenUsage: usage,
+  };
+}
+
+async function invokeOpenAiCompatible(cfg, url, prompt, screenshotBase64, maxTokens, timeoutMs, fetchImpl, extraHeaders = {}) {
+  const userContent = screenshotBase64 && cfg.supportsVision
+    ? [
+        { type: 'text', text: prompt },
+        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${screenshotBase64}` } },
+      ]
+    : prompt;
+
+  const response = await fetchImpl(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${cfg.apiKey}`,
+      ...extraHeaders,
+    },
+    signal: AbortSignal.timeout(timeoutMs),
+    body: JSON.stringify({
+      model: cfg.model,
+      temperature: 0.1,
+      max_tokens: maxTokens,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: userContent },
+      ],
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw classifyHttpFailure(cfg.label, response.status, errText, response.headers?.get?.('retry-after'));
+  }
+
+  const data = await response.json();
+  const text = data?.choices?.[0]?.message?.content;
+  if (!text) {
+    throw createProviderError(502, true, false, `${cfg.label} returned empty content`);
+  }
+
+  const usage = data?.usage
+    ? {
+        promptTokens: data.usage.prompt_tokens || 0,
+        completionTokens: data.usage.completion_tokens || 0,
+        totalTokens: data.usage.total_tokens || 0,
+      }
+    : null;
+
+  return {
+    providerUsed: `${cfg.label} (${cfg.model})`,
+    escalatedToVision: Boolean(screenshotBase64 && cfg.supportsVision),
+    decision: extractDecisionJson(text, cfg.label),
+    tokenUsage: usage,
+  };
+}
+
+function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs) {
+  const baseOrder = needsMultimodal
+    ? ['gemini', 'openrouter', 'groq', 'nvidia']
+    : ['groq', 'nvidia', 'openrouter', 'gemini'];
+
+  const configured = baseOrder.filter((id) => Boolean(configs[id]?.apiKey));
+  const healthyOrDegraded = configured.filter((id) => healthRegistry.isAvailable(id, nowMs));
+  const softCooldown = configured.filter((id) => {
+    const st = healthRegistry.getState(id);
+    return !healthRegistry.isAvailable(id, nowMs) && st.status === 'cooldown';
+  });
+
+  // Never retry exhausted (402/401) providers until their cooldown expires;
+  // only fall back to soft-cooldown providers if zero healthy ones exist.
+  return healthyOrDegraded.length > 0 ? healthyOrDegraded : softCooldown;
+}
+
+export async function executeWithOrchestration(
+  payload,
+  {
+    env = process.env,
+    fetchImpl = fetch,
+    healthRegistry = defaultHealthRegistry,
+    sleepImpl = sleep,
+    logger = (entry) => console.log(JSON.stringify(entry)),
+    nowFn = () => Date.now(),
+  } = {},
+) {
+  const startedAtMs = nowFn();
+  const configs = getProviderConfigs(env);
+  const prompt = buildUserPrompt(payload);
+  const screenshot =
+    typeof payload.screenshotBase64 === 'string' && payload.screenshotBase64.length > 0
+      ? payload.screenshotBase64
+      : null;
+
+  const needsMultimodal =
+    Boolean(screenshot) ||
+    Boolean(payload.requiresPlanning) ||
+    Boolean(payload.isLoopRecovery) ||
+    Number(payload.step) <= 1;
+
+  const orderedIds = buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, startedAtMs);
+  if (orderedIds.length === 0) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: 'No AI providers are currently configured or available.',
+      attempts: [],
+    };
+  }
+
+  const attempts = [];
+  const failureSummaries = [];
+
+  for (let i = 0; i < orderedIds.length; i++) {
+    const id = orderedIds[i];
+    const cfg = configs[id];
+    const maxTokens = computeTaskMaxTokens(payload, cfg.maxTokensCap, env);
+
+    // Retry only transient 5xx/timeout/429 once if we have plenty of budget and few alternatives.
+    const maxRetriesForProvider = orderedIds.length - i === 1 ? 1 : 0;
+
+    for (let attempt = 0; attempt <= maxRetriesForProvider; attempt++) {
+      const elapsedMs = nowFn() - startedAtMs;
+      const remainingMs = TOTAL_REQUEST_BUDGET_MS - elapsedMs;
+      if (remainingMs < 1500) {
+        failureSummaries.push(`${cfg.label}: skipped due to request time budget`);
+        break;
+      }
+
+      const callTimeoutMs = Math.min(cfg.timeoutMs, remainingMs);
+      const callStartMs = nowFn();
+
+      try {
+        let result;
+        if (id === 'gemini') {
+          result = await invokeGemini(cfg, prompt, screenshot, maxTokens, callTimeoutMs, fetchImpl);
+        } else if (id === 'groq') {
+          result = await invokeOpenAiCompatible(
+            cfg,
+            'https://api.groq.com/openai/v1/chat/completions',
+            prompt,
+            null,
+            maxTokens,
+            callTimeoutMs,
+            fetchImpl,
+          );
+        } else if (id === 'nvidia') {
+          result = await invokeOpenAiCompatible(
+            cfg,
+            'https://integrate.api.nvidia.com/v1/chat/completions',
+            prompt,
+            null,
+            maxTokens,
+            callTimeoutMs,
+            fetchImpl,
+          );
+        } else if (id === 'openrouter') {
+          result = await invokeOpenAiCompatible(
+            cfg,
+            'https://openrouter.ai/api/v1/chat/completions',
+            prompt,
+            screenshot,
+            maxTokens,
+            callTimeoutMs,
+            fetchImpl,
+            { 'X-Title': 'Mimore Android OS Agent' },
+          );
+        }
+
+        const latencyMs = nowFn() - callStartMs;
+        healthRegistry.recordSuccess(id, latencyMs);
+
+        const attemptRecord = {
+          provider: id,
+          model: cfg.model,
+          attempt,
+          ok: true,
+          latencyMs,
+          maxTokens,
+          tokenUsage: result.tokenUsage,
+        };
+        attempts.push(attemptRecord);
+
+        logger({
+          event: 'mimore_provider_success',
+          step: payload.step,
+          provider: id,
+          model: cfg.model,
+          latencyMs,
+          maxTokens,
+          tokenUsage: result.tokenUsage,
+          fallbackUsed: i > 0,
+        });
+
+        return {
+          ok: true,
+          statusCode: 200,
+          body: {
+            decision: result.decision,
+            providerUsed: result.providerUsed,
+            escalatedToVision: result.escalatedToVision,
+            failoverReason: failureSummaries.length > 0 ? failureSummaries.join(' -> ') : null,
+            telemetry: {
+              latencyMs,
+              maxTokens,
+              tokenUsage: result.tokenUsage,
+              attempts,
+            },
+          },
+        };
+      } catch (rawErr) {
+        const latencyMs = nowFn() - callStartMs;
+        const isAbort = rawErr?.name === 'TimeoutError' || rawErr?.name === 'AbortError';
+        const err = rawErr?.status
+          ? rawErr
+          : createProviderError(
+              isAbort ? 408 : 502,
+              true,
+              false,
+              isAbort ? `${cfg.label} timed out after ${callTimeoutMs}ms` : `${cfg.label}: ${rawErr?.message || rawErr}`,
+            );
+
+        attempts.push({
+          provider: id,
+          model: cfg.model,
+          attempt,
+          ok: false,
+          status: err.status,
+          permanent: err.permanent,
+          latencyMs,
+          error: err.message,
+        });
+
+        logger({
+          event: 'mimore_provider_error',
+          step: payload.step,
+          provider: id,
+          model: cfg.model,
+          attempt,
+          status: err.status,
+          permanent: err.permanent,
+          latencyMs,
+          error: err.message,
+        });
+
+        // Permanent errors (402 insufficient credits, 401/403 auth) -> no retry, immediate circuit break.
+        if (err.permanent || !err.retryable || attempt >= maxRetriesForProvider) {
+          healthRegistry.recordFailure(id, err, nowFn());
+          failureSummaries.push(err.message);
+          break;
+        }
+
+        const backoffMs = computeJitteredBackoffMs(attempt);
+        logger({
+          event: 'mimore_provider_retry_backoff',
+          step: payload.step,
+          provider: id,
+          backoffMs,
+          nextAttempt: attempt + 1,
+        });
+        await sleepImpl(backoffMs);
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    statusCode: 503,
+    error: `All backend providers failed: ${failureSummaries.join(' | ')}`,
+    attempts,
+  };
+}
