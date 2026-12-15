@@ -1,0 +1,42 @@
+package com.mimore.app.di
+
+import com.mimore.app.brain.HttpTransport
+import com.mimore.app.brain.HudGateway
+import com.mimore.app.brain.OkHttpTransport
+import com.mimore.app.brain.StubHudGateway
+import com.mimore.app.brain.StubTaskLogSink
+import com.mimore.app.brain.StubTier0Gateway
+import com.mimore.app.brain.TaskLogSink
+import com.mimore.app.brain.Tier0Gateway
+import com.mimore.app.data.prefs.RouterConfigSource
+import com.mimore.app.data.prefs.SecurePreferences
+import dagger.Binds
+import dagger.Module
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class BrainModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindRouterConfigSource(impl: SecurePreferences): RouterConfigSource
+
+    @Binds
+    @Singleton
+    abstract fun bindHttpTransport(impl: OkHttpTransport): HttpTransport
+
+    @Binds
+    @Singleton
+    abstract fun bindTier0Gateway(impl: StubTier0Gateway): Tier0Gateway
+
+    @Binds
+    @Singleton
+    abstract fun bindHudGateway(impl: StubHudGateway): HudGateway
+
+    @Binds
+    @Singleton
+    abstract fun bindTaskLogSink(impl: StubTaskLogSink): TaskLogSink
+}

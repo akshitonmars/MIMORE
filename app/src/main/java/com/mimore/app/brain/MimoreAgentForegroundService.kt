@@ -1,0 +1,146 @@
+package com.mimore.app.brain
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
+import com.mimore.app.MainActivity
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+@AndroidEntryPoint
+class MimoreAgentForegroundService : LifecycleService() {
+
+    @Inject
+    lateinit var orchestrator: AgentOrchestrator
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+        startForegroundCompat(buildNotification("Mimore ready"))
+        observeRuntimeState()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        when (intent?.action) {
+            ACTION_KILL -> {
+                orchestrator.killSwitch()
+                stopSelf()
+            }
+            ACTION_RUN_GOAL -> {
+                val goal = intent.getStringExtra(EXTRA_GOAL).orEmpty()
+                val vipAuto = intent.getBooleanExtra(EXTRA_VIP_AUTO, false)
+                if (goal.isNotBlank()) {
+                    orchestrator.startTask(goal, vipAutoApproved = vipAuto)
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun observeRuntimeState() {
+        lifecycleScope.launch {
+            orchestrator.state.collectLatest { state ->
+                val text = when (state) {
+                    AgentRuntimeState.Idle -> "Mimore standing by"
+                    is AgentRuntimeState.Running -> "STEP ${state.step}/${state.maxSteps} · ${state.statusLabel}"
+                    is AgentRuntimeState.WaitingConfirmation -> "Waiting for your confirmation"
+                    is AgentRuntimeState.PausedBlocked -> state.message
+                    is AgentRuntimeState.Completed -> "Done: ${state.summary}"
+                    is AgentRuntimeState.Cancelled -> state.message
+                    is AgentRuntimeState.Failed -> "Stopped: ${state.message}"
+                }
+                val mgr = getSystemService(NotificationManager::class.java)
+                mgr?.notify(NOTIFICATION_ID, buildNotification(text))
+            }
+        }
+    }
+
+    private fun startForegroundCompat(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildNotification(statusText: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val killIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, MimoreAgentForegroundService::class.java).setAction(ACTION_KILL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setContentTitle("Mimore Operator")
+            .setContentText(statusText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openIntent)
+            .addAction(0, "Kill Switch", killIntent)
+            .build()
+    }
+
+    private fun ensureChannel() {
+        val mgr = getSystemService(NotificationManager::class.java) ?: return
+        val existing = mgr.getNotificationChannel(CHANNEL_ID)
+        if (existing == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Mimore Live Agent",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Shows active Mimore task status and one-tap kill switch"
+            }
+            mgr.createNotificationChannel(channel)
+        }
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "mimore_agent_channel"
+        private const val NOTIFICATION_ID = 1001
+        const val ACTION_RUN_GOAL = "com.mimore.app.action.RUN_GOAL"
+        const val ACTION_KILL = "com.mimore.app.action.KILL"
+        const val EXTRA_GOAL = "extra_goal"
+        const val EXTRA_VIP_AUTO = "extra_vip_auto"
+
+        fun startGoal(context: Context, goal: String, vipAutoApproved: Boolean = false) {
+            val intent = Intent(context, MimoreAgentForegroundService::class.java).apply {
+                action = ACTION_RUN_GOAL
+                putExtra(EXTRA_GOAL, goal)
+                putExtra(EXTRA_VIP_AUTO, vipAutoApproved)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stopAgent(context: Context) {
+            val intent = Intent(context, MimoreAgentForegroundService::class.java).apply {
+                action = ACTION_KILL
+            }
+            context.startService(intent)
+        }
+    }
+}
