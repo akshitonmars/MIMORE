@@ -33,10 +33,12 @@ class DeviceContextCollector @Inject constructor(
         val batteryManager = context.getSystemService(BatteryManager::class.java)
         val battery = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
 
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val network = cm?.activeNetwork
-        val caps = if (network != null) cm.getNetworkCapabilities(network) else null
-        val online = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val online = runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            val network = cm?.activeNetwork
+            val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+            caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        }.getOrDefault(true)
 
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         val locked = keyguard?.isKeyguardLocked == true
