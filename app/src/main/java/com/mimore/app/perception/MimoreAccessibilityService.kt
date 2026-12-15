@@ -1,0 +1,140 @@
+package com.mimore.app.perception
+
+import android.accessibilityservice.AccessibilityService
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Build
+import android.view.Display
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayOutputStream
+import javax.inject.Inject
+import kotlin.coroutines.resume
+
+@AndroidEntryPoint
+class MimoreAccessibilityService : AccessibilityService() {
+
+    @Inject
+    lateinit var accessibilityBridge: AccessibilityBridge
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        accessibilityBridge.attach(this)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString()
+            ?: rootInActiveWindow?.packageName?.toString()
+            ?: return
+        val signals = buildList {
+            event?.text?.forEach { cs ->
+                cs?.toString()?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+            event?.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+        accessibilityBridge.onForegroundPackageChanged(pkg, signals)
+    }
+
+    override fun onInterrupt() {
+        // Keep connection clean; orchestrator listens to isConnected state.
+    }
+
+    override fun onDestroy() {
+        accessibilityBridge.detach()
+        super.onDestroy()
+    }
+
+    fun snapshotNode(node: AccessibilityNodeInfo, depth: Int): RawUiNode {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+
+        val children = if (depth < MAX_TREE_DEPTH) {
+            buildList {
+                for (i in 0 until node.childCount) {
+                    val child = node.getChild(i) ?: continue
+                    add(snapshotNode(child, depth + 1))
+                }
+            }
+        } else {
+            emptyList()
+        }
+
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString()
+        } else {
+            null
+        }
+
+        return RawUiNode(
+            packageName = node.packageName?.toString().orEmpty(),
+            className = node.className?.toString().orEmpty(),
+            viewIdResourceName = node.viewIdResourceName,
+            text = node.text?.toString(),
+            contentDescription = node.contentDescription?.toString(),
+            hintText = hint,
+            isClickable = node.isClickable,
+            isEditable = node.isEditable,
+            isScrollable = node.isScrollable,
+            isCheckable = node.isCheckable,
+            isChecked = node.isChecked,
+            isPassword = node.isPassword,
+            isEnabled = node.isEnabled,
+            isVisibleToUser = node.isVisibleToUser,
+            bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
+            children = children,
+        )
+    }
+
+    suspend fun takeCompressedScreenshotBytes(maxWidthPx: Int = 720, quality: Int = 65): ByteArray? {
+        return suspendCancellableCoroutine { cont ->
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val hardwareBuffer = screenshot.hardwareBuffer
+                        var hwBitmap: Bitmap? = null
+                        var swBitmap: Bitmap? = null
+                        var scaledBitmap: Bitmap? = null
+                        try {
+                            hwBitmap = Bitmap.wrapHardwareBuffer(hardwareBuffer, screenshot.colorSpace)
+                            if (hwBitmap == null) {
+                                if (cont.isActive) cont.resume(null)
+                                return
+                            }
+                            swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            val targetBitmap = if (swBitmap.width > maxWidthPx) {
+                                val ratio = maxWidthPx.toFloat() / swBitmap.width.toFloat()
+                                val targetHeight = (swBitmap.height * ratio).toInt().coerceAtLeast(1)
+                                scaledBitmap = Bitmap.createScaledBitmap(swBitmap, maxWidthPx, targetHeight, true)
+                                scaledBitmap
+                            } else {
+                                swBitmap
+                            }
+                            val output = ByteArrayOutputStream()
+                            targetBitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+                            if (cont.isActive) cont.resume(output.toByteArray())
+                        } catch (_: Throwable) {
+                            if (cont.isActive) cont.resume(null)
+                        } finally {
+                            scaledBitmap?.recycle()
+                            swBitmap?.recycle()
+                            hwBitmap?.recycle()
+                            hardwareBuffer.close()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                },
+            )
+        }
+    }
+
+    companion object {
+        private const val MAX_TREE_DEPTH = 40
+    }
+}
