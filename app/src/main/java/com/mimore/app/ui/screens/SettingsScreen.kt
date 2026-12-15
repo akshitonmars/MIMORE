@@ -138,7 +138,7 @@ fun SettingsScreen(
                 }
                 PresetPill("NVIDIA NIM Preset") {
                     fastBaseUrl = "https://integrate.api.nvidia.com/v1/"
-                    fastModel = "qwen/qwen3-235b-a22b"
+                    fastModel = "qwen/qwen4-35b-a3b"
                     savedNotice = false
                 }
             }
