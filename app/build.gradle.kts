@@ -36,10 +36,13 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        val backendUrl = resolveConfigValue("mimore.backend.url", "MIMORE_BACKEND_URL")
+            .ifEmpty { "https://backend-xi-three-47.vercel.app" }
+
         buildConfigField(
             "String",
             "MIMORE_BACKEND_URL",
-            "\"${resolveConfigValue("mimore.backend.url", "MIMORE_BACKEND_URL")}\"",
+            "\"$backendUrl\"",
         )
     }
 
