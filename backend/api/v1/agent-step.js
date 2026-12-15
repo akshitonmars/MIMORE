@@ -39,7 +39,11 @@ function buildUserPrompt(payload) {
   lines.push(`GOAL: ${payload.goal}`);
   lines.push(`STEP: ${payload.step}/${payload.maxSteps}`);
   if (payload.deviceContext) {
-    lines.push(`DEVICE_CONTEXT: ${JSON.stringify(payload.deviceContext)}`);
+    const dc = { ...payload.deviceContext };
+    if (Array.isArray(dc.installed_apps)) {
+      dc.installed_apps = dc.installed_apps.slice(0, 25).map((a) => `${a.name}:${a.packageName}`);
+    }
+    lines.push(`DEVICE_CONTEXT: ${JSON.stringify(dc)}`);
   }
   if (Array.isArray(payload.stepHistory) && payload.stepHistory.length > 0) {
     lines.push(`STEP_HISTORY:\n${payload.stepHistory.join('\n')}`);
@@ -91,7 +95,7 @@ async function callGemini(prompt, screenshotBase64) {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) throw { code: 401, retryable: true, message: 'Gemini not configured' };
 
-  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+  const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
   const parts = [{ text: prompt }];
   if (screenshotBase64) {
     parts.push({
@@ -214,7 +218,7 @@ export default async function handler(req, res) {
     label: 'Groq',
     url: 'https://api.groq.com/openai/v1/chat/completions',
     apiKey: (process.env.GROQ_API_KEY || '').trim(),
-    model: (process.env.GROQ_MODEL || 'openai/gpt-oss-120b').trim(),
+    model: (process.env.GROQ_MODEL || 'openai/gpt-oss-20b').trim(),
     prompt,
     screenshotBase64: null,
     supportsVision: false,
@@ -224,7 +228,7 @@ export default async function handler(req, res) {
     label: 'NVIDIA NIM',
     url: 'https://integrate.api.nvidia.com/v1/chat/completions',
     apiKey: (process.env.NVIDIA_NIM_API_KEY || '').trim(),
-    model: (process.env.NVIDIA_NIM_MODEL || 'qwen/qwen4-35b-a3b').trim(),
+    model: (process.env.NVIDIA_NIM_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b').trim(),
     prompt,
     screenshotBase64: null,
     supportsVision: false,
@@ -234,7 +238,7 @@ export default async function handler(req, res) {
     label: 'OpenRouter',
     url: 'https://openrouter.ai/api/v1/chat/completions',
     apiKey: (process.env.OPENROUTER_API_KEY || '').trim(),
-    model: (process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash').trim(),
+    model: (process.env.OPENROUTER_MODEL || 'google/gemini-3.8-flash').trim(),
     prompt,
     screenshotBase64: screenshot,
     supportsVision: true,
