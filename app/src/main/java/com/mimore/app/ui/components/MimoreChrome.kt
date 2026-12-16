@@ -193,19 +193,16 @@ fun MimoreFloatingPillDock(
                             label = "dock_fg",
                         )
                         val iconScale by animateFloatAsState(
-                            targetValue = if (selected) 1.12f else 1.0f,
+                            targetValue = if (selected) 1.07f else 1.0f,
                             animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                dampingRatio = Spring.DampingRatioNoBouncy,
                                 stiffness = Spring.StiffnessMedium,
                             ),
                             label = "icon_scale",
                         )
                         val selectionAnim by animateFloatAsState(
                             targetValue = if (selected) 1f else 0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioLowBouncy,
-                                stiffness = Spring.StiffnessMediumLow,
-                            ),
+                            animationSpec = tween(durationMillis = 200),
                             label = "icon_morph",
                         )
 
@@ -293,11 +290,11 @@ private fun DockVectorGlyph(
                 drawLine(tint, Offset(w * 0.34f, h * 0.62f), Offset(w * (0.60f + animProgress * 0.08f), h * 0.62f), strokeWidth = stroke.width, cap = StrokeCap.Round)
             }
             MimoreTab.ACTIONS -> {
-                // Clean parallel progress lines (zero dots)
-                val ext = animProgress * w * 0.08f
-                drawLine(tint, Offset(w * 0.18f, h * 0.28f), Offset(w * (0.74f + ext), h * 0.28f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.18f, h * 0.50f), Offset(w * (0.58f + ext), h * 0.50f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.18f, h * 0.72f), Offset(w * (0.82f - ext * 0.3f), h * 0.72f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                // Keep strokes cleanly inside 0.20..0.80 bounds at all animation values
+                val shift = animProgress * w * 0.06f
+                drawLine(tint, Offset(w * 0.20f, h * 0.28f), Offset(w * (0.72f + shift), h * 0.28f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.20f, h * 0.50f), Offset(w * (0.60f + shift), h * 0.50f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.20f, h * 0.72f), Offset(w * (0.78f - shift * 0.5f), h * 0.72f), strokeWidth = stroke.width, cap = StrokeCap.Round)
             }
             MimoreTab.SETTINGS -> {
                 val topKnob = w * (0.34f + animProgress * 0.30f)

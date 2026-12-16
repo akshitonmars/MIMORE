@@ -95,11 +95,7 @@ class ActionExecutor @Inject constructor(
         val editableNode = if (focusTarget.isEditable) {
             focusTarget
         } else {
-            findEditableChild(focusTarget) ?: accessibilityBridge.findFirstFocusedEditableNode()
-        }
-
-        if (editableNode == null) {
-            return ActionResult.Failed("No editable input ready for node #$nodeId")
+            findEditableChild(focusTarget) ?: accessibilityBridge.findFirstFocusedEditableNode() ?: focusTarget
         }
 
         val args = Bundle().apply {

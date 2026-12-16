@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -151,8 +152,8 @@ class AgentOrchestrator @Inject constructor(
 
                 val activeAppLabel = shortAppLabel(screen.packageName)
 
-                // If screen is clearly loading, wait briefly instead of firing blind clicks.
-                if (screen.isLoading && !tracker.isInStallOrLoop) {
+                // If screen is clearly loading with zero clickable controls, wait briefly.
+                if (screen.isLoading && screen.clickableCount == 0 && !tracker.isInStallOrLoop) {
                     updateState(
                         AgentRuntimeState.Running(
                             taskId = taskId,
@@ -165,7 +166,7 @@ class AgentOrchestrator @Inject constructor(
                             currentApp = activeAppLabel,
                         ),
                     )
-                    delay(1200)
+                    delay(900)
                     continue
                 }
 
@@ -227,7 +228,9 @@ class AgentOrchestrator @Inject constructor(
                 )
 
                 // 2. THINK (Device-aware + execution trace + blocked actions)
-                val deviceContext = deviceContextCollector.collect(screen.packageName)
+                val deviceContext = withContext(Dispatchers.IO) {
+                    deviceContextCollector.collect(screen.packageName)
+                }
                 val safeGoal = piiRedactor.redactText(goal)
                 val request = ModelRequest(
                     goal = safeGoal,
@@ -400,12 +403,6 @@ class AgentOrchestrator @Inject constructor(
                 }
 
                 delay(STEP_SETTLE_DELAY_MS)
-
-                // Detect zero-delta screen immediately after action so next step avoids repeating it.
-                val afterPerception = accessibilityBridge.captureScreen()
-                if (afterPerception is PerceptionState.Ready) {
-                    tracker.checkPostActionStall(screen, afterPerception.screen, decision)
-                }
             }
 
             val capMessage = "Reached step limit ($maxSteps/$maxSteps) without completion"
@@ -528,6 +525,6 @@ class AgentOrchestrator @Inject constructor(
     }
 
     companion object {
-        private const val STEP_SETTLE_DELAY_MS = 850L
+        private const val STEP_SETTLE_DELAY_MS = 550L
     }
 }

@@ -1,11 +1,5 @@
 package com.mimore.app.overlay
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -93,42 +87,37 @@ fun FloatingHudOverlay(
             }
         }
 
-        AnimatedContent(
-            targetState = mode,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
-            label = "hud_mode_anim",
-        ) { activeMode ->
-            when (activeMode) {
-                HudViewMode.LOGO_ONLY -> {
-                    LogoMedallionHud(
-                        state = state,
-                        modifier = dragModifier,
-                        onExpand = { mode = HudViewMode.RECTANGLE },
-                    )
-                }
-                HudViewMode.RECTANGLE -> {
-                    RectangleHud(
-                        state = state,
-                        modifier = dragModifier,
-                        onCollapseToLogo = { mode = HudViewMode.LOGO_ONLY },
-                        onExpandFull = { mode = HudViewMode.EXPANDED },
-                        onKillSwitch = onKillSwitch,
-                        onDismiss = onDismiss,
-                    )
-                }
-                HudViewMode.EXPANDED -> {
-                    ExpandedHudCard(
-                        state = state,
-                        modifier = dragModifier,
-                        onCollapseToLogo = { mode = HudViewMode.LOGO_ONLY },
-                        onCollapseToRectangle = { mode = HudViewMode.RECTANGLE },
-                        onKillSwitch = onKillSwitch,
-                        onConfirm = onConfirm,
-                        onCancelConfirm = onCancelConfirm,
-                        onOpenCardTarget = onOpenCardTarget,
-                        onDismiss = onDismiss,
-                    )
-                }
+        // Direct mode switch without frame-by-frame WindowManager resize animations to avoid lag.
+        when (mode) {
+            HudViewMode.LOGO_ONLY -> {
+                LogoMedallionHud(
+                    state = state,
+                    modifier = dragModifier,
+                    onExpand = { mode = HudViewMode.RECTANGLE },
+                )
+            }
+            HudViewMode.RECTANGLE -> {
+                RectangleHud(
+                    state = state,
+                    modifier = dragModifier,
+                    onCollapseToLogo = { mode = HudViewMode.LOGO_ONLY },
+                    onExpandFull = { mode = HudViewMode.EXPANDED },
+                    onKillSwitch = onKillSwitch,
+                    onDismiss = onDismiss,
+                )
+            }
+            HudViewMode.EXPANDED -> {
+                ExpandedHudCard(
+                    state = state,
+                    modifier = dragModifier,
+                    onCollapseToLogo = { mode = HudViewMode.LOGO_ONLY },
+                    onCollapseToRectangle = { mode = HudViewMode.RECTANGLE },
+                    onKillSwitch = onKillSwitch,
+                    onConfirm = onConfirm,
+                    onCancelConfirm = onCancelConfirm,
+                    onOpenCardTarget = onOpenCardTarget,
+                    onDismiss = onDismiss,
+                )
             }
         }
     }
@@ -151,7 +140,7 @@ private fun LogoMedallionHud(
         color = MimoreColors.SurfaceCard,
         shape = CircleShape,
         border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
-        shadowElevation = 8.dp,
+        shadowElevation = 2.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (progress > 0f) {
@@ -183,12 +172,11 @@ private fun RectangleHud(
 
     Surface(
         modifier = modifier
-            .widthIn(min = 264.dp, max = 328.dp)
-            .animateContentSize(),
+            .widthIn(min = 264.dp, max = 328.dp),
         color = MimoreColors.SurfaceCard,
         shape = RoundedCornerShape(20.dp),
         border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
-        shadowElevation = 8.dp,
+        shadowElevation = 2.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -289,12 +277,11 @@ private fun ExpandedHudCard(
 
     Surface(
         modifier = modifier
-            .widthIn(min = 290.dp, max = 348.dp)
-            .animateContentSize(),
+            .widthIn(min = 290.dp, max = 348.dp),
         color = MimoreColors.SurfaceCard,
         shape = RoundedCornerShape(22.dp),
         border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
-        shadowElevation = 10.dp,
+        shadowElevation = 3.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // Top bar

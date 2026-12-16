@@ -6,10 +6,10 @@
  */
 
 const DEFAULT_TIMEOUTS_MS = {
-  groq: 9000,
-  gemini: 12000,
-  openrouter: 12000,
-  nvidia: 15000,
+  groq: 7500,
+  gemini: 10000,
+  openrouter: 9000,
+  nvidia: 8000,
 };
 
 const PER_PROVIDER_DEFAULT_CAPS = {
@@ -118,8 +118,8 @@ export function computeTaskMaxTokens(payload, providerCap, env = process.env) {
     Number(payload.step) <= 1;
 
   const baseLimit = isComplex
-    ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 900, 256, 2048)
-    : parseIntEnv(env, 'MAX_TOKENS_STEP', 480, 192, 1024);
+    ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 1200, 256, 2048)
+    : parseIntEnv(env, 'MAX_TOKENS_STEP', 700, 192, 1280);
 
   return Math.min(baseLimit, providerCap);
 }
@@ -461,7 +461,7 @@ async function invokeOpenAiCompatible(cfg, url, prompt, screenshotBase64, maxTok
 function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs) {
   const baseOrder = needsMultimodal
     ? ['gemini', 'openrouter', 'groq', 'nvidia']
-    : ['groq', 'nvidia', 'openrouter', 'gemini'];
+    : ['groq', 'openrouter', 'gemini', 'nvidia'];
 
   const configured = baseOrder.filter((id) => Boolean(configs[id]?.apiKey));
   const healthyOrDegraded = configured.filter((id) => healthRegistry.isAvailable(id, nowMs));

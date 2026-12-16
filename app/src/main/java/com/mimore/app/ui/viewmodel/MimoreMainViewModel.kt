@@ -27,10 +27,12 @@ import com.mimore.app.ui.OemRestrictedHint
 import com.mimore.app.ui.PermissionChecker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -79,10 +81,12 @@ class MimoreMainViewModel @Inject constructor(
 
     val taskSessions: StateFlow<List<TaskSessionUi>> = taskLogDao.observeRecentLogs()
         .map { logs -> groupLogsIntoSessions(logs) }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val dynamicSuggestions: StateFlow<List<String>> = taskSessions
         .map { sessions -> buildDynamicSuggestions(sessions) }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DEFAULT_SUGGESTIONS)
 
     private val _permissions = MutableStateFlow(permissionChecker.snapshot())

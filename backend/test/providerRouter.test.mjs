@@ -30,8 +30,8 @@ const fullEnv = {
 };
 
 test('bounds max_tokens per task instead of defaulting to 65536', () => {
-  assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 480);
-  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 900);
+  assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 700);
+  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 1200);
   assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 600, {}), 600);
 });
 
@@ -49,7 +49,7 @@ test('does not retry HTTP 402 insufficient credits and deprioritizes exhausted p
     }
     if (url.includes('openrouter.ai')) {
       openRouterCalls += 1;
-      assert.ok(body.max_tokens <= 900, `Expected bounded max_tokens, got ${body.max_tokens}`);
+      assert.ok(body.max_tokens <= 1200, `Expected bounded max_tokens, got ${body.max_tokens}`);
       return jsonResponse(402, { error: { message: 'Insufficient credits' } });
     }
     if (url.includes('api.groq.com')) {

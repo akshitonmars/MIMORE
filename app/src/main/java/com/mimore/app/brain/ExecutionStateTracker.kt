@@ -9,8 +9,8 @@ sealed interface LoopDecision {
 }
 
 /**
- * Pure execution-state tracker preventing repetitive action loops, stale promo
- * clicks, and unprogressing UI states.
+ * Tracks execution history and stops true infinite loops without falsely
+ * blocking valid scrolling, typing, or multi-step page navigation.
  */
 class ExecutionStateTracker {
 
@@ -31,7 +31,7 @@ class ExecutionStateTracker {
         get() = consecutiveStallCount >= 2 || consecutiveFailureCount >= 2
 
     fun blockedActionsFor(screen: PrunedScreen): List<String> {
-        return blockedActionsByScreen[screen.structuralFingerprint]?.toList().orEmpty()
+        return blockedActionsByScreen[screen.screenHash]?.toList().orEmpty()
     }
 
     fun shouldTryPromoDismiss(screen: PrunedScreen): Boolean {
@@ -43,18 +43,13 @@ class ExecutionStateTracker {
     }
 
     fun onScreenObserved(screen: PrunedScreen) {
-        val prevFingerprint = lastStructuralFingerprint
         val prevHash = lastScreenHash
 
-        if (prevFingerprint != null && screen.structuralFingerprint == prevFingerprint) {
-            // Identical or quasi-identical screen (ignoring dynamic digits/timers).
-            if (lastActionSignature != null && lastActionSignature != "wait" && prevHash == screen.screenHash) {
-                consecutiveStallCount++
-            } else if (lastActionSignature != null && lastActionSignature != "wait") {
+        if (prevHash != null && screen.screenHash == prevHash) {
+            if (lastActionSignature != null && lastActionSignature != "wait") {
                 consecutiveStallCount++
             }
-        } else if (prevFingerprint != null) {
-            // Screen progressed meaningfully!
+        } else if (prevHash != null) {
             consecutiveStallCount = 0
             recoveryAttemptCount = 0
         }
@@ -64,28 +59,35 @@ class ExecutionStateTracker {
     }
 
     fun evaluateProposedAction(screen: PrunedScreen, decision: AgentDecision): LoopDecision {
-        val sig = buildActionSignature(decision)
-        val blockedSet = blockedActionsByScreen[screen.structuralFingerprint]
-
-        if (decision.actionType == AgentActionType.DONE || decision.actionType == AgentActionType.ASK_USER) {
+        val act = decision.actionType
+        if (act == AgentActionType.DONE ||
+            act == AgentActionType.ASK_USER ||
+            act == AgentActionType.WAIT ||
+            act == AgentActionType.SCROLL
+        ) {
             return LoopDecision.Proceed
         }
+
+        val sig = buildActionSignature(decision)
+        val blockedSet = blockedActionsByScreen[screen.screenHash]
 
         if (blockedSet != null && sig in blockedSet) {
             recoveryAttemptCount++
             return if (recoveryAttemptCount >= MAX_RECOVERY_ATTEMPTS) {
                 LoopDecision.GracefulStop(
-                    "Stopped gracefully: ${decision.actionType.name.lowercase()} kept targeting an unresponsive element.",
+                    "Stopped gracefully: ${act.name.lowercase()} kept targeting an unresponsive element.",
                 )
             } else {
                 val fallback = if (screen.nodes.any { it.scrollable }) {
                     AgentDecision(
+                        shortLabel = "Scrolled to reveal controls",
                         thought = "Action $sig stalled earlier; scrolling to reveal fresh controls",
                         action = "scroll",
                         direction = "down",
                     )
                 } else {
                     AgentDecision(
+                        shortLabel = "Navigated back",
                         thought = "Action $sig stalled earlier; stepping back",
                         action = "back",
                     )
@@ -95,7 +97,7 @@ class ExecutionStateTracker {
         }
 
         if (sig == lastActionSignature && consecutiveStallCount >= 2) {
-            blockAction(screen.structuralFingerprint, sig)
+            blockAction(screen.screenHash, sig)
             recoveryAttemptCount++
             return if (recoveryAttemptCount >= MAX_RECOVERY_ATTEMPTS) {
                 LoopDecision.GracefulStop(
@@ -126,7 +128,9 @@ class ExecutionStateTracker {
 
         if (!succeeded) {
             consecutiveFailureCount++
-            blockAction(screen.structuralFingerprint, sig)
+            if (decision.actionType != AgentActionType.SCROLL) {
+                blockAction(screen.screenHash, sig)
+            }
             if (consecutiveFailureCount >= MAX_CONSECUTIVE_FAILURES) {
                 return LoopDecision.GracefulStop(
                     "Stopped gracefully after $consecutiveFailureCount consecutive action failures ($outcomeDetail).",
@@ -138,22 +142,8 @@ class ExecutionStateTracker {
         return null
     }
 
-    fun checkPostActionStall(
-        previousScreen: PrunedScreen,
-        newScreen: PrunedScreen,
-        decision: AgentDecision,
-    ) {
-        if (decision.actionType == AgentActionType.WAIT) return
-        if (previousScreen.structuralFingerprint == newScreen.structuralFingerprint) {
-            val sig = buildActionSignature(decision)
-            if (sig == lastActionSignature) {
-                blockAction(previousScreen.structuralFingerprint, sig)
-            }
-        }
-    }
-
-    private fun blockAction(screenFingerprint: String, actionSignature: String) {
-        val set = blockedActionsByScreen.getOrPut(screenFingerprint) { linkedSetOf() }
+    private fun blockAction(screenHash: String, actionSignature: String) {
+        val set = blockedActionsByScreen.getOrPut(screenHash) { linkedSetOf() }
         set += actionSignature
     }
 
