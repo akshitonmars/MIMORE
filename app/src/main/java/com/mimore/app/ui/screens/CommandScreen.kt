@@ -80,6 +80,9 @@ fun CommandScreen(
     onOpenSummaryTarget: (SummaryCard) -> Unit,
     onSaveToLibrary: (String, List<SummaryCard>) -> Unit,
     onOpenActionsTab: () -> Unit,
+    showVoiceSetupCard: Boolean = false,
+    onOpenVoiceSetup: () -> Unit = {},
+    onDismissVoiceSetup: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val isRunning = agentState is AgentRuntimeState.Running || agentState is AgentRuntimeState.WaitingConfirmation
@@ -322,6 +325,51 @@ fun CommandScreen(
                         onDismiss = onDismissResult,
                         onViewTrace = onOpenActionsTab,
                     )
+                }
+            } else if (showVoiceSetupCard && !isComposerFocused) {
+                item {
+                    Surface(
+                        color = MimoreColors.SurfaceCard,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(backgroundDimAlpha)
+                            .clickable(onClick = onOpenVoiceSetup),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Wake Mimore hands-free",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MimoreColors.InkPrimary,
+                                )
+                                Text(
+                                    text = "Assign power shortcut & \"Hey Mimore\" voice match",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MimoreColors.InkSecondary,
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Dismiss",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MimoreColors.InkMuted,
+                                    modifier = Modifier.clickable(onClick = onDismissVoiceSetup),
+                                )
+                                NorthEastArrowIcon(tint = MimoreColors.InkPrimary, size = 16.dp)
+                            }
+                        }
+                    }
                 }
             }
 

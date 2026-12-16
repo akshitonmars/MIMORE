@@ -77,6 +77,7 @@ fun SettingsScreen(
     onToggleVipEnabled: (VipRuleEntity) -> Unit,
     onToggleVipAutoSend: (VipRuleEntity) -> Unit,
     onDeleteVipRule: (Long) -> Unit,
+    onOpenVoiceSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var backendUrlInput by remember(preferences.backendBaseUrl) { mutableStateOf(preferences.backendBaseUrl) }
@@ -301,6 +302,31 @@ fun SettingsScreen(
                         onClick = { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
                     )
                 }
+            }
+        }
+
+        // 1.5 VOICE & SHORTCUTS
+        item {
+            val wakeSummary = buildString {
+                if (preferences.wakeWordMode.wireValue != "off") {
+                    append("Hey Mimore")
+                } else if (permissions.defaultAssistantHeld) {
+                    append("Shortcut on")
+                } else {
+                    append("Set up")
+                }
+                if (preferences.hasVoiceprint && preferences.voiceMatchEnabled) {
+                    append(" · Voice Match")
+                }
+                append(" · ${preferences.voicePersona.label}")
+            }
+            SettingsGroup(header = "VOICE & ASSISTANT") {
+                CleanNavRow(
+                    title = "Voice & Shortcuts",
+                    trailing = wakeSummary,
+                    trailingActive = permissions.defaultAssistantHeld || preferences.hasVoiceprint,
+                    onClick = onOpenVoiceSettings,
+                )
             }
         }
 

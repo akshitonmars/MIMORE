@@ -16,7 +16,10 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -31,6 +34,8 @@ import com.mimore.app.ui.screens.ActionsScreen
 import com.mimore.app.ui.screens.CommandScreen
 import com.mimore.app.ui.screens.LibraryScreen
 import com.mimore.app.ui.screens.SettingsScreen
+import com.mimore.app.ui.screens.VoiceOnboardingScreen
+import com.mimore.app.ui.screens.VoiceSettingsScreen
 import com.mimore.app.ui.theme.MimoreColors
 import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.tier0.NotificationHelper
@@ -66,6 +71,18 @@ class MainActivity : ComponentActivity() {
                 val taskSessions by viewModel.taskSessions.collectAsStateWithLifecycle()
                 val dynamicSuggestions by viewModel.dynamicSuggestions.collectAsStateWithLifecycle()
                 val vipRules by viewModel.vipRules.collectAsStateWithLifecycle()
+                val voiceEnrollment by viewModel.voiceEnrollment.collectAsStateWithLifecycle()
+                val voicePacksStatus by viewModel.voicePacksStatus.collectAsStateWithLifecycle()
+                val wakeGuardStatus by viewModel.wakeGuardStatus.collectAsStateWithLifecycle()
+
+                var showVoiceOnboarding by remember { mutableStateOf(false) }
+                var showVoiceSettings by remember { mutableStateOf(false) }
+
+                val assistantRoleLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult(),
+                ) {
+                    viewModel.refreshPermissions()
+                }
 
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                     viewModel.refreshPermissions()
@@ -130,6 +147,12 @@ class MainActivity : ComponentActivity() {
                                     onOpenActionsTab = {
                                         coroutineScope.launch { pagerState.animateScrollToPage(MimoreTab.ACTIONS.ordinal) }
                                     },
+                                    showVoiceSetupCard = !preferences.voiceOnboardingCompleted &&
+                                        (!permissions.defaultAssistantHeld || !preferences.hasVoiceprint),
+                                    onOpenVoiceSetup = { showVoiceOnboarding = true },
+                                    onDismissVoiceSetup = {
+                                        viewModel.updatePreferences { it.copy(voiceOnboardingCompleted = true) }
+                                    },
                                 )
                                 MimoreTab.LIBRARY -> LibraryScreen(
                                     items = libraryItems,
@@ -161,6 +184,7 @@ class MainActivity : ComponentActivity() {
                                     onToggleVipEnabled = viewModel::toggleVipRuleEnabled,
                                     onToggleVipAutoSend = viewModel::toggleVipAutoSend,
                                     onDeleteVipRule = viewModel::deleteVipRule,
+                                    onOpenVoiceSettings = { showVoiceSettings = true },
                                 )
                             }
                         }
@@ -175,6 +199,62 @@ class MainActivity : ComponentActivity() {
                             },
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )
+
+                        if (showVoiceSettings && !showVoiceOnboarding) {
+                            VoiceSettingsScreen(
+                                preferences = preferences,
+                                permissions = permissions,
+                                enrollment = voiceEnrollment,
+                                packsStatus = voicePacksStatus,
+                                wakeStatusText = wakeGuardStatus.statusText,
+                                onClose = { showVoiceSettings = false },
+                                onOpenOnboarding = { showVoiceOnboarding = true },
+                                onRequestDefaultAssistant = {
+                                    runCatching {
+                                        assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent())
+                                    }
+                                },
+                                onRefreshPermissions = viewModel::refreshPermissions,
+                                onTestWakeWord = viewModel::testWakeWord,
+                                onDeleteVoiceprint = viewModel::deleteVoiceprint,
+                                onPreviewVoice = viewModel::previewVoice,
+                                onTestAssistSheet = viewModel::openAssistSheet,
+                                onDownloadVoicePack = viewModel::downloadCoreVoicePack,
+                                onClearVoicePacks = viewModel::clearVoicePacks,
+                                onOpenExtendUnlock = viewModel::openExtendUnlockSettings,
+                                onUpdatePreferences = viewModel::updatePreferences,
+                            )
+                        }
+
+                        if (showVoiceOnboarding) {
+                            VoiceOnboardingScreen(
+                                preferences = preferences,
+                                permissions = permissions,
+                                enrollment = voiceEnrollment,
+                                packsStatus = voicePacksStatus,
+                                onRequestDefaultAssistant = {
+                                    runCatching {
+                                        assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent())
+                                    }
+                                },
+                                onRefreshPermissions = viewModel::refreshPermissions,
+                                onRecordSample = viewModel::recordNextVoiceSample,
+                                onResetSamples = viewModel::resetVoiceSamples,
+                                onTestWakeWord = viewModel::testWakeWord,
+                                onPreviewVoice = viewModel::previewVoice,
+                                onDownloadVoicePack = viewModel::downloadCoreVoicePack,
+                                onOpenExtendUnlock = viewModel::openExtendUnlockSettings,
+                                onUpdatePreferences = viewModel::updatePreferences,
+                                onFinish = {
+                                    viewModel.updatePreferences { it.copy(voiceOnboardingCompleted = true) }
+                                    showVoiceOnboarding = false
+                                },
+                                onSkip = {
+                                    viewModel.updatePreferences { it.copy(voiceOnboardingCompleted = true) }
+                                    showVoiceOnboarding = false
+                                },
+                            )
+                        }
                     }
                 }
             }

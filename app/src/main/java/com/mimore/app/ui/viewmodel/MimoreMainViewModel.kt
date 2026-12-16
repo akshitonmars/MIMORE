@@ -25,6 +25,16 @@ import com.mimore.app.tier0.IntentExecutor
 import com.mimore.app.ui.MimorePermissionsSnapshot
 import com.mimore.app.ui.OemRestrictedHint
 import com.mimore.app.ui.PermissionChecker
+import com.mimore.app.voice.AssistantRoleHelper
+import com.mimore.app.voice.MimoreAssistActivity
+import com.mimore.app.voice.output.VoiceOutputEngine
+import com.mimore.app.voice.wake.EnrollmentUiState
+import com.mimore.app.voice.wake.MimoreWakeWordService
+import com.mimore.app.voice.wake.VoiceEnrollmentController
+import com.mimore.app.voice.wake.VoiceModelManager
+import com.mimore.app.voice.wake.VoicePacksStatus
+import com.mimore.app.voice.wake.WakeGuardMonitor
+import com.mimore.app.voice.wake.WakeGuardSnapshot
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +77,11 @@ class MimoreMainViewModel @Inject constructor(
     private val taskLogDao: TaskLogDao,
     private val libraryDao: LibraryDao,
     private val intentExecutor: IntentExecutor,
+    private val assistantRoleHelper: AssistantRoleHelper,
+    private val voiceEnrollmentController: VoiceEnrollmentController,
+    private val voiceModelManager: VoiceModelManager,
+    private val wakeGuardMonitor: WakeGuardMonitor,
+    private val voiceOutputEngine: VoiceOutputEngine,
 ) : ViewModel() {
 
     val agentState: StateFlow<AgentRuntimeState> = orchestrator.state
@@ -88,6 +103,10 @@ class MimoreMainViewModel @Inject constructor(
         .map { sessions -> buildDynamicSuggestions(sessions) }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DEFAULT_SUGGESTIONS)
+
+    val voiceEnrollment: StateFlow<EnrollmentUiState> = voiceEnrollmentController.state
+    val voicePacksStatus: StateFlow<VoicePacksStatus> = voiceModelManager.status
+    val wakeGuardStatus: StateFlow<WakeGuardSnapshot> = wakeGuardMonitor.guardState
 
     private val _permissions = MutableStateFlow(permissionChecker.snapshot())
     val permissions: StateFlow<MimorePermissionsSnapshot> = _permissions.asStateFlow()
@@ -126,6 +145,8 @@ class MimoreMainViewModel @Inject constructor(
 
     fun refreshPermissions() {
         _permissions.value = permissionChecker.snapshot()
+        voiceEnrollmentController.refreshInitialState()
+        MimoreWakeWordService.syncWithPreferences(context, securePreferences.currentConfig().wakeWordMode)
     }
 
     fun updateGoalInput(value: String) {
@@ -265,7 +286,55 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun updatePreferences(transform: (AppPreferencesState) -> AppPreferencesState) {
+        val prevWake = securePreferences.currentConfig().wakeWordMode
         securePreferences.updateConfig(transform)
+        val nextWake = securePreferences.currentConfig().wakeWordMode
+        if (prevWake != nextWake) {
+            MimoreWakeWordService.syncWithPreferences(context, nextWake)
+        }
+    }
+
+    fun buildDefaultAssistantIntent(): Intent = assistantRoleHelper.buildSetDefaultAssistantIntent()
+
+    fun openExtendUnlockSettings() {
+        runCatching { context.startActivity(assistantRoleHelper.buildExtendUnlockSettingsIntent()) }
+    }
+
+    fun openAssistSheet() {
+        val intent = Intent(context, MimoreAssistActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(MimoreAssistActivity.EXTRA_TRIGGER_SOURCE, MimoreAssistActivity.TRIGGER_APP_SHORTCUT)
+        }
+        context.startActivity(intent)
+    }
+
+    fun recordNextVoiceSample() {
+        viewModelScope.launch { voiceEnrollmentController.recordNextSample() }
+    }
+
+    fun resetVoiceSamples() {
+        voiceEnrollmentController.resetSamples()
+    }
+
+    fun testWakeWord() {
+        viewModelScope.launch { voiceEnrollmentController.testWakeWordLive() }
+    }
+
+    fun deleteVoiceprint() {
+        securePreferences.clearVoiceprintEmbedding()
+        voiceEnrollmentController.resetSamples()
+    }
+
+    fun previewVoice() {
+        viewModelScope.launch { voiceOutputEngine.previewVoice() }
+    }
+
+    fun downloadCoreVoicePack() {
+        viewModelScope.launch { voiceModelManager.downloadCoreWakePack() }
+    }
+
+    fun clearVoicePacks() {
+        voiceModelManager.clearAllModels()
     }
 
     fun checkBackendHealth() {
