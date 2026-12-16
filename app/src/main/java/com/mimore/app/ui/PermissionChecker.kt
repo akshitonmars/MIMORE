@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -28,14 +27,12 @@ data class MimorePermissionsSnapshot(
 ) {
     val coreReady: Boolean
         get() = accessibilityEnabled && overlayEnabled
-
-    val allReady: Boolean
-        get() = accessibilityEnabled &&
-            overlayEnabled &&
-            notificationListenerEnabled &&
-            filesAccessEnabled &&
-            postNotificationsEnabled
 }
+
+data class OemRestrictedHint(
+    val manufacturerLabel: String,
+    val steps: String,
+)
 
 @Singleton
 class PermissionChecker @Inject constructor(
@@ -50,6 +47,24 @@ class PermissionChecker @Inject constructor(
             notificationListenerEnabled = isNotificationListenerEnabled(),
             filesAccessEnabled = isFilesAccessGranted(),
             postNotificationsEnabled = isPostNotificationsGranted(),
+        )
+    }
+
+    fun oemRestrictedHint(): OemRestrictedHint {
+        val mfg = Build.MANUFACTURER.orEmpty().trim()
+        val mfgLower = mfg.lowercase()
+        val label = when {
+            mfgLower.contains("samsung") -> "Samsung (One UI)"
+            mfgLower.contains("xiaomi") || mfgLower.contains("redmi") || mfgLower.contains("poco") -> "Xiaomi / HyperOS"
+            mfgLower.contains("oneplus") -> "OnePlus (OxygenOS)"
+            mfgLower.contains("oppo") || mfgLower.contains("realme") -> "OPPO / Realme"
+            mfgLower.contains("vivo") -> "Vivo (Funtouch)"
+            mfgLower.contains("google") -> "Pixel (Android)"
+            else -> mfg.replaceFirstChar { it.uppercase() }.ifEmpty { "Android" }
+        }
+        return OemRestrictedHint(
+            manufacturerLabel = label,
+            steps = "Tap ⋮ top-right → Allow restricted settings → Return here.",
         )
     }
 
@@ -69,7 +84,6 @@ class PermissionChecker @Inject constructor(
     }
 
     private fun isFilesAccessGranted(): Boolean {
-        if (Environment.isExternalStorageManager()) return true
         if (!securePreferences.getSafTreeUri().isNullOrBlank()) return true
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
             return ContextCompat.checkSelfPermission(
@@ -100,15 +114,9 @@ class PermissionChecker @Inject constructor(
     fun notificationListenerSettingsIntent(): Intent =
         Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    fun allFilesSettingsIntent(): Intent {
-        val packageIntent = Intent(
-            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+    fun appInfoSettingsIntent(): Intent =
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.parse("package:${context.packageName}"),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return if (packageIntent.resolveActivity(context.packageManager) != null) {
-            packageIntent
-        } else {
-            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-    }
 }

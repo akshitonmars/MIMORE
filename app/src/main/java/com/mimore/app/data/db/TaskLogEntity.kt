@@ -15,6 +15,7 @@ data class TaskLogEntity(
     val goal: String,
     val step: Int,
     val packageName: String,
+    val shortLabel: String = "",
     val thought: String,
     val action: String,
     val result: String,

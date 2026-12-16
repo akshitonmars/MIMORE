@@ -25,10 +25,13 @@ class RoomLibrarySink @Inject constructor(
 
         if (prefs.allowCaptureFacts) {
             for (item in items) {
-                if (item.title.isBlank() || item.content.isBlank()) continue
+                val title = item.title.trim()
+                val content = item.content.trim()
+                if (title.isBlank() || content.length < 12) continue
+                if (isMundaneChatter(title, content)) continue
                 entities += LibraryItemEntity(
-                    title = item.title.trim(),
-                    content = item.content.trim(),
+                    title = title,
+                    content = content,
                     category = item.category.trim().ifEmpty { "fact" },
                     sourceApp = item.sourceApp.trim(),
                     promptGoal = goal,
@@ -57,5 +60,13 @@ class RoomLibrarySink @Inject constructor(
         if (entities.isEmpty()) return 0
         libraryDao.insertAll(entities)
         return entities.size
+    }
+
+    private fun isMundaneChatter(title: String, content: String): Boolean {
+        val combined = "$title $content".lowercase()
+        return combined.contains("sent hi") ||
+            combined.contains("said hello") ||
+            combined.contains("opened app") ||
+            combined.contains("message sent successfully")
     }
 }

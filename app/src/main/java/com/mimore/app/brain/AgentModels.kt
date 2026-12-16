@@ -60,6 +60,8 @@ data class CapturedMemoryCandidate(
 
 @Serializable
 data class AgentDecision(
+    @SerialName("short_label")
+    val shortLabel: String = "",
     val thought: String = "",
     val action: String = "ask_user",
     @SerialName("node_id")

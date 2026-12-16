@@ -23,6 +23,7 @@ import com.mimore.app.overlay.FloatingHudManager
 import com.mimore.app.perception.AccessibilityBridge
 import com.mimore.app.tier0.IntentExecutor
 import com.mimore.app.ui.MimorePermissionsSnapshot
+import com.mimore.app.ui.OemRestrictedHint
 import com.mimore.app.ui.PermissionChecker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -82,6 +83,11 @@ class MimoreMainViewModel @Inject constructor(
 
     private val _permissions = MutableStateFlow(permissionChecker.snapshot())
     val permissions: StateFlow<MimorePermissionsSnapshot> = _permissions.asStateFlow()
+
+    val oemRestrictedHint: OemRestrictedHint = permissionChecker.oemRestrictedHint()
+
+    private val _showAccessibilityDisclosure = MutableStateFlow(false)
+    val showAccessibilityDisclosure: StateFlow<Boolean> = _showAccessibilityDisclosure.asStateFlow()
 
     private val _goalInput = MutableStateFlow("")
     val goalInput: StateFlow<String> = _goalInput.asStateFlow()
@@ -276,10 +282,22 @@ class MimoreMainViewModel @Inject constructor(
         refreshPermissions()
     }
 
-    fun openAccessibilitySettings() = context.startActivity(permissionChecker.accessibilitySettingsIntent())
+    fun requestAccessibilitySetup() {
+        _showAccessibilityDisclosure.value = true
+    }
+
+    fun dismissAccessibilityDisclosure() {
+        _showAccessibilityDisclosure.value = false
+    }
+
+    fun openAccessibilitySettings() {
+        _showAccessibilityDisclosure.value = false
+        context.startActivity(permissionChecker.accessibilitySettingsIntent())
+    }
+
+    fun openAppInfoSettings() = context.startActivity(permissionChecker.appInfoSettingsIntent())
     fun openOverlaySettings() = context.startActivity(permissionChecker.overlaySettingsIntent())
     fun openNotificationListenerSettings() = context.startActivity(permissionChecker.notificationListenerSettingsIntent())
-    fun openAllFilesSettings() = context.startActivity(permissionChecker.allFilesSettingsIntent())
 
     private fun groupLogsIntoSessions(logs: List<TaskLogEntity>): List<TaskSessionUi> {
         if (logs.isEmpty()) return emptyList()

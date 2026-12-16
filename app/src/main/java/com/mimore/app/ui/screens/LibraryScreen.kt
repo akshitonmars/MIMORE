@@ -1,8 +1,10 @@
 package com.mimore.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,12 +12,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -30,45 +33,47 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mimore.app.data.db.LibraryItemEntity
 import com.mimore.app.data.prefs.AppPreferencesState
-import com.mimore.app.ui.components.EditorialStamp
 import com.mimore.app.ui.theme.MimoreColors
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun LibraryScreen(
     items: List<LibraryItemEntity>,
     preferences: AppPreferencesState,
     onToggleLibraryCapture: (Boolean) -> Unit,
-    onToggleCaptureComparisons: (Boolean) -> Unit,
-    onToggleCaptureFacts: (Boolean) -> Unit,
-    onTogglePin: (LibraryItemEntity) -> Unit,
     onAddManualNote: (String, String) -> Unit,
     onDeleteItem: (Long) -> Unit,
     onClearAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("all") }
+    var selectedTab by remember { mutableStateOf("All") }
     var showAddComposer by remember { mutableStateOf(false) }
     var noteTitle by remember { mutableStateOf("") }
     var noteBody by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
 
-    val filtered = remember(items, searchQuery, selectedCategory) {
+    val filtered = remember(items, searchQuery, selectedTab) {
         items.filter { item ->
-            val catOk = selectedCategory == "all" || item.category.equals(selectedCategory, ignoreCase = true)
+            val tabOk = when (selectedTab) {
+                "Prices" -> item.category.equals("comparison", ignoreCase = true) || item.category.equals("prices", ignoreCase = true)
+                "Files" -> item.category.equals("file", ignoreCase = true)
+                "Notes" -> item.category.equals("note", ignoreCase = true) || item.category.equals("fact", ignoreCase = true)
+                else -> true
+            }
             val queryOk = searchQuery.isBlank() ||
                 item.title.contains(searchQuery, ignoreCase = true) ||
                 item.content.contains(searchQuery, ignoreCase = true) ||
                 item.sourceApp.contains(searchQuery, ignoreCase = true)
-            catOk && queryOk
+            tabOk && queryOk
         }
     }
 
@@ -79,95 +84,55 @@ fun LibraryScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
             ) {
-                Column {
-                    Text(
-                        text = "LIBRARY · CAPTURED MEMORY",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MimoreColors.GraphiteGray,
-                    )
-                    Text(
-                        text = "What Mimore remembers.",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MimoreColors.InkBlack,
-                    )
-                }
-                EditorialStamp(
-                    text = if (showAddComposer) "CLOSE" else "+ NOTE",
-                    filled = !showAddComposer,
-                    onClick = { showAddComposer = !showAddComposer },
+                Text(
+                    text = "Library",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MimoreColors.InkPrimary,
+                )
+                Text(
+                    text = if (showAddComposer) "Close" else "+ Add note",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MimoreColors.InkPrimary,
+                    modifier = Modifier.clickable { showAddComposer = !showAddComposer },
                 )
             }
         }
 
-        // Strict user consent controls for AI device capture
+        // Single-row clean consent strip
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = if (preferences.allowLibraryCapture) MimoreColors.PaperWhite else MimoreColors.WarmLinen,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, MimoreColors.InkBlack),
+                color = MimoreColors.SurfaceWell,
+                shape = RoundedCornerShape(14.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Allow AI to save device info",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MimoreColors.InkBlack,
-                            )
-                            Text(
-                                text = if (preferences.allowLibraryCapture) {
-                                    "On: Mimore can save comparisons and facts locally on-device."
-                                } else {
-                                    "Off: Mimore will never store any captured screen info."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MimoreColors.GraphiteGray,
-                            )
-                        }
-                        Switch(
-                            checked = preferences.allowLibraryCapture,
-                            onCheckedChange = onToggleLibraryCapture,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = MimoreColors.PaperWhite,
-                                checkedTrackColor = MimoreColors.InkBlack,
-                                uncheckedThumbColor = MimoreColors.InkBlack,
-                                uncheckedTrackColor = MimoreColors.CardStock,
-                            ),
-                        )
-                    }
-
-                    if (preferences.allowLibraryCapture) {
-                        HorizontalDivider(color = MimoreColors.SubtleInkBorder)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            EditorialStamp(
-                                text = if (preferences.allowCaptureComparisons) "COMPARISONS: ON" else "COMPARISONS: OFF",
-                                filled = preferences.allowCaptureComparisons,
-                                onClick = { onToggleCaptureComparisons(!preferences.allowCaptureComparisons) },
-                            )
-                            EditorialStamp(
-                                text = if (preferences.allowCaptureFacts) "FACTS: ON" else "FACTS: OFF",
-                                filled = preferences.allowCaptureFacts,
-                                onClick = { onToggleCaptureFacts(!preferences.allowCaptureFacts) },
-                            )
-                        }
-                    }
+                    Text(
+                        text = "Save useful info automatically",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MimoreColors.InkPrimary,
+                    )
+                    Switch(
+                        checked = preferences.allowLibraryCapture,
+                        onCheckedChange = onToggleLibraryCapture,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MimoreColors.SurfaceCard,
+                            checkedTrackColor = MimoreColors.InkPrimary,
+                            uncheckedThumbColor = MimoreColors.InkSecondary,
+                            uncheckedTrackColor = MimoreColors.CardBorder,
+                        ),
+                    )
                 }
             }
         }
@@ -176,40 +141,37 @@ fun LibraryScreen(
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    color = MimoreColors.WarmLinen,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MimoreColors.InkBlack),
+                    color = MimoreColors.SurfaceCard,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = "ADD PERSONAL REFERENCE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MimoreColors.GraphiteGray,
-                        )
                         OutlinedTextField(
                             value = noteTitle,
                             onValueChange = { noteTitle = it },
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Title (e.g., Home address or preferred sweet shop)") },
+                            placeholder = { Text("Title") },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MimoreColors.InkBlack,
-                                unfocusedBorderColor = MimoreColors.SubtleInkBorder,
+                                focusedBorderColor = MimoreColors.InkPrimary,
+                                unfocusedBorderColor = MimoreColors.CardBorder,
                             ),
+                            shape = RoundedCornerShape(10.dp),
                         )
                         OutlinedTextField(
                             value = noteBody,
                             onValueChange = { noteBody = it },
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Details you want in your Library…") },
+                            placeholder = { Text("Details to keep in Library...") },
                             minLines = 2,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MimoreColors.InkBlack,
-                                unfocusedBorderColor = MimoreColors.SubtleInkBorder,
+                                focusedBorderColor = MimoreColors.InkPrimary,
+                                unfocusedBorderColor = MimoreColors.CardBorder,
                             ),
+                            shape = RoundedCornerShape(10.dp),
                         )
                         Button(
                             onClick = {
@@ -221,55 +183,85 @@ fun LibraryScreen(
                             enabled = noteTitle.isNotBlank() && noteBody.isNotBlank(),
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MimoreColors.InkBlack,
-                                contentColor = MimoreColors.PaperWhite,
+                                containerColor = MimoreColors.InkPrimary,
+                                contentColor = MimoreColors.SurfaceCard,
                             ),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(12.dp),
                         ) {
-                            Text("Save to Library", style = MaterialTheme.typography.labelLarge)
+                            Text("Save note", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
             }
         }
 
+        // Borderless rounded search bar
         item {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
+            Surface(
+                color = MimoreColors.SurfaceWell,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Filter saved items…", style = MaterialTheme.typography.bodyMedium) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MimoreColors.WarmLinen,
-                    unfocusedContainerColor = MimoreColors.WarmLinen,
-                    focusedBorderColor = MimoreColors.InkBlack,
-                    unfocusedBorderColor = MimoreColors.SubtleInkBorder,
-                ),
-                shape = RoundedCornerShape(8.dp),
-            )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search saved items...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MimoreColors.InkMuted,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MimoreColors.InkPrimary),
+                        cursorBrush = SolidColor(MimoreColors.InkPrimary),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
 
+        // Clean underline filter tabs
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("all" to "ALL", "comparison" to "COMPARE", "fact" to "FACTS", "note" to "NOTES").forEach { (cat, label) ->
-                        EditorialStamp(
-                            text = label,
-                            filled = selectedCategory == cat,
-                            onClick = { selectedCategory = cat },
-                        )
+                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    listOf("All", "Prices", "Files", "Notes").forEach { tab ->
+                        val active = selectedTab == tab
+                        Column(
+                            modifier = Modifier.clickable { selectedTab = tab },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = tab,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = if (active) MimoreColors.InkPrimary else MimoreColors.InkMuted,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(18.dp)
+                                    .height(2.dp)
+                                    .background(if (active) MimoreColors.InkPrimary else androidx.compose.ui.graphics.Color.Transparent),
+                            )
+                        }
                     }
                 }
                 if (items.isNotEmpty()) {
                     Text(
-                        text = "WIPE ALL",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MimoreColors.GraphiteGray,
+                        text = "Clear all",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MimoreColors.InkMuted,
                         modifier = Modifier.clickable(onClick = onClearAll),
                     )
                 }
@@ -280,55 +272,60 @@ fun LibraryScreen(
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    color = MimoreColors.WarmLinen,
-                    shape = RoundedCornerShape(10.dp),
+                    color = MimoreColors.SurfaceWell,
+                    shape = RoundedCornerShape(16.dp),
                 ) {
                     Text(
                         text = if (items.isEmpty()) {
-                            "Library is empty. When capture is allowed, Mimore files price comparisons and key discoveries here."
+                            "Nothing saved yet. Useful price comparisons, files, and facts will appear here."
                         } else {
-                            "No Library items match your current filter."
+                            "No saved items match \"$searchQuery\"."
                         },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MimoreColors.GraphiteGray,
-                        modifier = Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MimoreColors.InkSecondary,
+                        modifier = Modifier.padding(18.dp),
                     )
                 }
             }
         } else {
             items(filtered, key = { it.id }) { item ->
-                LibraryEntryCard(
+                CleanLibraryCard(
                     item = item,
-                    onTogglePin = { onTogglePin(item) },
                     onCopy = { clipboard.setText(AnnotatedString("${item.title}\n${item.content}")) },
                     onDelete = { onDeleteItem(item.id) },
                 )
             }
         }
 
-        item { Spacer(modifier = Modifier.height(24.dp)) }
+        item { Spacer(modifier = Modifier.height(100.dp)) }
     }
 }
 
 @Composable
-private fun LibraryEntryCard(
+private fun CleanLibraryCard(
     item: LibraryItemEntity,
-    onTogglePin: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val dateLabel = remember(item.createdAtMs) {
-        SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()).format(Date(item.createdAtMs))
+    val categoryLabel = when (item.category.lowercase()) {
+        "comparison", "prices" -> "Prices"
+        "file" -> "Files"
+        else -> "Notes"
+    }
+    val metaLine = if (item.sourceApp.isNotBlank()) {
+        "$categoryLabel · ${item.sourceApp.replaceFirstChar { it.uppercase() }}"
+    } else {
+        categoryLabel
     }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = if (item.pinned) MimoreColors.CardStock else MimoreColors.PaperWhite,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, if (item.pinned) MimoreColors.InkBlack else MimoreColors.SubtleInkBorder),
+        color = MimoreColors.SurfaceCard,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
@@ -336,56 +333,41 @@ private fun LibraryEntryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    EditorialStamp(text = item.category.uppercase(), filled = item.pinned)
-                    if (item.sourceApp.isNotBlank()) {
-                        EditorialStamp(text = item.sourceApp.uppercase())
-                    }
-                }
                 Text(
-                    text = dateLabel,
+                    text = metaLine,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MimoreColors.GraphiteGray,
+                    color = MimoreColors.InkMuted,
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(
+                        text = "Copy",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MimoreColors.InkSecondary,
+                        modifier = Modifier.clickable(onClick = onCopy),
+                    )
+                    Text(
+                        text = "Delete",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MimoreColors.InkMuted,
+                        modifier = Modifier.clickable(onClick = onDelete),
+                    )
+                }
             }
 
             Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MimoreColors.InkBlack,
+                text = item.title.replaceFirstChar { it.uppercase() },
+                style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp),
+                color = MimoreColors.InkPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = item.content,
                 style = MaterialTheme.typography.bodySmall,
-                color = MimoreColors.CharcoalInk,
+                color = MimoreColors.InkSecondary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
-
-            HorizontalDivider(color = MimoreColors.SubtleInkBorder)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Text(
-                    text = if (item.pinned) "UNPIN" else "PIN",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MimoreColors.InkBlack,
-                    modifier = Modifier.clickable(onClick = onTogglePin),
-                )
-                Text(
-                    text = "COPY",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MimoreColors.InkBlack,
-                    modifier = Modifier.clickable(onClick = onCopy),
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = "DELETE",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MimoreColors.GraphiteGray,
-                    modifier = Modifier.clickable(onClick = onDelete),
-                )
-            }
         }
     }
 }

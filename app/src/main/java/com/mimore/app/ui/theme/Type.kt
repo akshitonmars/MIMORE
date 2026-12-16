@@ -1,94 +1,110 @@
 package com.mimore.app.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.googlefonts.Font
-import androidx.compose.ui.text.googlefonts.GoogleFont
 import androidx.compose.ui.unit.sp
 import com.mimore.app.R
 
-private val googleFontProvider = GoogleFont.Provider(
-    providerAuthority = "com.google.android.gms.fonts",
-    providerPackage = "com.google.android.gms",
-    certificates = R.array.com_google_android_gms_fonts_certs,
-)
-
-private val NewsreaderGoogleFont = GoogleFont("Newsreader")
-private val FigtreeGoogleFont = GoogleFont("Figtree")
-private val IbmPlexMonoGoogleFont = GoogleFont("IBM Plex Mono")
-
+@OptIn(ExperimentalTextApi::class)
 val NewsreaderFontFamily = FontFamily(
-    Font(googleFont = NewsreaderGoogleFont, fontProvider = googleFontProvider, weight = FontWeight.Normal),
-    Font(googleFont = NewsreaderGoogleFont, fontProvider = googleFontProvider, weight = FontWeight.Medium),
-    Font(googleFont = NewsreaderGoogleFont, fontProvider = googleFontProvider, weight = FontWeight.SemiBold),
+    Font(
+        resId = R.font.newsreader,
+        weight = FontWeight.Normal,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+    ),
+    Font(
+        resId = R.font.newsreader,
+        weight = FontWeight.Medium,
+        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+    ),
+    Font(
+        resId = R.font.newsreader,
+        weight = FontWeight.SemiBold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    ),
 )
 
+@OptIn(ExperimentalTextApi::class)
 val FigtreeFontFamily = FontFamily(
-    Font(googleFont = FigtreeGoogleFont, fontProvider = googleFontProvider, weight = FontWeight.Normal),
-    Font(googleFont = FigtreeGoogleFont, fontProvider = googleFontProvider, weight = FontWeight.Medium),
-    Font(googleFont = FigtreeGoogleFont, fontProvider = googleFontProvider, weight = FontWeight.SemiBold),
-    Font(googleFont = FigtreeGoogleFont, fontProvider = googleFontProvider, weight = FontWeight.Bold),
+    Font(
+        resId = R.font.figtree,
+        weight = FontWeight.Normal,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+    ),
+    Font(
+        resId = R.font.figtree,
+        weight = FontWeight.Medium,
+        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+    ),
+    Font(
+        resId = R.font.figtree,
+        weight = FontWeight.SemiBold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    ),
 )
 
 val IbmPlexMonoFontFamily = FontFamily(
-    Font(googleFont = IbmPlexMonoGoogleFont, fontProvider = googleFontProvider, weight = FontWeight.Normal),
-    Font(googleFont = IbmPlexMonoGoogleFont, fontProvider = googleFontProvider, weight = FontWeight.Medium),
-    Font(googleFont = IbmPlexMonoGoogleFont, fontProvider = googleFontProvider, weight = FontWeight.SemiBold),
+    Font(resId = R.font.ibm_plex_mono_regular, weight = FontWeight.Normal),
+    Font(resId = R.font.ibm_plex_mono_medium, weight = FontWeight.Medium),
 )
 
+/**
+ * Typography hierarchy:
+ * - Newsreader: display headers (32.sp) and main card titles (19-20.sp).
+ * - Figtree: all UI copy, buttons, navigation labels, subtitles.
+ * - IBM Plex Mono: ONLY tiny metadata (10-11.sp), step indices, durations, HUD counters.
+ */
 val MimoreTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = NewsreaderFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 34.sp,
-        lineHeight = 40.sp,
-        letterSpacing = (-0.5).sp,
+        fontSize = 32.sp,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.6).sp,
     ),
     headlineLarge = TextStyle(
         fontFamily = NewsreaderFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 28.sp,
         lineHeight = 34.sp,
-        letterSpacing = (-0.3).sp,
+        letterSpacing = (-0.4).sp,
     ),
     headlineMedium = TextStyle(
         fontFamily = NewsreaderFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
         letterSpacing = (-0.2).sp,
     ),
-    headlineSmall = TextStyle(
+    titleLarge = TextStyle(
         fontFamily = NewsreaderFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 20.sp,
         lineHeight = 26.sp,
-    ),
-    titleLarge = TextStyle(
-        fontFamily = NewsreaderFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
+        letterSpacing = (-0.2).sp,
     ),
     titleMedium = TextStyle(
         fontFamily = FigtreeFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
+        fontSize = 15.sp,
+        lineHeight = 21.sp,
     ),
     titleSmall = TextStyle(
         fontFamily = FigtreeFontFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     ),
     bodyLarge = TextStyle(
         fontFamily = FigtreeFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 24.sp,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = FigtreeFontFamily,
@@ -100,27 +116,25 @@ val MimoreTypography = Typography(
         fontFamily = FigtreeFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
-        lineHeight = 16.sp,
+        lineHeight = 17.sp,
     ),
     labelLarge = TextStyle(
-        fontFamily = IbmPlexMonoFontFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 13.sp,
+        fontFamily = FigtreeFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
         lineHeight = 18.sp,
-        letterSpacing = 0.4.sp,
     ),
     labelMedium = TextStyle(
-        fontFamily = IbmPlexMonoFontFamily,
+        fontFamily = FigtreeFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
+        fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.5.sp,
     ),
     labelSmall = TextStyle(
         fontFamily = IbmPlexMonoFontFamily,
-        fontWeight = FontWeight.Normal,
+        fontWeight = FontWeight.Medium,
         fontSize = 10.sp,
         lineHeight = 14.sp,
-        letterSpacing = 0.5.sp,
+        letterSpacing = 0.4.sp,
     ),
 )

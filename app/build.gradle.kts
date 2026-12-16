@@ -46,12 +46,26 @@ android {
         )
     }
 
+    signingConfigs {
+        val ksFile = resolveConfigValue("MIMORE_KEYSTORE_FILE", "MIMORE_KEYSTORE_FILE")
+        if (ksFile.isNotEmpty() && file(ksFile).exists()) {
+            create("release") {
+                storeFile = file(ksFile)
+                storePassword = resolveConfigValue("MIMORE_KEYSTORE_PASSWORD", "MIMORE_KEYSTORE_PASSWORD")
+                keyAlias = resolveConfigValue("MIMORE_KEY_ALIAS", "MIMORE_KEY_ALIAS")
+                keyPassword = resolveConfigValue("MIMORE_KEY_PASSWORD", "MIMORE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

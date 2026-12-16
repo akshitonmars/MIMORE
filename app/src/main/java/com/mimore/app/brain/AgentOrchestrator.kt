@@ -111,7 +111,7 @@ class AgentOrchestrator @Inject constructor(
                 )
                 val launched = tier0Gateway.launchApp(pkg)
                 lastActionSummary = launched.detail
-                taskLogSink.recordStep(taskId, 0, pkg, "Tier 0 app launch", "open_app", launched.detail, "Tier0")
+                taskLogSink.recordStep(taskId, 0, pkg, "Opened $appLabel", "Tier 0 app launch", "open_app", launched.detail, "Tier0")
                 if (launched.success) {
                     delay(1200)
                 }
@@ -129,6 +129,7 @@ class AgentOrchestrator @Inject constructor(
                             taskId,
                             step,
                             perception.packageName,
+                            "Paused on protected app",
                             "HardBlockGuard triggered",
                             "blocked",
                             perception.message,
@@ -196,6 +197,7 @@ class AgentOrchestrator @Inject constructor(
                         taskId,
                         step,
                         screen.packageName,
+                        "Dismissed promo overlay",
                         "Auto-dismissed promo dialog",
                         "tap(${popupDismissNode.nodeId})",
                         lastActionSummary,
@@ -328,10 +330,26 @@ class AgentOrchestrator @Inject constructor(
 
                 val (succeeded, outcomeDetail) = executeDecision(decision, screen.packageName)
                 lastActionSummary = "${decision.actionType.name}: $outcomeDetail"
+                val stepLabel = decision.shortLabel.trim().ifEmpty {
+                    when (decision.actionType) {
+                        AgentActionType.OPEN_APP -> "Opened ${decision.text ?: "app"}"
+                        AgentActionType.OPEN_SETTINGS -> "Opened ${decision.text ?: ""} settings"
+                        AgentActionType.TYPE -> "Entered \"${decision.text.orEmpty().take(18)}\""
+                        AgentActionType.TAP -> "Tapped ${targetNode?.text?.take(20) ?: "control"}"
+                        AgentActionType.SCROLL -> "Scrolled ${decision.direction ?: "down"}"
+                        AgentActionType.BACK -> "Navigated back"
+                        AgentActionType.HOME -> "Returned home"
+                        AgentActionType.WAIT -> "Waited for screen"
+                        AgentActionType.SHARE_FILE -> "Shared ${decision.text ?: "file"}"
+                        AgentActionType.DONE -> "Completed task"
+                        AgentActionType.ASK_USER -> "Asked for input"
+                    }
+                }
                 taskLogSink.recordStep(
                     taskId = taskId,
                     step = step,
                     packageName = screen.packageName,
+                    shortLabel = stepLabel,
                     thought = decision.thought,
                     action = ExecutionStateTracker.buildActionSignature(decision),
                     result = outcomeDetail,

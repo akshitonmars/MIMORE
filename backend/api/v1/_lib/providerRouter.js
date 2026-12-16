@@ -36,6 +36,7 @@ You receive:
 
 Output ONLY valid JSON matching this schema:
 {
+  "short_label": "Max 6 words (e.g. Opened Zomato, Tapped Search)",
   "thought": "Brief 1-sentence intent-aware reasoning",
   "action": "tap | type | scroll | back | home | wait | open_app | open_settings | share_file | ask_user | done",
   "node_id": 12,
@@ -58,7 +59,7 @@ CRITICAL EXECUTION & ANTI-LOOP RULES:
 3. If a promo dialog, location banner, or login nudge blocks the content, dismiss it (tap Skip/Not Now/Close or use "back") before continuing.
 4. If the screen shows a loading spinner or skeleton placeholders, return action "wait" instead of tapping blindly.
 5. Prefer direct OS shortcuts ("open_app" using an installed package from DEVICE_CONTEXT, or "open_settings", or "share_file") over manually navigating Launcher or File Manager.
-6. Only include "captured_items" when DEVICE_CONTEXT shows library_capture_allowed=true AND you observed useful structured data worth saving.
+6. Only include "captured_items" when DEVICE_CONTEXT shows library_capture_allowed=true AND the screen contains genuinely reusable data (prices, schedules, facts, created tasks, or file references). NEVER save mundane navigation or chat greetings like "sent hi".
 7. If you cannot locate a control in the UI tree on a WebView/custom canvas and a screenshot is attached, you may specify normalized coordinates "x_pct" (0.0-1.0) and "y_pct" (0.0-1.0) with action "tap".
 8. When the user's goal is satisfied, immediately return action "done" with clear "thought" and "summary_cards".`;
 
@@ -172,6 +173,7 @@ export function extractDecisionJson(rawText, providerName) {
     throw createProviderError(502, true, false, `${providerName}: Missing action field`);
   }
   return {
+    short_label: deriveShortLabel(parsed),
     thought: String(parsed.thought || ''),
     action: String(parsed.action || 'ask_user'),
     node_id: typeof parsed.node_id === 'number' ? parsed.node_id : null,
@@ -183,6 +185,28 @@ export function extractDecisionJson(rawText, providerName) {
     summary_cards: Array.isArray(parsed.summary_cards) ? parsed.summary_cards : [],
     captured_items: Array.isArray(parsed.captured_items) ? parsed.captured_items : [],
   };
+}
+
+function deriveShortLabel(parsed) {
+  const raw = typeof parsed.short_label === 'string' ? parsed.short_label.trim() : '';
+  if (raw) {
+    return raw.split(/\s+/).slice(0, 6).join(' ');
+  }
+  const act = String(parsed.action || '').toLowerCase();
+  const txt = parsed.text ? String(parsed.text).trim().slice(0, 24) : '';
+  switch (act) {
+    case 'open_app': return txt ? `Opened ${txt}` : 'Opened app';
+    case 'open_settings': return txt ? `Opened ${txt} settings` : 'Opened settings';
+    case 'type': return txt ? `Typed "${txt}"` : 'Entered text';
+    case 'tap': return parsed.node_id != null ? `Tapped control #${parsed.node_id}` : 'Tapped screen';
+    case 'scroll': return `Scrolled ${parsed.direction || 'down'}`;
+    case 'back': return 'Navigated back';
+    case 'home': return 'Returned home';
+    case 'wait': return 'Waited for screen';
+    case 'share_file': return txt ? `Shared ${txt}` : 'Shared file';
+    case 'done': return 'Completed task';
+    default: return 'Checked screen';
+  }
 }
 
 export function createProviderError(status, retryable, permanent, message, retryAfterMs = 0) {

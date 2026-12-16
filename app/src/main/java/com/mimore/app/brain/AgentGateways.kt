@@ -38,6 +38,7 @@ interface TaskLogSink {
         taskId: Long,
         step: Int,
         packageName: String,
+        shortLabel: String,
         thought: String,
         action: String,
         result: String,
