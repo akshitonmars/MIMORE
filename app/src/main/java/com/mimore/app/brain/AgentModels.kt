@@ -63,6 +63,10 @@ data class AgentDecision(
     @SerialName("short_label")
     val shortLabel: String = "",
     val thought: String = "",
+    @SerialName("spoken_ack")
+    val spokenAck: String = "",
+    @SerialName("spoken_result")
+    val spokenResult: String = "",
     val action: String = "ask_user",
     @SerialName("node_id")
     val nodeId: Int? = null,
@@ -146,6 +150,7 @@ sealed interface AgentRuntimeState {
         val taskId: Long,
         val goal: String,
         val summary: String,
+        val spokenSummary: String = "",
         val summaryCards: List<SummaryCard> = emptyList(),
         val capturedCount: Int = 0,
     ) : AgentRuntimeState

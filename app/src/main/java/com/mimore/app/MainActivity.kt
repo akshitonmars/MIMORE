@@ -1,5 +1,6 @@
 package com.mimore.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -7,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -31,6 +33,7 @@ import com.mimore.app.ui.screens.LibraryScreen
 import com.mimore.app.ui.screens.SettingsScreen
 import com.mimore.app.ui.theme.MimoreColors
 import com.mimore.app.ui.theme.MimoreTheme
+import com.mimore.app.tier0.NotificationHelper
 import com.mimore.app.ui.viewmodel.MimoreMainViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
@@ -66,6 +69,14 @@ class MainActivity : ComponentActivity() {
 
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                     viewModel.refreshPermissions()
+                }
+
+                LaunchedEffect(Unit) {
+                    val pendingGoal = intent?.getStringExtra(NotificationHelper.EXTRA_RUN_VOICE_GOAL)
+                    if (!pendingGoal.isNullOrBlank()) {
+                        intent?.removeExtra(NotificationHelper.EXTRA_RUN_VOICE_GOAL)
+                        viewModel.runGoal(pendingGoal)
+                    }
                 }
 
                 val safLauncher = rememberLauncherForActivityResult(

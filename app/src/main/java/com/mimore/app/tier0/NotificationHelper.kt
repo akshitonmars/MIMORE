@@ -51,6 +51,32 @@ class NotificationHelper @Inject constructor(
         mgr.notify(NOTIFICATION_ID_BASE + (sender.hashCode() and 0xFF), notification)
     }
 
+    fun postUnlockRetryNotification(goal: String) {
+        ensureVipChannel()
+        val launchIntent = Intent(context, com.mimore.app.MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_RUN_VOICE_GOAL, goal)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            goal.hashCode(),
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notification = NotificationCompat.Builder(context, VIP_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("Tap to run: ${goal.take(64)}")
+            .setContentText("Unlock device and tap to let Mimore finish this task.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val mgr = context.getSystemService(NotificationManager::class.java) ?: return
+        mgr.notify(NOTIFICATION_ID_UNLOCK_BASE + (goal.hashCode() and 0xFF), notification)
+    }
+
     private fun ensureVipChannel() {
         val mgr = context.getSystemService(NotificationManager::class.java) ?: return
         if (mgr.getNotificationChannel(VIP_CHANNEL_ID) == null) {
@@ -66,7 +92,9 @@ class NotificationHelper @Inject constructor(
     }
 
     companion object {
+        const val EXTRA_RUN_VOICE_GOAL = "extra_run_voice_goal"
         private const val VIP_CHANNEL_ID = "mimore_vip_shortcuts"
         private const val NOTIFICATION_ID_BASE = 2100
+        private const val NOTIFICATION_ID_UNLOCK_BASE = 2400
     }
 }

@@ -4,4 +4,6 @@
     <string name="accessibility_service_label">Mimore OS Agent</string>
     <string name="accessibility_service_description">Lets Mimore read pruned on-screen controls and tap or type on your behalf while keeping sensitive apps blocked and passwords masked.</string>
     <string name="notification_listener_label">Mimore VIP Watch</string>
+    <string name="voice_interaction_service_label">Mimore Voice Assistant</string>
+    <string name="assist_activity_label">Ask Mimore</string>
 </resources>

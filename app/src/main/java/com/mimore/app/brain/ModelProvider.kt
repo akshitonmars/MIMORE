@@ -16,6 +16,10 @@ data class ModelRequest(
     val screenshotJpegBytes: ByteArray? = null,
     val requiresPlanning: Boolean = false,
     val isLoopRecovery: Boolean = false,
+    val isDeviceLocked: Boolean = false,
+    val voicePersona: String = "warm_friend",
+    val languageStyle: String = "english",
+    val inputMode: String = "text",
 ) {
     val hasScreenshot: Boolean get() = screenshotJpegBytes != null && screenshotJpegBytes.isNotEmpty()
 }
@@ -65,11 +69,33 @@ interface HttpTransport {
         headers: Map<String, String> = emptyMap(),
         jsonBody: String,
     ): HttpResult
+
+    suspend fun postMultipartAudio(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        audioBytes: ByteArray,
+        filename: String = "command.wav",
+        mimeType: String = "audio/wav",
+        fields: Map<String, String> = emptyMap(),
+    ): HttpResult = HttpResult(501, """{"error":"Multipart upload not implemented"}""")
+
+    suspend fun postBinary(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        jsonBody: String,
+    ): HttpBinaryResult = HttpBinaryResult(501, "", ByteArray(0), "")
 }
 
 data class HttpResult(
     val statusCode: Int,
     val body: String,
+)
+
+data class HttpBinaryResult(
+    val statusCode: Int,
+    val contentType: String,
+    val bytes: ByteArray,
+    val errorText: String = "",
 )
 
 object AgentPromptBuilder {

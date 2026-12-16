@@ -55,6 +55,7 @@ class AgentOrchestrator @Inject constructor(
         goal: String,
         vipAutoApproved: Boolean = false,
         maxSteps: Int? = null,
+        inputMode: String = "text",
     ) {
         val trimmedGoal = goal.trim()
         if (trimmedGoal.isEmpty()) return
@@ -68,6 +69,7 @@ class AgentOrchestrator @Inject constructor(
                 goal = trimmedGoal,
                 vipAutoApproved = vipAutoApproved,
                 maxSteps = cappedSteps,
+                inputMode = inputMode,
             )
         }
     }
@@ -89,6 +91,7 @@ class AgentOrchestrator @Inject constructor(
         goal: String,
         vipAutoApproved: Boolean,
         maxSteps: Int,
+        inputMode: String,
     ) {
         val taskId = taskLogSink.startTask(goal)
         val tracker = ExecutionStateTracker()
@@ -231,6 +234,7 @@ class AgentOrchestrator @Inject constructor(
                 val deviceContext = withContext(Dispatchers.IO) {
                     deviceContextCollector.collect(screen.packageName)
                 }
+                val prefs = configSource.currentConfig()
                 val safeGoal = piiRedactor.redactText(goal)
                 val request = ModelRequest(
                     goal = safeGoal,
@@ -244,6 +248,10 @@ class AgentOrchestrator @Inject constructor(
                     screenshotJpegBytes = screenshotBytes,
                     requiresPlanning = step == 1,
                     isLoopRecovery = tracker.isInStallOrLoop,
+                    isDeviceLocked = deviceContext.isDeviceLocked,
+                    voicePersona = prefs.voicePersona.wireValue,
+                    languageStyle = prefs.voiceLanguageStyle.wireValue,
+                    inputMode = inputMode,
                 )
 
                 val routedResult = modelRouter.routeAndInfer(request)
@@ -361,12 +369,14 @@ class AgentOrchestrator @Inject constructor(
 
                 if (decision.actionType == AgentActionType.DONE) {
                     val summary = decision.thought.ifBlank { "Task completed" }
+                    val spoken = decision.spokenResult.ifBlank { summary }
                     val capturedCount = handleLibraryCapture(goal, decision)
                     updateState(
                         AgentRuntimeState.Completed(
                             taskId = taskId,
                             goal = goal,
                             summary = summary,
+                            spokenSummary = spoken,
                             summaryCards = decision.summaryCards,
                             capturedCount = capturedCount,
                         ),

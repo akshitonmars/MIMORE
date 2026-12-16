@@ -14,6 +14,7 @@ import com.mimore.app.data.prefs.SecurePreferences
 import com.mimore.app.perception.AccessibilityBridge
 import com.mimore.app.perception.MimoreAccessibilityService
 import com.mimore.app.tier0.MimoreNotificationListener
+import com.mimore.app.voice.AssistantRoleHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,6 +25,8 @@ data class MimorePermissionsSnapshot(
     val notificationListenerEnabled: Boolean = false,
     val filesAccessEnabled: Boolean = false,
     val postNotificationsEnabled: Boolean = true,
+    val recordAudioEnabled: Boolean = false,
+    val defaultAssistantHeld: Boolean = false,
 ) {
     val coreReady: Boolean
         get() = accessibilityEnabled && overlayEnabled
@@ -39,6 +42,7 @@ class PermissionChecker @Inject constructor(
     @ApplicationContext private val context: Context,
     private val accessibilityBridge: AccessibilityBridge,
     private val securePreferences: SecurePreferences,
+    private val assistantRoleHelper: AssistantRoleHelper,
 ) {
     fun snapshot(): MimorePermissionsSnapshot {
         return MimorePermissionsSnapshot(
@@ -47,6 +51,8 @@ class PermissionChecker @Inject constructor(
             notificationListenerEnabled = isNotificationListenerEnabled(),
             filesAccessEnabled = isFilesAccessGranted(),
             postNotificationsEnabled = isPostNotificationsGranted(),
+            recordAudioEnabled = isRecordAudioGranted(),
+            defaultAssistantHeld = assistantRoleHelper.isDefaultAssistantHeld(),
         )
     }
 
@@ -92,6 +98,13 @@ class PermissionChecker @Inject constructor(
         return ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun isRecordAudioGranted(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
     }
 

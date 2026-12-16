@@ -41,8 +41,9 @@ class MimoreAgentForegroundService : LifecycleService() {
             ACTION_RUN_GOAL -> {
                 val goal = intent.getStringExtra(EXTRA_GOAL).orEmpty()
                 val vipAuto = intent.getBooleanExtra(EXTRA_VIP_AUTO, false)
+                val inputMode = intent.getStringExtra(EXTRA_INPUT_MODE) ?: "text"
                 if (goal.isNotBlank()) {
-                    orchestrator.startTask(goal, vipAutoApproved = vipAuto)
+                    orchestrator.startTask(goal, vipAutoApproved = vipAuto, inputMode = inputMode)
                 }
             }
         }
@@ -126,12 +127,19 @@ class MimoreAgentForegroundService : LifecycleService() {
         const val ACTION_KILL = "com.mimore.app.action.KILL"
         const val EXTRA_GOAL = "extra_goal"
         const val EXTRA_VIP_AUTO = "extra_vip_auto"
+        const val EXTRA_INPUT_MODE = "extra_input_mode"
 
-        fun startGoal(context: Context, goal: String, vipAutoApproved: Boolean = false) {
+        fun startGoal(
+            context: Context,
+            goal: String,
+            vipAutoApproved: Boolean = false,
+            inputMode: String = "text",
+        ) {
             val intent = Intent(context, MimoreAgentForegroundService::class.java).apply {
                 action = ACTION_RUN_GOAL
                 putExtra(EXTRA_GOAL, goal)
                 putExtra(EXTRA_VIP_AUTO, vipAutoApproved)
+                putExtra(EXTRA_INPUT_MODE, inputMode)
             }
             ContextCompat.startForegroundService(context, intent)
         }

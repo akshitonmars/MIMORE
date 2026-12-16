@@ -344,3 +344,73 @@ fun ChevronRightIcon(tint: Color, size: Dp = 16.dp) {
         drawLine(tint, Offset(w * 0.64f, h * 0.50f), Offset(w * 0.36f, h * 0.76f), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
+
+@Composable
+fun KeyboardOutlineIcon(tint: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val stroke = 1.5.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.10f, h * 0.24f),
+            size = Size(w * 0.80f, h * 0.52f),
+            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        // Top key row
+        for (x in listOf(0.26f, 0.42f, 0.58f, 0.74f)) {
+            drawCircle(tint, radius = 0.9.dp.toPx(), center = Offset(w * x, h * 0.42f))
+        }
+        // Spacebar
+        drawLine(tint, Offset(w * 0.30f, h * 0.60f), Offset(w * 0.70f, h * 0.60f), strokeWidth = stroke, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+fun MuteSpeakerIcon(tint: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val stroke = 1.6.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        val speakerPath = androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * 0.16f, h * 0.40f)
+            lineTo(w * 0.34f, h * 0.40f)
+            lineTo(w * 0.54f, h * 0.22f)
+            lineTo(w * 0.54f, h * 0.78f)
+            lineTo(w * 0.34f, h * 0.60f)
+            lineTo(w * 0.16f, h * 0.60f)
+            close()
+        }
+        drawPath(speakerPath, color = tint, style = Stroke(width = stroke, join = StrokeJoin.Round))
+        drawLine(tint, Offset(w * 0.68f, h * 0.36f), Offset(w * 0.88f, h * 0.64f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.88f, h * 0.36f), Offset(w * 0.68f, h * 0.64f), strokeWidth = stroke, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+fun MicOutlineIcon(tint: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val stroke = 1.6.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.36f, h * 0.14f),
+            size = Size(w * 0.28f, h * 0.44f),
+            cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
+            style = Stroke(width = stroke),
+        )
+        drawArc(
+            color = tint,
+            startAngle = 0f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(w * 0.24f, h * 0.34f),
+            size = Size(w * 0.52f, h * 0.36f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawLine(tint, Offset(w * 0.50f, h * 0.70f), Offset(w * 0.50f, h * 0.86f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.34f, h * 0.86f), Offset(w * 0.66f, h * 0.86f), strokeWidth = stroke, cap = StrokeCap.Round)
+    }
+}
