@@ -38,6 +38,8 @@ Output ONLY valid JSON matching this schema:
 {
   "short_label": "Max 6 words (e.g. Opened Zomato, Tapped Search)",
   "thought": "Brief 1-sentence intent-aware reasoning",
+  "spoken_ack": "Optional brief spoken line while acting (empty in quiet_mode)",
+  "spoken_result": "Clean 1-2 sentence spoken summary ONLY when action is done (no markdown/URLs, empty in quiet_mode)",
   "action": "tap | type | scroll | back | home | wait | open_app | open_settings | share_file | ask_user | done",
   "node_id": 12,
   "x_pct": null,
@@ -124,10 +126,41 @@ export function computeTaskMaxTokens(payload, providerCap, env = process.env) {
   return Math.min(baseLimit, providerCap);
 }
 
+export function sanitizeForSpeech(text, voicePersona = 'warm_friend') {
+  if (voicePersona === 'quiet_mode') return '';
+  let cleaned = String(text || '')
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/[*_`~#>\[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  if (voicePersona === 'sharp_brief') {
+    const words = cleaned.split(/\s+/);
+    if (words.length > 12) {
+      cleaned = words.slice(0, 12).join(' ').replace(/[,;:-]+$/, '') + '.';
+    }
+  }
+  return cleaned;
+}
+
+function buildPersonaDirective(payload) {
+  const persona = String(payload.voice_persona || 'warm_friend');
+  const lang = String(payload.language_style || 'english');
+  const locked = Boolean(payload.is_device_locked);
+  const inputMode = String(payload.input_mode || 'text');
+  const personaRule = persona === 'sharp_brief'
+    ? 'sharp_brief (max 12 words, crisp and direct)'
+    : persona === 'quiet_mode'
+      ? 'quiet_mode (visual HUD only: set spoken_ack and spoken_result to empty string "")'
+      : 'warm_friend (calm, natural, clever friend)';
+  return `VOICE_AND_CONTEXT: input_mode=${inputMode}, is_device_locked=${locked}, voice_persona=${personaRule}, language_style=${lang}`;
+}
+
 export function buildUserPrompt(payload) {
   const lines = [];
   lines.push(`GOAL: ${payload.goal}`);
   lines.push(`STEP: ${payload.step}/${payload.maxSteps}`);
+  lines.push(buildPersonaDirective(payload));
   if (payload.deviceContext) {
     const dc = { ...payload.deviceContext };
     if (Array.isArray(dc.installed_apps)) {
@@ -150,7 +183,7 @@ export function buildUserPrompt(payload) {
   return lines.join('\n');
 }
 
-export function extractDecisionJson(rawText, providerName) {
+export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_friend') {
   const trimmed = String(rawText || '')
     .trim()
     .replace(/^```json\s*/i, '')
@@ -175,6 +208,8 @@ export function extractDecisionJson(rawText, providerName) {
   return {
     short_label: deriveShortLabel(parsed),
     thought: String(parsed.thought || ''),
+    spoken_ack: sanitizeForSpeech(parsed.spoken_ack, voicePersona),
+    spoken_result: sanitizeForSpeech(parsed.spoken_result, voicePersona),
     action: String(parsed.action || 'ask_user'),
     node_id: typeof parsed.node_id === 'number' ? parsed.node_id : null,
     x_pct: typeof parsed.x_pct === 'number' ? parsed.x_pct : null,
@@ -350,7 +385,7 @@ async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function invokeGemini(cfg, prompt, screenshotBase64, maxTokens, timeoutMs, fetchImpl) {
+async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxTokens, timeoutMs, fetchImpl, parser) {
   const parts = [{ text: prompt }];
   if (screenshotBase64) {
     parts.push({
@@ -365,7 +400,7 @@ async function invokeGemini(cfg, prompt, screenshotBase64, maxTokens, timeoutMs,
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(timeoutMs),
       body: JSON.stringify({
-        system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        system_instruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts }],
         generationConfig: {
           temperature: 0.1,
@@ -398,12 +433,12 @@ async function invokeGemini(cfg, prompt, screenshotBase64, maxTokens, timeoutMs,
   return {
     providerUsed: `${cfg.label} (${cfg.model})`,
     escalatedToVision: Boolean(screenshotBase64),
-    decision: extractDecisionJson(text, cfg.label),
+    parsed: parser(text, cfg.label),
     tokenUsage: usage,
   };
 }
 
-async function invokeOpenAiCompatible(cfg, url, prompt, screenshotBase64, maxTokens, timeoutMs, fetchImpl, extraHeaders = {}) {
+async function invokeOpenAiCompatible(cfg, url, systemPrompt, prompt, screenshotBase64, maxTokens, timeoutMs, fetchImpl, parser, extraHeaders = {}) {
   const userContent = screenshotBase64 && cfg.supportsVision
     ? [
         { type: 'text', text: prompt },
@@ -425,7 +460,7 @@ async function invokeOpenAiCompatible(cfg, url, prompt, screenshotBase64, maxTok
       max_tokens: maxTokens,
       response_format: { type: 'json_object' },
       messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'system', content: systemPrompt },
         { role: 'user', content: userContent },
       ],
     }),
@@ -453,7 +488,7 @@ async function invokeOpenAiCompatible(cfg, url, prompt, screenshotBase64, maxTok
   return {
     providerUsed: `${cfg.label} (${cfg.model})`,
     escalatedToVision: Boolean(screenshotBase64 && cfg.supportsVision),
-    decision: extractDecisionJson(text, cfg.label),
+    parsed: parser(text, cfg.label),
     tokenUsage: usage,
   };
 }
@@ -475,19 +510,7 @@ function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs
   return healthyOrDegraded.length > 0 ? healthyOrDegraded : softCooldown;
 }
 
-export async function executeWithOrchestration(
-  payload,
-  {
-    env = process.env,
-    fetchImpl = fetch,
-    healthRegistry = defaultHealthRegistry,
-    sleepImpl = sleep,
-    logger = (entry) => console.log(JSON.stringify(entry)),
-    nowFn = () => Date.now(),
-  } = {},
-) {
-  const startedAtMs = nowFn();
-  const configs = getProviderConfigs(env);
+export async function executeWithOrchestration(payload, opts = {}) {
   const prompt = buildUserPrompt(payload);
   const screenshot =
     typeof payload.screenshotBase64 === 'string' && payload.screenshotBase64.length > 0
@@ -500,6 +523,94 @@ export async function executeWithOrchestration(
     Boolean(payload.isLoopRecovery) ||
     Number(payload.step) <= 1;
 
+  const voicePersona = String(payload.voice_persona || 'warm_friend');
+  const parser = (text, label) => extractDecisionJson(text, label, voicePersona);
+  return runResilientInference(payload, SYSTEM_PROMPT, prompt, screenshot, needsMultimodal, parser, 'decision', opts);
+}
+
+const PLAN_SYSTEM_PROMPT = `You are Mimore, a calm native Android voice assistant performing fast intent triage.
+Classify the user's request and respond in strict JSON:
+{
+  "execution_tier": "TIER_A_LOCKSCREEN_SAFE | TIER_B_REQUIRES_UNLOCK",
+  "target_app": "optional app name or package if Tier B (e.g. Zomato, Zepto, WhatsApp, Gallery)",
+  "spoken_ack": "Short persona-matched acknowledgment (empty string in quiet_mode)",
+  "spoken_result": "Direct spoken answer ONLY when execution_tier is TIER_A_LOCKSCREEN_SAFE and no app UI automation is needed; otherwise empty string"
+}
+Rules:
+1. TIER_A_LOCKSCREEN_SAFE: general Q&A, math/facts, summarizing Mimore Library or notifications, setting timer/alarm, or WhatsApp RemoteInput reply.
+2. TIER_B_REQUIRES_UNLOCK: opening or interacting with third-party apps (Zomato, Zepto, Swiggy, Gallery, Play Store, Chrome, Settings UI).
+3. If is_device_locked=true AND TIER_B_REQUIRES_UNLOCK, set spoken_ack to a gentle unlock prompt matching voice_persona & language_style (e.g. "Glance at your screen to unlock so I can open Zepto.").
+4. Never include markdown, URLs, or symbols in spoken_ack or spoken_result.
+5. Respect voice_persona: sharp_brief (<=12 words), warm_friend (natural & concise), quiet_mode (empty strings "").`;
+
+function extractPlanJson(rawText, providerName, voicePersona = 'warm_friend') {
+  const trimmed = String(rawText || '')
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start < 0 || end <= start) {
+    throw createProviderError(502, false, false, `${providerName}: No JSON object in plan output`);
+  }
+  const parsed = JSON.parse(trimmed.slice(start, end + 1));
+  const tier = String(parsed.execution_tier || '').toUpperCase() === 'TIER_A_LOCKSCREEN_SAFE'
+    ? 'TIER_A_LOCKSCREEN_SAFE'
+    : 'TIER_B_REQUIRES_UNLOCK';
+  return {
+    execution_tier: tier,
+    target_app: parsed.target_app ? String(parsed.target_app) : null,
+    spoken_ack: sanitizeForSpeech(parsed.spoken_ack, voicePersona),
+    spoken_result: sanitizeForSpeech(parsed.spoken_result, voicePersona),
+  };
+}
+
+export async function planIntentAndTier(payload, opts = {}) {
+  const voicePersona = String(payload.voice_persona || 'warm_friend');
+  const lines = [
+    `GOAL: ${payload.goal}`,
+    buildPersonaDirective(payload),
+  ];
+  if (Array.isArray(payload.library_hints) && payload.library_hints.length > 0) {
+    lines.push(`LIBRARY_HINTS: ${JSON.stringify(payload.library_hints.slice(0, 6))}`);
+  }
+  if (payload.deviceContext) {
+    lines.push(`DEVICE_CONTEXT: ${JSON.stringify(payload.deviceContext)}`);
+  }
+  const parser = (text, label) => extractPlanJson(text, label, voicePersona);
+  return runResilientInference(
+    { ...payload, step: 1, maxSteps: payload.maxSteps || 15, requiresPlanning: false },
+    PLAN_SYSTEM_PROMPT,
+    lines.join('\n'),
+    null,
+    false,
+    parser,
+    'plan',
+    opts,
+  );
+}
+
+async function runResilientInference(
+  payload,
+  systemPrompt,
+  prompt,
+  screenshot,
+  needsMultimodal,
+  parser,
+  resultFieldName,
+  {
+    env = process.env,
+    fetchImpl = fetch,
+    healthRegistry = defaultHealthRegistry,
+    sleepImpl = sleep,
+    logger = (entry) => console.log(JSON.stringify(entry)),
+    nowFn = () => Date.now(),
+  } = {},
+) {
+  const startedAtMs = nowFn();
+  const configs = getProviderConfigs(env);
   const orderedIds = buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, startedAtMs);
   if (orderedIds.length === 0) {
     return {
@@ -517,8 +628,6 @@ export async function executeWithOrchestration(
     const id = orderedIds[i];
     const cfg = configs[id];
     const maxTokens = computeTaskMaxTokens(payload, cfg.maxTokensCap, env);
-
-    // Retry only transient 5xx/timeout/429 once if we have plenty of budget and few alternatives.
     const maxRetriesForProvider = orderedIds.length - i === 1 ? 1 : 0;
 
     for (let attempt = 0; attempt <= maxRetriesForProvider; attempt++) {
@@ -535,36 +644,42 @@ export async function executeWithOrchestration(
       try {
         let result;
         if (id === 'gemini') {
-          result = await invokeGemini(cfg, prompt, screenshot, maxTokens, callTimeoutMs, fetchImpl);
+          result = await invokeGemini(cfg, systemPrompt, prompt, screenshot, maxTokens, callTimeoutMs, fetchImpl, parser);
         } else if (id === 'groq') {
           result = await invokeOpenAiCompatible(
             cfg,
             'https://api.groq.com/openai/v1/chat/completions',
+            systemPrompt,
             prompt,
             null,
             maxTokens,
             callTimeoutMs,
             fetchImpl,
+            parser,
           );
         } else if (id === 'nvidia') {
           result = await invokeOpenAiCompatible(
             cfg,
             'https://integrate.api.nvidia.com/v1/chat/completions',
+            systemPrompt,
             prompt,
             null,
             maxTokens,
             callTimeoutMs,
             fetchImpl,
+            parser,
           );
         } else if (id === 'openrouter') {
           result = await invokeOpenAiCompatible(
             cfg,
             'https://openrouter.ai/api/v1/chat/completions',
+            systemPrompt,
             prompt,
             screenshot,
             maxTokens,
             callTimeoutMs,
             fetchImpl,
+            parser,
             { 'X-Title': 'Mimore Android OS Agent' },
           );
         }
@@ -572,7 +687,7 @@ export async function executeWithOrchestration(
         const latencyMs = nowFn() - callStartMs;
         healthRegistry.recordSuccess(id, latencyMs);
 
-        const attemptRecord = {
+        attempts.push({
           provider: id,
           model: cfg.model,
           attempt,
@@ -580,8 +695,7 @@ export async function executeWithOrchestration(
           latencyMs,
           maxTokens,
           tokenUsage: result.tokenUsage,
-        };
-        attempts.push(attemptRecord);
+        });
 
         logger({
           event: 'mimore_provider_success',
@@ -594,21 +708,33 @@ export async function executeWithOrchestration(
           fallbackUsed: i > 0,
         });
 
+        const baseBody = {
+          providerUsed: result.providerUsed,
+          escalatedToVision: result.escalatedToVision,
+          failoverReason: failureSummaries.length > 0 ? failureSummaries.join(' -> ') : null,
+          telemetry: {
+            latencyMs,
+            maxTokens,
+            tokenUsage: result.tokenUsage,
+            attempts,
+          },
+        };
+        if (resultFieldName === 'plan') {
+          Object.assign(baseBody, result.parsed);
+        } else {
+          baseBody[resultFieldName] = result.parsed;
+          if (typeof result.parsed?.spoken_ack === 'string') {
+            baseBody.spoken_ack = result.parsed.spoken_ack;
+          }
+          if (typeof result.parsed?.spoken_result === 'string') {
+            baseBody.spoken_result = result.parsed.spoken_result;
+          }
+        }
+
         return {
           ok: true,
           statusCode: 200,
-          body: {
-            decision: result.decision,
-            providerUsed: result.providerUsed,
-            escalatedToVision: result.escalatedToVision,
-            failoverReason: failureSummaries.length > 0 ? failureSummaries.join(' -> ') : null,
-            telemetry: {
-              latencyMs,
-              maxTokens,
-              tokenUsage: result.tokenUsage,
-              attempts,
-            },
-          },
+          body: baseBody,
         };
       } catch (rawErr) {
         const latencyMs = nowFn() - callStartMs;

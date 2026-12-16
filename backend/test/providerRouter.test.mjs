@@ -4,7 +4,10 @@ import {
   ProviderHealthRegistry,
   computeTaskMaxTokens,
   executeWithOrchestration,
+  planIntentAndTier,
 } from '../api/v1/_lib/providerRouter.js';
+import { parseMultipartFormData } from '../api/v1/_lib/multipart.js';
+import { transcribeVoiceAudio, synthesizeCloudSpeech } from '../api/v1/_lib/voiceService.js';
 
 function jsonResponse(status, obj, headers = {}) {
   return {
@@ -162,4 +165,176 @@ test('terminates gracefully when all providers fail', async () => {
   assert.equal(outcome.statusCode, 503);
   assert.ok(outcome.error.includes('All backend providers failed'));
   assert.ok(outcome.attempts.length >= 4);
+});
+
+test('parseMultipartFormData extracts binary audio and text fields', () => {
+  const boundary = '----MimoreTestBoundary123';
+  const payload = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="language_hint"\r\n\r\nhinglish\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="audio"; filename="cmd.wav"\r\nContent-Type: audio/wav\r\n\r\n`),
+    Buffer.from('RIFFdemoWAVE'),
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+
+  const parsed = parseMultipartFormData(payload, `multipart/form-data; boundary=${boundary}`);
+  assert.equal(parsed.fields.language_hint, 'hinglish');
+  assert.equal(parsed.files.audio.filename, 'cmd.wav');
+  assert.equal(parsed.files.audio.mimeType, 'audio/wav');
+  assert.equal(parsed.files.audio.data.toString(), 'RIFFdemoWAVE');
+});
+
+test('transcribeVoiceAudio uses Groq Whisper and falls back to Gemini Flash on 429', async () => {
+  const wavBuf = Buffer.from('RIFFtest');
+
+  const groqOk = await transcribeVoiceAudio(
+    { audioBuffer: wavBuf, languageHint: 'hinglish' },
+    {
+      env: fullEnv,
+      nowFn: () => 1000,
+      fetchImpl: async (url) => {
+        assert.ok(url.includes('api.groq.com/openai/v1/audio/transcriptions'));
+        return jsonResponse(200, {
+          text: 'Zepto pe bread check karo',
+          language: 'hindi',
+        });
+      },
+    },
+  );
+  assert.equal(groqOk.ok, true);
+  assert.equal(groqOk.body.provider, 'groq');
+  assert.equal(groqOk.body.detected_language, 'hinglish');
+  assert.equal(groqOk.body.text, 'Zepto pe bread check karo');
+
+  const geminiFallback = await transcribeVoiceAudio(
+    { audioBuffer: wavBuf, languageHint: 'en' },
+    {
+      env: fullEnv,
+      nowFn: () => 2000,
+      fetchImpl: async (url) => {
+        if (url.includes('api.groq.com')) {
+          return jsonResponse(429, { error: { message: 'Rate limit exceeded' } });
+        }
+        assert.ok(url.includes('generativelanguage.googleapis.com'));
+        return jsonResponse(200, {
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify({ text: 'Check bread on Zepto', detected_language: 'en' }) }],
+              },
+            },
+          ],
+        });
+      },
+    },
+  );
+  assert.equal(geminiFallback.ok, true);
+  assert.equal(geminiFallback.body.provider, 'gemini');
+  assert.equal(geminiFallback.body.text, 'Check bread on Zepto');
+  assert.ok(geminiFallback.body.failover_reason.includes('429'));
+});
+
+test('synthesizeCloudSpeech returns 501 when unconfigured and audio when OPENAI_API_KEY is set', async () => {
+  const unconfigured = await synthesizeCloudSpeech({ text: 'Hello' }, { env: {} });
+  assert.equal(unconfigured.ok, false);
+  assert.equal(unconfigured.statusCode, 501);
+
+  const openaiOk = await synthesizeCloudSpeech(
+    { text: 'Checking Zepto now.', voiceProfile: 'warm_male', speechRate: 1.1 },
+    {
+      env: { OPENAI_API_KEY: 'oa-test' },
+      fetchImpl: async (url, init) => {
+        assert.ok(url.includes('api.openai.com/v1/audio/speech'));
+        const body = JSON.parse(init.body);
+        assert.equal(body.voice, 'onyx');
+        return {
+          ok: true,
+          status: 200,
+          async arrayBuffer() {
+            return Uint8Array.from([1, 2, 3, 4]).buffer;
+          },
+        };
+      },
+    },
+  );
+  assert.equal(openaiOk.ok, true);
+  assert.equal(openaiOk.contentType, 'audio/mpeg');
+  assert.equal(openaiOk.audioBuffer.length, 4);
+});
+
+test('planIntentAndTier classifies Tier A vs Tier B and respects voice_persona rules', async () => {
+  const registry = new ProviderHealthRegistry();
+
+  const tierB = await planIntentAndTier(
+    {
+      goal: 'Check Britannia bread price on Zepto',
+      is_device_locked: true,
+      voice_persona: 'sharp_brief',
+      language_style: 'english',
+      input_mode: 'voice',
+    },
+    {
+      env: { GROQ_API_KEY: 'groq-key' },
+      healthRegistry: registry,
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async () =>
+        jsonResponse(200, {
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  execution_tier: 'TIER_B_REQUIRES_UNLOCK',
+                  target_app: 'Zepto',
+                  spoken_ack: '**Glance** at your screen to unlock so I can open `Zepto` right now because I need device access!',
+                  spoken_result: '',
+                  answer: '',
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 90, completion_tokens: 40, total_tokens: 130 },
+        }),
+    },
+  );
+  assert.equal(tierB.ok, true);
+  assert.equal(tierB.body.execution_tier, 'TIER_B_REQUIRES_UNLOCK');
+  assert.equal(tierB.body.target_app, 'Zepto');
+  assert.ok(!tierB.body.spoken_ack.includes('**') && !tierB.body.spoken_ack.includes('`'));
+  assert.ok(tierB.body.spoken_ack.split(/\s+/).length <= 12, 'sharp_brief must be capped to <=12 words');
+
+  const quietStep = await executeWithOrchestration(
+    {
+      goal: 'Tap confirm',
+      step: 4,
+      maxSteps: 15,
+      voice_persona: 'quiet_mode',
+      prunedScreenText: '#1 Button "Confirm"',
+    },
+    {
+      env: { GROQ_API_KEY: 'groq-key' },
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async () =>
+        jsonResponse(200, {
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  thought: 'Done',
+                  short_label: 'Completed task',
+                  action: 'done',
+                  spoken_ack: 'Should be cleared',
+                  spoken_result: 'Also cleared in quiet mode',
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 60, completion_tokens: 20, total_tokens: 80 },
+        }),
+    },
+  );
+  assert.equal(quietStep.ok, true);
+  assert.equal(quietStep.body.spoken_ack, '');
+  assert.equal(quietStep.body.spoken_result, '');
 });
