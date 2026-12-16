@@ -313,7 +313,7 @@ private fun CleanLibraryCard(
         else -> "Notes"
     }
     val metaLine = if (item.sourceApp.isNotBlank()) {
-        "$categoryLabel · ${item.sourceApp.replaceFirstChar { it.uppercase() }}"
+        "$categoryLabel from ${item.sourceApp.replaceFirstChar { it.uppercase() }}"
     } else {
         categoryLabel
     }

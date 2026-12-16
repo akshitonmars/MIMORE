@@ -84,14 +84,7 @@ class PermissionChecker @Inject constructor(
     }
 
     private fun isFilesAccessGranted(): Boolean {
-        if (!securePreferences.getSafTreeUri().isNullOrBlank()) return true
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
-            return ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-        return false
+        return !securePreferences.getSafTreeUri().isNullOrBlank()
     }
 
     private fun isPostNotificationsGranted(): Boolean {

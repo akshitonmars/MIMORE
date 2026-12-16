@@ -104,7 +104,7 @@ class AgentOrchestrator @Inject constructor(
                         goal = goal,
                         step = 1,
                         maxSteps = maxSteps,
-                        statusLabel = "OPENING $appLabel",
+                        statusLabel = "Opening $appLabel",
                         lastThought = "Launching $appLabel via Tier 0 shortcut",
                         currentApp = appLabel,
                     ),
@@ -159,7 +159,7 @@ class AgentOrchestrator @Inject constructor(
                             goal = goal,
                             step = step,
                             maxSteps = maxSteps,
-                            statusLabel = "WAITING · $activeAppLabel",
+                            statusLabel = "Waiting on $activeAppLabel",
                             lastThought = "Screen is loading; waiting before acting",
                             activeProvider = "Guard-Wait",
                             currentApp = activeAppLabel,
@@ -184,7 +184,7 @@ class AgentOrchestrator @Inject constructor(
                             goal = goal,
                             step = step,
                             maxSteps = maxSteps,
-                            statusLabel = "CLEARING POPUP",
+                            statusLabel = "Clearing popup",
                             lastThought = "Dismissing overlay (${popupDismissNode.text ?: popupDismissNode.desc})",
                             activeProvider = "Tier0-Reflex",
                             currentApp = activeAppLabel,
@@ -220,7 +220,7 @@ class AgentOrchestrator @Inject constructor(
                         goal = goal,
                         step = step,
                         maxSteps = maxSteps,
-                        statusLabel = "THINKING · $activeAppLabel",
+                        statusLabel = "Thinking in $activeAppLabel",
                         lastThought = lastActionSummary.ifBlank { "Analyzing screen context" },
                         currentApp = activeAppLabel,
                     ),
@@ -321,7 +321,7 @@ class AgentOrchestrator @Inject constructor(
                         goal = goal,
                         step = step,
                         maxSteps = maxSteps,
-                        statusLabel = "${decision.actionType.name} · $activeAppLabel",
+                        statusLabel = "${decision.actionType.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }} in $activeAppLabel",
                         lastThought = decision.thought,
                         activeProvider = modelResult.providerUsed,
                         currentApp = activeAppLabel,
@@ -515,12 +515,15 @@ class AgentOrchestrator @Inject constructor(
     }
 
     private fun shortAppLabel(packageName: String): String {
-        if (packageName.isBlank()) return "PHONE"
+        if (packageName.isBlank()) return "phone"
         return when {
-            packageName.contains("zomato", ignoreCase = true) -> "ZOMATO"
-            packageName.contains("whatsapp", ignoreCase = true) -> "WHATSAPP"
-            packageName.contains("swiggy", ignoreCase = true) -> "SWIGGY"
-            else -> packageName.substringAfterLast('.').uppercase().take(12)
+            packageName.contains("zomato", ignoreCase = true) -> "Zomato"
+            packageName.contains("whatsapp", ignoreCase = true) -> "WhatsApp"
+            packageName.contains("swiggy", ignoreCase = true) -> "Swiggy"
+            packageName.contains("chrome", ignoreCase = true) -> "Chrome"
+            else -> packageName.substringAfterLast('.')
+                .replaceFirstChar { it.uppercase() }
+                .take(14)
         }
     }
 

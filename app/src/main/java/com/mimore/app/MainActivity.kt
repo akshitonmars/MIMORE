@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
                 val backendHealth by viewModel.backendHealth.collectAsStateWithLifecycle()
                 val libraryItems by viewModel.libraryItems.collectAsStateWithLifecycle()
                 val taskSessions by viewModel.taskSessions.collectAsStateWithLifecycle()
+                val dynamicSuggestions by viewModel.dynamicSuggestions.collectAsStateWithLifecycle()
                 val vipRules by viewModel.vipRules.collectAsStateWithLifecycle()
 
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -104,8 +105,9 @@ class MainActivity : ComponentActivity() {
                                 MimoreTab.COMMAND -> CommandScreen(
                                     goalInput = goalInput,
                                     agentState = agentState,
-                                    permissions = permissions,
                                     preferences = preferences,
+                                    suggestions = dynamicSuggestions,
+                                    hasHistorySuggestions = taskSessions.any { !it.goal.startsWith("VIP Notification", ignoreCase = true) },
                                     onGoalChange = viewModel::updateGoalInput,
                                     onToggleMemory = viewModel::toggleLibraryCapture,
                                     onRunGoal = viewModel::runGoal,
@@ -114,9 +116,6 @@ class MainActivity : ComponentActivity() {
                                     onDismissResult = viewModel::dismissAgentResult,
                                     onOpenSummaryTarget = viewModel::openSummaryTarget,
                                     onSaveToLibrary = viewModel::saveSummaryToLibrary,
-                                    onOpenSettingsTab = {
-                                        coroutineScope.launch { pagerState.animateScrollToPage(MimoreTab.SETTINGS.ordinal) }
-                                    },
                                     onOpenActionsTab = {
                                         coroutineScope.launch { pagerState.animateScrollToPage(MimoreTab.ACTIONS.ordinal) }
                                     },
@@ -156,11 +155,12 @@ class MainActivity : ComponentActivity() {
                         }
 
                         MimoreFloatingPillDock(
-                            selectedIndex = pagerState.currentPage,
+                            pagerState = pagerState,
                             onSelectTab = { index ->
-                                coroutineScope.launch {
-                                    pagerState.animateScrollToPage(index)
-                                }
+                                coroutineScope.launch { pagerState.animateScrollToPage(index) }
+                            },
+                            onGlideToTab = { index ->
+                                coroutineScope.launch { pagerState.animateScrollToPage(index) }
                             },
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )

@@ -81,6 +81,10 @@ class MimoreMainViewModel @Inject constructor(
         .map { logs -> groupLogsIntoSessions(logs) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val dynamicSuggestions: StateFlow<List<String>> = taskSessions
+        .map { sessions -> buildDynamicSuggestions(sessions) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DEFAULT_SUGGESTIONS)
+
     private val _permissions = MutableStateFlow(permissionChecker.snapshot())
     val permissions: StateFlow<MimorePermissionsSnapshot> = _permissions.asStateFlow()
 
@@ -322,5 +326,35 @@ class MimoreMainViewModel @Inject constructor(
                 )
             }
             .sortedByDescending { it.startedAtMs }
+    }
+
+    private fun buildDynamicSuggestions(sessions: List<TaskSessionUi>): List<String> {
+        val fromHistory = sessions
+            .asSequence()
+            .filter { !it.goal.startsWith("VIP Notification", ignoreCase = true) }
+            .map { it.goal.trim() }
+            .filter { it.length >= 6 }
+            .distinctBy { it.lowercase() }
+            .take(3)
+            .toList()
+
+        if (fromHistory.size >= 3) return fromHistory
+
+        val combined = fromHistory.toMutableList()
+        for (fallback in DEFAULT_SUGGESTIONS) {
+            if (combined.size >= 3) break
+            if (combined.none { it.equals(fallback, ignoreCase = true) }) {
+                combined += fallback
+            }
+        }
+        return combined
+    }
+
+    companion object {
+        private val DEFAULT_SUGGESTIONS = listOf(
+            "Check rasgulla prices & delivery times on Zomato",
+            "Find my latest train tickets PDF and share to WhatsApp",
+            "Open Wi-Fi settings to switch networks",
+        )
     }
 }

@@ -35,7 +35,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.data.db.TaskLogEntity
-import com.mimore.app.ui.components.LiveStatusDot
 import com.mimore.app.ui.theme.MimoreColors
 import com.mimore.app.ui.viewmodel.TaskSessionUi
 import java.text.SimpleDateFormat
@@ -158,13 +157,13 @@ private fun PromptRunCard(
     onToggleExpand: () -> Unit,
 ) {
     val timeText = remember(session.startedAtMs) {
-        SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(session.startedAtMs))
+        SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(session.startedAtMs))
     }
-    val (statusLabel, dotColor) = when (session.status) {
-        "COMPLETED" -> "Completed" to MimoreColors.StatusGreen
-        "RUNNING" -> "Running" to MimoreColors.StatusGreen
-        "CANCELLED" -> "Stopped" to MimoreColors.InkMuted
-        else -> "Failed" to MimoreColors.InkSecondary
+    val statusLabel = when (session.status) {
+        "COMPLETED" -> "Completed"
+        "RUNNING" -> "Running"
+        "CANCELLED" -> "Stopped"
+        else -> "Failed"
     }
 
     Surface(
@@ -184,19 +183,13 @@ private fun PromptRunCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    LiveStatusDot(color = dotColor, size = 6.dp)
-                    Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MimoreColors.InkSecondary,
-                    )
-                }
                 Text(
-                    text = "$timeText · ${session.steps.size} steps",
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (session.status == "COMPLETED") MimoreColors.StatusGreen else MimoreColors.InkSecondary,
+                )
+                Text(
+                    text = "$timeText, ${session.steps.size} steps",
                     style = MaterialTheme.typography.labelSmall,
                     color = MimoreColors.InkMuted,
                 )
