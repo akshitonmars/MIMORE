@@ -338,3 +338,75 @@ test('planIntentAndTier classifies Tier A vs Tier B and respects voice_persona r
   assert.equal(quietStep.body.spoken_ack, '');
   assert.equal(quietStep.body.spoken_result, '');
 });
+
+test('NVIDIA NIM disables thinking mode and Groq gpt-oss uses low reasoning_effort without retrying 408', async () => {
+  const registry = new ProviderHealthRegistry();
+  let nvidiaBody = null;
+  let groqBody = null;
+
+  const nvidiaOk = await planIntentAndTier(
+    {
+      goal: 'What is 2+2?',
+      preferred_provider: 'nvidia',
+    },
+    {
+      env: fullEnv,
+      healthRegistry: registry,
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async (url, init) => {
+        assert.ok(url.includes('integrate.api.nvidia.com'));
+        nvidiaBody = JSON.parse(init.body);
+        return jsonResponse(200, {
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  execution_tier: 'TIER_A_LOCKSCREEN_SAFE',
+                  spoken_ack: 'Four.',
+                  spoken_result: '2 plus 2 is 4.',
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 40, completion_tokens: 15, total_tokens: 55 },
+        });
+      },
+    },
+  );
+  assert.equal(nvidiaOk.ok, true);
+  assert.deepEqual(nvidiaBody.chat_template_kwargs, { enable_thinking: false });
+
+  let nvidiaTimeouts = 0;
+  const groqFallback = await executeWithOrchestration(
+    {
+      goal: 'Open Settings',
+      step: 2,
+      maxSteps: 15,
+      preferred_provider: 'nvidia',
+      prunedScreenText: '#1 TextView "Settings"',
+    },
+    {
+      env: { NVIDIA_NIM_API_KEY: 'nim-key', GROQ_API_KEY: 'groq-key' },
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async (url, init) => {
+        if (url.includes('integrate.api.nvidia.com')) {
+          nvidiaTimeouts += 1;
+          const e = new Error('Timed out');
+          e.name = 'TimeoutError';
+          throw e;
+        }
+        groqBody = JSON.parse(init.body);
+        return jsonResponse(200, {
+          choices: [{ message: { content: JSON.stringify({ thought: 'Done', action: 'done' }) } }],
+        });
+      },
+    },
+  );
+  assert.equal(groqFallback.ok, true);
+  assert.equal(nvidiaTimeouts, 1, '408 timeout must not retry twice');
+  assert.equal(groqBody.reasoning_effort, 'low');
+  assert.ok(groqBody.max_tokens >= 900);
+});

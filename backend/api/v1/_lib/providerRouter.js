@@ -9,7 +9,7 @@ const DEFAULT_TIMEOUTS_MS = {
   groq: 7500,
   gemini: 10000,
   openrouter: 9000,
-  nvidia: 8000,
+  nvidia: 12000,
 };
 
 const PER_PROVIDER_DEFAULT_CAPS = {
@@ -438,7 +438,19 @@ async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxToke
   };
 }
 
-async function invokeOpenAiCompatible(cfg, url, systemPrompt, prompt, screenshotBase64, maxTokens, timeoutMs, fetchImpl, parser, extraHeaders = {}) {
+async function invokeOpenAiCompatible(
+  cfg,
+  url,
+  systemPrompt,
+  prompt,
+  screenshotBase64,
+  maxTokens,
+  timeoutMs,
+  fetchImpl,
+  parser,
+  extraHeaders = {},
+  extraBody = {},
+) {
   const userContent = screenshotBase64 && cfg.supportsVision
     ? [
         { type: 'text', text: prompt },
@@ -459,6 +471,7 @@ async function invokeOpenAiCompatible(cfg, url, systemPrompt, prompt, screenshot
       temperature: 0.1,
       max_tokens: maxTokens,
       response_format: { type: 'json_object' },
+      ...extraBody,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userContent },
@@ -493,17 +506,22 @@ async function invokeOpenAiCompatible(cfg, url, systemPrompt, prompt, screenshot
   };
 }
 
-function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs) {
+function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs, preferredProvider = null) {
   const baseOrder = needsMultimodal
     ? ['gemini', 'openrouter', 'groq', 'nvidia']
     : ['groq', 'openrouter', 'gemini', 'nvidia'];
 
   const configured = baseOrder.filter((id) => Boolean(configs[id]?.apiKey));
-  const healthyOrDegraded = configured.filter((id) => healthRegistry.isAvailable(id, nowMs));
+  let healthyOrDegraded = configured.filter((id) => healthRegistry.isAvailable(id, nowMs));
   const softCooldown = configured.filter((id) => {
     const st = healthRegistry.getState(id);
     return !healthRegistry.isAvailable(id, nowMs) && st.status === 'cooldown';
   });
+
+  const pref = typeof preferredProvider === 'string' ? preferredProvider.trim().toLowerCase() : '';
+  if (pref && healthyOrDegraded.includes(pref)) {
+    healthyOrDegraded = [pref, ...healthyOrDegraded.filter((id) => id !== pref)];
+  }
 
   // Never retry exhausted (402/401) providers until their cooldown expires;
   // only fall back to soft-cooldown providers if zero healthy ones exist.
@@ -611,7 +629,13 @@ async function runResilientInference(
 ) {
   const startedAtMs = nowFn();
   const configs = getProviderConfigs(env);
-  const orderedIds = buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, startedAtMs);
+  const orderedIds = buildOrderedProviderIds(
+    configs,
+    needsMultimodal,
+    healthRegistry,
+    startedAtMs,
+    payload.preferred_provider,
+  );
   if (orderedIds.length === 0) {
     return {
       ok: false,
@@ -646,18 +670,29 @@ async function runResilientInference(
         if (id === 'gemini') {
           result = await invokeGemini(cfg, systemPrompt, prompt, screenshot, maxTokens, callTimeoutMs, fetchImpl, parser);
         } else if (id === 'groq') {
+          const isGptOss = cfg.model.toLowerCase().includes('gpt-oss');
+          const groqMaxTokens = isGptOss ? Math.max(maxTokens, 900) : maxTokens;
+          const groqExtraBody = isGptOss ? { reasoning_effort: 'low' } : {};
           result = await invokeOpenAiCompatible(
             cfg,
             'https://api.groq.com/openai/v1/chat/completions',
             systemPrompt,
             prompt,
             null,
-            maxTokens,
+            groqMaxTokens,
             callTimeoutMs,
             fetchImpl,
             parser,
+            {},
+            groqExtraBody,
           );
         } else if (id === 'nvidia') {
+          const isReasoningModel = cfg.model.toLowerCase().includes('nemotron-3.5-lightning') ||
+            cfg.model.toLowerCase().includes('nemotron-3-nano') ||
+            cfg.model.toLowerCase().includes('nemotron-3-ultra');
+          const nvidiaExtraBody = isReasoningModel
+            ? { chat_template_kwargs: { enable_thinking: false } }
+            : {};
           result = await invokeOpenAiCompatible(
             cfg,
             'https://integrate.api.nvidia.com/v1/chat/completions',
@@ -668,6 +703,8 @@ async function runResilientInference(
             callTimeoutMs,
             fetchImpl,
             parser,
+            {},
+            nvidiaExtraBody,
           );
         } else if (id === 'openrouter') {
           result = await invokeOpenAiCompatible(
@@ -771,8 +808,8 @@ async function runResilientInference(
           error: err.message,
         });
 
-        // Permanent errors (402 insufficient credits, 401/403 auth) -> no retry, immediate circuit break.
-        if (err.permanent || !err.retryable || attempt >= maxRetriesForProvider) {
+        // Permanent errors (402, 401/403) & slow 408 timeouts -> never retry blindly inside tight budget.
+        if (err.permanent || !err.retryable || err.status === 408 || attempt >= maxRetriesForProvider) {
           healthRegistry.recordFailure(id, err, nowFn());
           failureSummaries.push(err.message);
           break;

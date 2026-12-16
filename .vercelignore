@@ -1,0 +1,11 @@
+app/
+gradle/
+.gradle/
+build/
+*.apk
+*.aab
+*.jks
+local.properties
+.git/
+node_modules/
+backend/test/
