@@ -24,10 +24,13 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Decode Release Keystore (if configured)
-        if: ${{ secrets.MIMORE_KEYSTORE_BASE64 != '' }}
+        env:
+          MIMORE_KEYSTORE_BASE64: ${{ secrets.MIMORE_KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.MIMORE_KEYSTORE_BASE64 }}" | base64 -d > "$GITHUB_WORKSPACE/mimore-release.jks"
-          echo "MIMORE_KEYSTORE_FILE=$GITHUB_WORKSPACE/mimore-release.jks" >> "$GITHUB_ENV"
+          if [ -n "$MIMORE_KEYSTORE_BASE64" ]; then
+            echo "$MIMORE_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/mimore-release.jks"
+            echo "MIMORE_KEYSTORE_FILE=$GITHUB_WORKSPACE/mimore-release.jks" >> "$GITHUB_ENV"
+          fi
 
       - name: Run Unit Tests
         run: ./gradlew testDebugUnitTest
