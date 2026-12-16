@@ -10,17 +10,30 @@ export default async function handler(req, res) {
   const configs = getProviderConfigs();
   const healthSnapshot = defaultHealthRegistry.snapshot(configs);
   const voiceSttReady = Boolean(configs.groq.apiKey || configs.gemini.apiKey);
+  const voiceLiveReady = Boolean(configs.gemini.apiKey);
   const voiceTtsCloudReady = Boolean(
+    configs.gemini.apiKey ||
     String(process.env.ELEVENLABS_API_KEY || '').trim() ||
     String(process.env.CARTESIA_API_KEY || '').trim() ||
     String(process.env.OPENAI_API_KEY || '').trim(),
   );
+  const voiceProviderPrimary = String(process.env.ELEVENLABS_API_KEY || '').trim()
+    ? 'elevenlabs'
+    : String(process.env.CARTESIA_API_KEY || '').trim()
+      ? 'cartesia'
+      : configs.gemini.apiKey
+        ? 'gemini_live'
+        : String(process.env.OPENAI_API_KEY || '').trim()
+          ? 'openai'
+          : 'device_tts';
 
   return res.status(200).json({
     ok: true,
-    version: '1.2.0',
+    version: '1.3.0',
     voice_stt_ready: voiceSttReady,
+    voice_live_ready: voiceLiveReady,
     voice_tts_cloud_ready: voiceTtsCloudReady,
+    voice_provider_primary: voiceProviderPrimary,
     providers: {
       gemini: Boolean(configs.gemini.apiKey),
       groq: Boolean(configs.groq.apiKey),

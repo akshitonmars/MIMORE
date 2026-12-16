@@ -10,6 +10,7 @@
     { "source": "/v1/agent/plan", "destination": "/api/v1/agent/plan" },
     { "source": "/v1/agent/step", "destination": "/api/v1/agent-step" },
     { "source": "/v1/voice/transcribe", "destination": "/api/v1/voice/transcribe" },
-    { "source": "/v1/voice/speak", "destination": "/api/v1/voice/speak" }
+    { "source": "/v1/voice/speak", "destination": "/api/v1/voice/speak" },
+    { "source": "/v1/voice/live-session", "destination": "/api/v1/voice/live-session" }
   ]
 }

@@ -7,7 +7,7 @@ import {
   planIntentAndTier,
 } from '../api/v1/_lib/providerRouter.js';
 import { parseMultipartFormData } from '../api/v1/_lib/multipart.js';
-import { transcribeVoiceAudio, synthesizeCloudSpeech } from '../api/v1/_lib/voiceService.js';
+import { transcribeVoiceAudio, synthesizeCloudSpeech, createGeminiLiveSession } from '../api/v1/_lib/voiceService.js';
 
 function jsonResponse(status, obj, headers = {}) {
   return {
@@ -409,4 +409,66 @@ test('NVIDIA NIM disables thinking mode and Groq gpt-oss uses low reasoning_effo
   assert.equal(nvidiaTimeouts, 1, '408 timeout must not retry twice');
   assert.equal(groqBody.reasoning_effort, 'low');
   assert.ok(groqBody.max_tokens >= 900);
+});
+
+test('createGeminiLiveSession discovers Live model and mints ephemeral token without leaking key', async () => {
+  const res = await createGeminiLiveSession(
+    { voiceProfile: 'warm_male', voicePersona: 'warm_friend', languageStyle: 'hinglish' },
+    {
+      env: { GEMINI_API_KEY: 'secret-gem-key' },
+      nowFn: () => 1790000000000,
+      fetchImpl: async (url) => {
+        if (url.includes('/v1beta/models')) {
+          return jsonResponse(200, {
+            models: [
+              { name: 'models/gemini-2.5-flash-native-audio-preview-12-2025', supportedGenerationMethods: ['bidiGenerateContent'] },
+            ],
+          });
+        }
+        if (url.includes('/v1alpha/auth_tokens')) {
+          return jsonResponse(200, { name: 'auth_tokens/ephem-123' });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      },
+    },
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.body.model, 'models/gemini-2.5-flash-native-audio-preview-12-2025');
+  assert.equal(res.body.voice_name, 'Orus');
+  assert.equal(res.body.ephemeral_token, 'auth_tokens/ephem-123');
+  assert.ok(res.body.websocket_url.includes('BidiGenerateContentConstrained'));
+  assert.ok(!res.body.websocket_url.includes('secret-gem-key'));
+});
+
+test('synthesizeCloudSpeech renders Gemini Native Audio WAV when GEMINI_API_KEY is available', async () => {
+  const pcmSample = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+  const res = await synthesizeCloudSpeech(
+    { text: 'Checked Zomato prices nearby.', voiceProfile: 'calm_female' },
+    {
+      env: { GEMINI_API_KEY: 'gem-key' },
+      fetchImpl: async (url) => {
+        if (url.includes('/v1beta/models?pageSize')) {
+          return jsonResponse(200, {
+            models: [{ name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] }],
+          });
+        }
+        return jsonResponse(200, {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { inlineData: { mimeType: 'audio/L16;rate=24000', data: pcmSample.toString('base64') } },
+                ],
+              },
+            },
+          ],
+        });
+      },
+    },
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.contentType, 'audio/wav');
+  assert.equal(res.audioBuffer.slice(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(res.audioBuffer.slice(8, 12).toString('ascii'), 'WAVE');
+  assert.equal(res.audioBuffer.length, 44 + pcmSample.length);
 });
