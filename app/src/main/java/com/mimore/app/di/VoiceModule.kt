@@ -1,11 +1,13 @@
 package com.mimore.app.di
 
-import com.mimore.app.voice.NoOpSpeechInputGateway
-import com.mimore.app.voice.NoOpVoiceEarconGateway
-import com.mimore.app.voice.NoOpVoiceSpeechGateway
 import com.mimore.app.voice.SpeechInputGateway
 import com.mimore.app.voice.VoiceEarconGateway
 import com.mimore.app.voice.VoiceSpeechGateway
+import com.mimore.app.voice.input.SpeechCaptureManager
+import com.mimore.app.voice.output.LocalTtsEngine
+import com.mimore.app.voice.output.NoOpLocalTtsEngine
+import com.mimore.app.voice.output.TactileEarconPlayer
+import com.mimore.app.voice.output.VoiceOutputEngine
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -18,13 +20,17 @@ abstract class VoiceModule {
 
     @Binds
     @Singleton
-    abstract fun bindVoiceSpeechGateway(impl: NoOpVoiceSpeechGateway): VoiceSpeechGateway
+    abstract fun bindLocalTtsEngine(impl: NoOpLocalTtsEngine): LocalTtsEngine
 
     @Binds
     @Singleton
-    abstract fun bindVoiceEarconGateway(impl: NoOpVoiceEarconGateway): VoiceEarconGateway
+    abstract fun bindVoiceSpeechGateway(impl: VoiceOutputEngine): VoiceSpeechGateway
 
     @Binds
     @Singleton
-    abstract fun bindSpeechInputGateway(impl: NoOpSpeechInputGateway): SpeechInputGateway
+    abstract fun bindVoiceEarconGateway(impl: TactileEarconPlayer): VoiceEarconGateway
+
+    @Binds
+    @Singleton
+    abstract fun bindSpeechInputGateway(impl: SpeechCaptureManager): SpeechInputGateway
 }
