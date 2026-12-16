@@ -122,6 +122,11 @@
                 android:value="Real-time accessibility automation HUD and user-controlled task execution" />
         </service>
 
+        <service
+            android:name=".voice.wake.MimoreWakeWordService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

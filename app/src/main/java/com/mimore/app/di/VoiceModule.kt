@@ -5,9 +5,9 @@ import com.mimore.app.voice.VoiceEarconGateway
 import com.mimore.app.voice.VoiceSpeechGateway
 import com.mimore.app.voice.input.SpeechCaptureManager
 import com.mimore.app.voice.output.LocalTtsEngine
-import com.mimore.app.voice.output.NoOpLocalTtsEngine
 import com.mimore.app.voice.output.TactileEarconPlayer
 import com.mimore.app.voice.output.VoiceOutputEngine
+import com.mimore.app.voice.wake.SherpaOnnxTtsAdapter
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -20,7 +20,7 @@ abstract class VoiceModule {
 
     @Binds
     @Singleton
-    abstract fun bindLocalTtsEngine(impl: NoOpLocalTtsEngine): LocalTtsEngine
+    abstract fun bindLocalTtsEngine(impl: SherpaOnnxTtsAdapter): LocalTtsEngine
 
     @Binds
     @Singleton
