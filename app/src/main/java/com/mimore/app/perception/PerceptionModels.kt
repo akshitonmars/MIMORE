@@ -8,6 +8,7 @@ enum class UiSemanticRole(val wireValue: String) {
     LOCATION_SELECTOR("location_selector"),
     ADDRESS_INPUT("address_input"),
     CART_BUTTON("cart_button"),
+    ADD_TO_CART("add_to_cart"),
     CHECKOUT_CTA("checkout_cta"),
     SEND_ACTION("send_action"),
     ATTACHMENT_BUTTON("attachment_button"),
