@@ -139,14 +139,13 @@ class TaskProgressLedger(private val contract: TaskGoalContract) {
     val quotaMet: Boolean get() = contract.isCartTask && items.size >= contract.targetItemCount
 
     fun recordVerifiedAdd(title: String): Boolean {
-        if (!contract.isCartTask || quotaMet) return false
-        val normalized = title.trim().lowercase()
-        if (normalized.isNotBlank()) {
-            val tokens = contract.itemQuery.lowercase().split(Regex("""[^a-z0-9]+""")).filter { it.length >= 3 }
-            if (tokens.isNotEmpty() && tokens.none { normalized.contains(it) }) return false
-            if (contract.distinctVariantsRequired && items.any { it.equals(title.trim(), ignoreCase = true) }) return false
-        }
-        items += title.trim().ifBlank { "Verified item " + (items.size + 1) }
+        val cleanTitle = title.trim()
+        if (!contract.isCartTask || quotaMet || cleanTitle.isBlank()) return false
+        val normalized = cleanTitle.lowercase()
+        val tokens = contract.itemQuery.lowercase().split(Regex("""[^a-z0-9]+""")).filter { it.length >= 3 }
+        if (tokens.isNotEmpty() && tokens.none { normalized.contains(it) }) return false
+        if (contract.distinctVariantsRequired && items.any { it.equals(cleanTitle, ignoreCase = true) }) return false
+        items += cleanTitle
         return true
     }
 }
@@ -180,20 +179,34 @@ object ActionPreconditionGuard {
                 action = "ask_user", text = "Do you want to proceed to checkout?")
         }
         if (progress.quotaMet) {
-            if (screen.navigationState == ScreenNavigationState.CART_OR_REVIEW && decision.actionType == AgentActionType.DONE) return decision
-            val cart = screen.nodes.firstOrNull { it.enabled && it.clickable && it.semanticRole == UiSemanticRole.CART_BUTTON.wireValue }
-            if (cart != null) return AgentDecision(
-                shortLabel = "Opened cart", thought = "The requested quantity is satisfied. Open the cart; do not add more.",
-                expectedOutcome = "Cart contents and bill summary are visible", action = "tap", nodeId = cart.nodeId,
-            )
-            if (role == UiSemanticRole.ADD_TO_CART.wireValue || decision.actionType == AgentActionType.DONE) {
-                return if (screen.nodes.any { it.scrollable }) AgentDecision(
-                    shortLabel = "Looking for cart control", thought = "Quota is met. Reveal the cart control without adding more.",
-                    action = "scroll", direction = "up",
-                ) else AgentDecision(shortLabel = "Cart needs verification", action = "ask_user",
-                    text = "The requested items appear added, but I cannot find the cart control to verify them.")
+            if (screen.navigationState == ScreenNavigationState.CART_OR_REVIEW) {
+                return if (decision.actionType == AgentActionType.DONE) decision else AgentDecision(
+                    shortLabel = "Stopped in cart for verification",
+                    thought = "The requested quota is satisfied and the cart is open. Do not change cart contents or proceed to checkout.",
+                    action = "ask_user",
+                    text = "The requested products are in the cart view. I stopped without making further changes.",
+                )
             }
-            return decision
+            val cart = screen.nodes.firstOrNull {
+                it.enabled && it.clickable && it.semanticRole == UiSemanticRole.CART_BUTTON.wireValue
+            }
+            if (cart != null) return AgentDecision(
+                shortLabel = "Opened cart",
+                thought = "The requested quantity is satisfied. Open the cart; do not add more.",
+                expectedOutcome = "Cart contents and bill summary are visible",
+                action = "tap",
+                nodeId = cart.nodeId,
+            )
+            return if (screen.nodes.any { it.scrollable }) AgentDecision(
+                shortLabel = "Looking for cart control",
+                thought = "Quota is met. Reveal the cart control without adding more.",
+                action = "scroll",
+                direction = "up",
+            ) else AgentDecision(
+                shortLabel = "Cart needs verification",
+                action = "ask_user",
+                text = "The requested items appear added, but I cannot find the cart control to verify them.",
+            )
         }
         if (decision.actionType == AgentActionType.DONE) return if (screen.nodes.any { it.scrollable }) {
             AgentDecision(shortLabel = "Continue item selection", thought = "The requested item quota is not yet satisfied.",
@@ -204,10 +217,21 @@ object ActionPreconditionGuard {
         if (decision.actionType == AgentActionType.TAP && role == UiSemanticRole.ADD_TO_CART.wireValue) {
             val title = relatedProductTitle(screen, node!!)
             val tokens = contract.itemQuery.lowercase().split(Regex("""[^a-z0-9]+""")).filter { it.length >= 3 }
-            if (title.isNotBlank() && tokens.isNotEmpty() && tokens.none { title.lowercase().contains(it) }) {
-                return AgentDecision(shortLabel = "Skipped unrelated product",
+            if (title.isBlank()) {
+                return AgentDecision(
+                    shortLabel = "Product title not verified",
+                    thought = "The Add control could not be associated with a visible product title. Do not add an unidentified item.",
+                    action = "ask_user",
+                    text = "I cannot identify the product associated with this Add button, so I stopped before adding it.",
+                )
+            }
+            if (tokens.isNotEmpty() && tokens.none { title.lowercase().contains(it) }) {
+                return AgentDecision(
+                    shortLabel = "Skipped unrelated product",
                     thought = "The product title does not match the requested category.",
-                    action = if (screen.nodes.any { it.scrollable }) "scroll" else "wait", direction = "down")
+                    action = if (screen.nodes.any { it.scrollable }) "scroll" else "ask_user",
+                    direction = "down",
+                )
             }
             if (contract.distinctVariantsRequired && title.isNotBlank() &&
                 progress.verifiedItems.any { it.equals(title, ignoreCase = true) }) {
