@@ -102,15 +102,16 @@ data class TaskGoalContract(
 
             val explicitUrl = Regex("""https?://[^\s]+|(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s]*)?""", RegexOption.IGNORE_CASE)
                 .find(text)?.value?.trimEnd('.', ',', ')', '!')
-            val websiteVerb = Regex("""^(?:please\s+)?(?:open|visit|go to|navigate to|launch)\b""").containsMatchIn(lower)
-            val websiteWord = listOf("website", "web site", " homepage", " home page").any { lower.contains(it) }
+            val websiteVerb = Regex("""^(?:please\s+)?(?:open|visit|go to|navigate to|launch|start)\b""").containsMatchIn(lower)
+            val websiteWord = listOf("website", "web site", " site", "homepage", " home page").any { lower.contains(it) }
             val multiIntent = listOf(" then ", " and ", " after that ", " search ", " compare ").any { lower.contains(it) }
             if (websiteVerb && !multiIntent && (websiteWord || explicitUrl != null)) {
                 var label = text.replaceFirst(Regex("""^(?:please\s+)?(?:open|visit|go to|navigate to|launch)\s+""", RegexOption.IGNORE_CASE), "")
                 if (explicitUrl != null) label = label.replace(explicitUrl, "", ignoreCase = true)
                 label = label.replace(Regex("""\s+(?:the\s+)?(?:website|web site|site|homepage|home page)\.?$""", RegexOption.IGNORE_CASE), "")
                     .replace(Regex("""\s+on\s+(?:chrome|browser|the browser)\.?$""", RegexOption.IGNORE_CASE), "")
-                    .trim().trim('.', '!', '?')
+                    .trim().replaceFirst(Regex("""^(?:the|a|an)\s+""", RegexOption.IGNORE_CASE), "")
+                    .trim('.', '!', '?')
                 val host = explicitUrl?.removePrefix("https://")?.removePrefix("http://")?.removePrefix("www.")?.substringBefore('/')?.lowercase()
                     ?: label.lowercase().replace(Regex("""[^a-z0-9]+"""), "").let { if (it.isBlank()) "" else "$it.com" }
                 if (host.isNotBlank()) {
