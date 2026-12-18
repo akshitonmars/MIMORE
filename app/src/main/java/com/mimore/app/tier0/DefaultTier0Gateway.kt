@@ -16,7 +16,7 @@ class DefaultTier0Gateway @Inject constructor(
     }
 
     override suspend fun openWebsite(url: String): Tier0ActionOutcome {
-        val ok = intentExecutor.openDeepLink(url)
+        val ok = intentExecutor.openWebsite(url)
         return if (ok) Tier0ActionOutcome(true, "Opened $url through the system web handler")
         else Tier0ActionOutcome(false, "Could not open website '$url'")
     }
