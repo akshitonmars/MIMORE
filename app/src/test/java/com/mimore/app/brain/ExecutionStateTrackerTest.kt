@@ -56,6 +56,39 @@ class ExecutionStateTrackerTest {
         assertTrue(eval3 is LoopDecision.GracefulStop)
     }
 
+
+    @Test
+    fun `recovers from repeated scrolls when the screen does not change`() {
+        val tracker = ExecutionStateTracker()
+        val scr = screen()
+        val scrollDown = AgentDecision(thought = "Scroll down", action = "scroll", direction = "down")
+
+        tracker.onScreenObserved(scr)
+        tracker.recordOutcome(1, scr, scrollDown, succeeded = true, "Scrolled DOWN")
+        tracker.onScreenObserved(scr)
+        tracker.recordOutcome(2, scr, scrollDown, succeeded = true, "Scrolled DOWN")
+        tracker.onScreenObserved(scr)
+
+        val evaluation = tracker.evaluateProposedAction(scr, scrollDown)
+        assertTrue(evaluation is LoopDecision.ForceRecovery)
+        assertEquals(AgentActionType.BACK, (evaluation as LoopDecision.ForceRecovery).fallbackAction?.actionType)
+    }
+
+    @Test
+    fun `blocks a failed scroll and recovers with back instead of scrolling again`() {
+        val tracker = ExecutionStateTracker()
+        val scr = screen()
+        val scrollDown = AgentDecision(thought = "Scroll down", action = "scroll", direction = "down")
+
+        tracker.onScreenObserved(scr)
+        tracker.recordOutcome(1, scr, scrollDown, succeeded = false, "Scroll failed")
+
+        assertTrue(tracker.blockedActionsFor(scr).contains("scroll:down"))
+        val evaluation = tracker.evaluateProposedAction(scr, scrollDown)
+        assertTrue(evaluation is LoopDecision.ForceRecovery)
+        assertEquals(AgentActionType.BACK, (evaluation as LoopDecision.ForceRecovery).fallbackAction?.actionType)
+    }
+
     @Test
     fun `allows promo dismiss only once per screen fingerprint`() {
         val tracker = ExecutionStateTracker()
