@@ -40,7 +40,7 @@ data class TaskGoalContract(
         val normalizedHost = host.removePrefix("www.").lowercase()
         val hostStem = normalizedHost.substringBefore('.')
         val domainEvidence = visible.contains(normalizedHost) ||
-            (hostStem.length >= 4 && Regex("""(?:https?://)?(?:www\\.)?""" + Regex.escape(hostStem) + """\\.[a-z]{2,}""").containsMatchIn(visible))
+            (hostStem.length >= 4 && Regex("""(?:https?://)?(?:www\.)?""" + Regex.escape(hostStem) + """\.[a-z]{2,}""").containsMatchIn(visible))
         return domainEvidence
     }
 
@@ -79,7 +79,7 @@ data class TaskGoalContract(
 
     companion object {
         private val shoppingPattern = Regex(
-            """\\b(?:add|put|buy|place)\\s+(?:(?:any|the)\\s+)?(?:(\\d+|one|two|three|four|five|six|seven|eight|nine|ten)\\s+)?(?:(?:different\\s+)?(?:types?|kinds?|varieties)\\s+of\\s+)?(.+?)\\s+(?:to|in)\\s+(?:the\\s+)?cart\\b""",
+            """\b(?:add|put|buy|place)\s+(?:(?:any|the)\s+)?(?:(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:(?:different\s+)?(?:types?|kinds?|varieties)\s+of\s+)?(.+?)\s+(?:to|in)\s+(?:the\s+)?cart\b""",
             RegexOption.IGNORE_CASE,
         )
         private val numberWords = mapOf("one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5, "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9, "ten" to 10)
@@ -100,16 +100,16 @@ data class TaskGoalContract(
                 )
             }
 
-            val explicitUrl = Regex("""https?://[^\\s]+|(?:www\\.)?[a-z0-9-]+(?:\\.[a-z0-9-]+)+(?:/[^\\s]*)?""", RegexOption.IGNORE_CASE)
+            val explicitUrl = Regex("""https?://[^\s]+|(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s]*)?""", RegexOption.IGNORE_CASE)
                 .find(text)?.value?.trimEnd('.', ',', ')', '!')
-            val websiteVerb = Regex("""^(?:please\\s+)?(?:open|visit|go to|navigate to|launch)\\b""").containsMatchIn(lower)
+            val websiteVerb = Regex("""^(?:please\s+)?(?:open|visit|go to|navigate to|launch)\b""").containsMatchIn(lower)
             val websiteWord = listOf("website", "web site", " homepage", " home page").any { lower.contains(it) }
             val multiIntent = listOf(" then ", " and ", " after that ", " search ", " compare ").any { lower.contains(it) }
             if (websiteVerb && !multiIntent && (websiteWord || explicitUrl != null)) {
-                var label = text.replaceFirst(Regex("""^(?:please\\s+)?(?:open|visit|go to|navigate to|launch)\\s+""", RegexOption.IGNORE_CASE), "")
+                var label = text.replaceFirst(Regex("""^(?:please\s+)?(?:open|visit|go to|navigate to|launch)\s+""", RegexOption.IGNORE_CASE), "")
                 if (explicitUrl != null) label = label.replace(explicitUrl, "", ignoreCase = true)
-                label = label.replace(Regex("""\\s+(?:the\\s+)?(?:website|web site|site|homepage|home page)\\.?$""", RegexOption.IGNORE_CASE), "")
-                    .replace(Regex("""\\s+on\\s+(?:chrome|browser|the browser)\\.?$""", RegexOption.IGNORE_CASE), "")
+                label = label.replace(Regex("""\s+(?:the\s+)?(?:website|web site|site|homepage|home page)\.?$""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\s+on\s+(?:chrome|browser|the browser)\.?$""", RegexOption.IGNORE_CASE), "")
                     .trim().trim('.', '!', '?')
                 val host = explicitUrl?.removePrefix("https://")?.removePrefix("http://")?.removePrefix("www.")?.substringBefore('/')?.lowercase()
                     ?: label.lowercase().replace(Regex("""[^a-z0-9]+"""), "").let { if (it.isBlank()) "" else "$it.com" }
@@ -119,14 +119,14 @@ data class TaskGoalContract(
                 }
             }
 
-            val navigationVerb = Regex("""^(?:please\\s+)?(?:open|launch|start|visit|go to|navigate to)\\b""").containsMatchIn(lower)
+            val navigationVerb = Regex("""^(?:please\s+)?(?:open|launch|start|visit|go to|navigate to)\b""").containsMatchIn(lower)
             if (navigationVerb && !multiIntent) {
-                val label = text.replaceFirst(Regex("""^(?:please\\s+)?(?:open|launch|start|visit|go to|navigate to)\\s+""", RegexOption.IGNORE_CASE), "")
-                    .replace(Regex("""\\s+app\\.?$""", RegexOption.IGNORE_CASE), "").trim().trim('.', '!', '?')
+                val label = text.replaceFirst(Regex("""^(?:please\s+)?(?:open|launch|start|visit|go to|navigate to)\s+""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\s+app\.?$""", RegexOption.IGNORE_CASE), "").trim().trim('.', '!', '?')
                 return TaskGoalContract(TaskIntentKind.NAVIGATE_APP, label)
             }
-            if (Regex("""^(?:please\\s+)?(?:search|find|look up)\\b""").containsMatchIn(lower)) {
-                return TaskGoalContract(TaskIntentKind.SEARCH_IN_APP, itemQuery = text.replaceFirst(Regex("""^(?:please\\s+)?(?:search|find|look up)\\s+(?:for\\s+)?""", RegexOption.IGNORE_CASE), "").trim())
+            if (Regex("""^(?:please\s+)?(?:search|find|look up)\b""").containsMatchIn(lower)) {
+                return TaskGoalContract(TaskIntentKind.SEARCH_IN_APP, itemQuery = text.replaceFirst(Regex("""^(?:please\s+)?(?:search|find|look up)\s+(?:for\s+)?""", RegexOption.IGNORE_CASE), "").trim())
             }
             return TaskGoalContract(TaskIntentKind.GENERAL)
         }
@@ -224,7 +224,7 @@ object ActionPreconditionGuard {
         if (index <= 0) return ""
         return screen.nodes.subList((index - 6).coerceAtLeast(0), index).asReversed()
             .asSequence().mapNotNull { it.text?.trim()?.takeIf(String::isNotBlank) ?: it.desc?.trim()?.takeIf(String::isNotBlank) }
-            .firstOrNull { it.length >= 3 && !it.matches(Regex("""[₹$]?\\s?[\\d,.]+""")) &&
+            .firstOrNull { it.length >= 3 && !it.matches(Regex("""[₹$]?\s?[\d,.]+""")) &&
                 !it.equals("add", true) && !it.equals("view cart", true) }.orEmpty()
     }
 }
