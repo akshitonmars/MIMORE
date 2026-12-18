@@ -15,6 +15,7 @@ import {
 const DEFAULT_TIMEOUTS_MS = {
   groq: 7500,
   gemini: 10000,
+  cloudflare: 10000,
   openrouter: 9000,
   nvidia: 12000,
 };
@@ -22,6 +23,7 @@ const DEFAULT_TIMEOUTS_MS = {
 const PER_PROVIDER_DEFAULT_CAPS = {
   groq: 1024,
   gemini: 1536,
+  cloudflare: 1024,
   openrouter: 1024,
   nvidia: 1024,
 };
@@ -41,7 +43,36 @@ function parseIntEnv(env, key, fallback, min = 1, max = 120000) {
   return Math.max(min, Math.min(max, Math.floor(raw)));
 }
 
+export function parseCloudflareCredentials(env = process.env) {
+  const rawSecret = String(
+    env.CLOUDFLARE_API_TOKEN ||
+      env.CLOUDFLARE_API_KEY ||
+      env.CLOUDFLARE_AI_API_KEY ||
+      env.CLOUDFLARE_WORKERS_AI_API_KEY ||
+      '',
+  ).trim();
+  let apiKey = rawSecret;
+  let accountId = String(env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID || '').trim();
+  const compositeMatch = rawSecret.match(/^([a-f0-9]{32})[:/](.+)$/i);
+  if (!accountId && compositeMatch) {
+    accountId = compositeMatch[1];
+    apiKey = compositeMatch[2].trim();
+  }
+  const endpointRaw = String(env.CLOUDFLARE_AI_ENDPOINT || env.CLOUDFLARE_AI_BASE_URL || '').trim();
+  let endpointUrl = '';
+  if (endpointRaw) {
+    const trimmedUrl = endpointRaw.replace(/\/+$/, '');
+    endpointUrl = trimmedUrl.endsWith('/chat/completions')
+      ? trimmedUrl
+      : `${trimmedUrl}/chat/completions`;
+  }
+  return { apiKey, accountId, endpointUrl };
+}
+
 export function getProviderConfigs(env = process.env) {
+  const cfCreds = parseCloudflareCredentials(env);
+  const cfModel = String(env.CLOUDFLARE_AI_MODEL || '@cf/meta/llama-4-scout-17b-16e-instruct').trim();
+  const cfSupportsVision = !cfModel.toLowerCase().includes('llama-3.3') && !cfModel.toLowerCase().includes('deepseek');
   return {
     gemini: {
       id: 'gemini',
@@ -60,6 +91,17 @@ export function getProviderConfigs(env = process.env) {
       timeoutMs: parseIntEnv(env, 'GROQ_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.groq, 2000, 25000),
       maxTokensCap: parseIntEnv(env, 'GROQ_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.groq, 128, 4096),
       supportsVision: false,
+    },
+    cloudflare: {
+      id: 'cloudflare',
+      label: 'Cloudflare',
+      apiKey: cfCreds.apiKey,
+      accountId: cfCreds.accountId,
+      endpointUrl: cfCreds.endpointUrl,
+      model: cfModel,
+      timeoutMs: parseIntEnv(env, 'CLOUDFLARE_AI_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.cloudflare, 2000, 25000),
+      maxTokensCap: parseIntEnv(env, 'CLOUDFLARE_AI_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.cloudflare, 128, 4096),
+      supportsVision: cfSupportsVision,
     },
     nvidia: {
       id: 'nvidia',
@@ -281,7 +323,7 @@ export class ProviderHealthRegistry {
     if (err.status === 402) {
       state.status = 'exhausted';
       state.cooldownUntilMs = nowMs + PERMANENT_BILLING_COOLDOWN_MS;
-    } else if (err.status === 401 || err.status === 403) {
+    } else if (err.status === 401 || err.status === 403 || err.permanent) {
       state.status = 'exhausted';
       state.cooldownUntilMs = nowMs + PERMANENT_AUTH_COOLDOWN_MS;
     } else if (err.status === 429) {
@@ -323,6 +365,42 @@ export class ProviderHealthRegistry {
 }
 
 export const defaultHealthRegistry = new ProviderHealthRegistry();
+
+const cloudflareAccountCache = new Map();
+
+async function resolveCloudflareChatUrl(cfg, timeoutMs, fetchImpl) {
+  if (cfg.endpointUrl) {
+    return cfg.endpointUrl;
+  }
+  let accountId = cfg.accountId || cloudflareAccountCache.get(cfg.apiKey) || '';
+  if (!accountId) {
+    const discoverRes = await fetchImpl('https://api.cloudflare.com/client/v4/accounts?per_page=1', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${cfg.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(Math.min(timeoutMs, 4000)),
+    });
+    if (discoverRes.ok) {
+      const meta = await discoverRes.json();
+      const firstId = meta?.result?.[0]?.id;
+      if (typeof firstId === 'string' && firstId.trim()) {
+        accountId = firstId.trim();
+        cloudflareAccountCache.set(cfg.apiKey, accountId);
+      }
+    }
+  }
+  if (!accountId) {
+    throw createProviderError(
+      400,
+      false,
+      true,
+      'Cloudflare Workers AI requires CLOUDFLARE_ACCOUNT_ID alongside your API key/token',
+    );
+  }
+  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`;
+}
 
 function computeJitteredBackoffMs(attemptIndex) {
   const base = 350 * Math.pow(2, attemptIndex);
@@ -458,8 +536,8 @@ async function invokeOpenAiCompatible(
 
 function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs, preferredProvider = null) {
   const baseOrder = needsMultimodal
-    ? ['gemini', 'openrouter', 'groq', 'nvidia']
-    : ['groq', 'openrouter', 'gemini', 'nvidia'];
+    ? ['gemini', 'cloudflare', 'openrouter', 'groq', 'nvidia']
+    : ['groq', 'cloudflare', 'openrouter', 'gemini', 'nvidia'];
 
   const configured = baseOrder.filter((id) => Boolean(configs[id]?.apiKey));
   let healthyOrDegraded = configured.filter((id) => healthRegistry.isAvailable(id, nowMs));
@@ -617,6 +695,19 @@ async function runResilientInference(
             parser,
             {},
             groqExtraBody,
+          );
+        } else if (id === 'cloudflare') {
+          const cfUrl = await resolveCloudflareChatUrl(cfg, callTimeoutMs, fetchImpl);
+          result = await invokeOpenAiCompatible(
+            cfg,
+            cfUrl,
+            systemPrompt,
+            prompt,
+            screenshot,
+            maxTokens,
+            callTimeoutMs,
+            fetchImpl,
+            parser,
           );
         } else if (id === 'nvidia') {
           const isReasoningModel = cfg.model.toLowerCase().includes('nemotron-3.5-lightning') ||

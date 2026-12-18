@@ -13,6 +13,7 @@ import javax.inject.Singleton
 data class BackendProvidersStatus(
     val gemini: Boolean = false,
     val groq: Boolean = false,
+    val cloudflare: Boolean = false,
     val nvidia: Boolean = false,
     val openrouter: Boolean = false,
 )

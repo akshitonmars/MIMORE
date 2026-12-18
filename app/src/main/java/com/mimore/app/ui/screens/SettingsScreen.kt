@@ -547,6 +547,7 @@ fun SettingsScreen(
                             val activeList = buildList {
                                 if (p.gemini) add("Gemini")
                                 if (p.groq) add("Groq")
+                                if (p.cloudflare) add("Cloudflare")
                                 if (p.nvidia) add("NIM")
                                 if (p.openrouter) add("OpenRouter")
                             }.joinToString(", ")

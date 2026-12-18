@@ -5,6 +5,8 @@ import {
   buildUserPrompt,
   computeTaskMaxTokens,
   executeWithOrchestration,
+  getProviderConfigs,
+  parseCloudflareCredentials,
   planIntentAndTier,
 } from '../api/v1/_lib/providerRouter.js';
 import { CORE_AGENT_SYSTEM_PROMPT } from '../api/v1/_lib/intelligencePromptBuilder.js';
@@ -774,4 +776,94 @@ test('escalates VERIFY_CART_CONTENTS and keeps 10 step history entries', async (
   );
   assert.equal(res.ok, true);
   assert.ok(calledUrl.includes('generativelanguage.googleapis.com'));
+});
+
+test('routes through Cloudflare Workers AI after primary 429 in both text and multimodal paths', async () => {
+  const cfEnv = {
+    ...fullEnv,
+    CLOUDFLARE_API_KEY: 'cf-secret-token',
+    CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+  };
+  const called = [];
+  let sentBody = null;
+
+  const outcome = await executeWithOrchestration(
+    {
+      goal: 'Tap Continue button',
+      step: 1,
+      maxSteps: 10,
+      requiresPlanning: true,
+      screenshotBase64: 'YWJj',
+      prunedScreenText: '#1 Button "Continue" [click]',
+    },
+    {
+      env: cfEnv,
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async (url, init) => {
+        called.push(url);
+        if (url.includes('generativelanguage.googleapis.com')) {
+          return jsonResponse(429, { error: { message: 'Quota exceeded' } });
+        }
+        if (url.includes('api.cloudflare.com/client/v4/accounts/')) {
+          sentBody = JSON.parse(init.body);
+          return jsonResponse(200, {
+            choices: [{ message: { content: JSON.stringify({ thought: 'Tap continue', action: 'tap', node_id: 1 }) } }],
+            usage: { prompt_tokens: 180, completion_tokens: 20, total_tokens: 200 },
+          });
+        }
+        throw new Error(`Unexpected fallback URL ${url}`);
+      },
+    },
+  );
+
+  assert.equal(outcome.ok, true);
+  assert.ok(outcome.body.providerUsed.includes('Cloudflare'));
+  assert.equal(outcome.body.escalatedToVision, true);
+  assert.equal(sentBody.model, '@cf/meta/llama-4-scout-17b-16e-instruct');
+  assert.ok(Array.isArray(sentBody.messages[1].content));
+  assert.equal(sentBody.messages[1].content[1].type, 'image_url');
+});
+
+test('supports Cloudflare composite secret, token-only account auto-discovery, and graceful failover', async () => {
+  const composite = parseCloudflareCredentials({
+    CLOUDFLARE_API_KEY: 'fedcba9876543210fedcba9876543210:my-cf-token',
+  });
+  assert.equal(composite.accountId, 'fedcba9876543210fedcba9876543210');
+  assert.equal(composite.apiKey, 'my-cf-token');
+
+  const cfg = getProviderConfigs({ CLOUDFLARE_API_TOKEN: 'single-token-only' });
+  assert.equal(cfg.cloudflare.apiKey, 'single-token-only');
+
+  const registry = new ProviderHealthRegistry();
+  const outcome = await executeWithOrchestration(
+    {
+      goal: 'Tap next',
+      step: 2,
+      maxSteps: 10,
+      prunedScreenText: '#2 Button "Next" [click]',
+    },
+    {
+      env: { CLOUDFLARE_API_KEY: 'token-no-acct-perm', GEMINI_API_KEY: 'gem-key' },
+      healthRegistry: registry,
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async (url) => {
+        if (url.includes('/client/v4/accounts')) {
+          return jsonResponse(403, { success: false });
+        }
+        if (url.includes('generativelanguage.googleapis.com')) {
+          return jsonResponse(200, {
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Recovered on Gemini', action: 'tap', node_id: 2 }) }] } }],
+          });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      },
+    },
+  );
+
+  assert.equal(outcome.ok, true);
+  assert.ok(outcome.body.providerUsed.includes('Gemini'));
+  assert.equal(registry.getState('cloudflare').status, 'exhausted');
 });

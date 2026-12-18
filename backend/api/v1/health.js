@@ -53,6 +53,7 @@ export default async function handler(req, res) {
     providers: {
       gemini: Boolean(configs.gemini.apiKey),
       groq: Boolean(configs.groq.apiKey),
+      cloudflare: Boolean(configs.cloudflare.apiKey),
       nvidia: Boolean(configs.nvidia.apiKey),
       openrouter: Boolean(configs.openrouter.apiKey),
     },

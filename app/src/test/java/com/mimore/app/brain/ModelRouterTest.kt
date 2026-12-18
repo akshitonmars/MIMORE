@@ -133,7 +133,7 @@ class ModelRouterTest {
             getHandler = { _, _ ->
                 HttpResult(
                     200,
-                    """{"ok":true,"version":"1.0.0","providers":{"gemini":true,"groq":true,"nvidia":true,"openrouter":false}}""",
+                    """{"ok":true,"version":"2.0.0","providers":{"gemini":true,"groq":true,"cloudflare":true,"nvidia":true,"openrouter":false}}""",
                 )
             },
         )
@@ -144,6 +144,7 @@ class ModelRouterTest {
         assertTrue(body.ok)
         assertTrue(body.providers.gemini)
         assertTrue(body.providers.groq)
+        assertTrue(body.providers.cloudflare)
         assertTrue(body.providers.nvidia)
     }
 
