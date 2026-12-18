@@ -157,12 +157,26 @@ object ActionPreconditionGuard {
             val node = decision.nodeId?.let { id -> screen.nodes.firstOrNull { it.nodeId == id } }
             val dest = contract.destinationLabel.lowercase().filter { it.isLetterOrDigit() }
             val requested = decision.text.orEmpty().lowercase().filter { it.isLetterOrDigit() }
+            val nodeLabel = "${node?.text.orEmpty()} ${node?.desc.orEmpty()}".lowercase()
             val destinationSearch = requested.isNotBlank() && dest.length >= 3 && (requested.contains(dest) || dest.contains(requested))
-            if ((decision.actionType == AgentActionType.TYPE &&
-                    node?.semanticRole in listOf(UiSemanticRole.SEARCH_INPUT.wireValue, UiSemanticRole.INPUT_FIELD.wireValue) &&
-                    destinationSearch) ||
-                (contract.kind == TaskIntentKind.NAVIGATE_WEBSITE && decision.actionType == AgentActionType.TAP &&
-                    node?.semanticRole == UiSemanticRole.SEARCH_TRIGGER.wireValue)
+            val websiteMisroute = contract.kind == TaskIntentKind.NAVIGATE_WEBSITE && (
+                decision.actionType == AgentActionType.OPEN_APP ||
+                    (decision.actionType == AgentActionType.TAP &&
+                        (node?.semanticRole == UiSemanticRole.SEARCH_TRIGGER.wireValue ||
+                            nodeLabel.contains("new tab") || nodeLabel.contains("add tab"))) ||
+                    (decision.actionType == AgentActionType.TYPE &&
+                        node?.semanticRole in listOf(UiSemanticRole.SEARCH_INPUT.wireValue, UiSemanticRole.INPUT_FIELD.wireValue) &&
+                        destinationSearch)
+                )
+            if (websiteMisroute) return AgentDecision(
+                shortLabel = "Prevented duplicate website navigation",
+                thought = "The request is to open a website, not launch its native app, search its name inside itself, or create another tab.",
+                action = "ask_user",
+                text = "I could not verify the requested website safely, so I stopped without opening another app or tab.",
+            )
+            if (decision.actionType == AgentActionType.TYPE &&
+                node?.semanticRole in listOf(UiSemanticRole.SEARCH_INPUT.wireValue, UiSemanticRole.INPUT_FIELD.wireValue) &&
+                destinationSearch
             ) return AgentDecision(
                 shortLabel = "Avoided duplicate destination search",
                 thought = "This is a navigation goal, not an in-site search.",
