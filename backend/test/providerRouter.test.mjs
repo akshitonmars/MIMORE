@@ -715,3 +715,24 @@ test('executeWithOrchestration injects modular intelligence context and extracts
   assert.ok(capturedUser.includes('[WORKFLOW|c=0.92] WhatsApp document sharing rule'));
   assert.equal(res.body.decision.expected_outcome, 'Attachment sheet opens showing Document and Gallery');
 });
+
+test('durable task state survives history truncation and preserves navigation/cart scope', () => {
+  const prompt = buildUserPrompt({
+    goal: 'Add two different types of bread to cart and show the total.',
+    step: 13,
+    maxSteps: 20,
+    prunedScreenText: 'STATE:nav=search_results',
+    stepHistory: ['Tapped Add', 'Scrolled down'],
+    task_state: [
+      'GOAL_TYPE=ACQUIRE_ITEMS_TO_CART',
+      'CURRENT_PHASE=OPEN_CART',
+      'ITEM_QUOTA=bread: 2/2',
+      'VERIFIED_ITEMS=Amul Milk Bread | Harvest Gold Bread',
+      'PROHIBITED_ACTIONS=ADD_TO_CART, checkout, payment',
+    ].join('\\n'),
+  });
+  assert.ok(prompt.includes('TASK_STATE (durable; preserve across steps):'));
+  assert.ok(prompt.includes('ITEM_QUOTA=bread: 2/2'));
+  assert.ok(prompt.includes('PROHIBITED_ACTIONS=ADD_TO_CART'));
+  assert.ok(prompt.includes('once the verified quota is met, never add another item'));
+});
