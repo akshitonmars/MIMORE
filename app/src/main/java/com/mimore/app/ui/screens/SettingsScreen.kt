@@ -5,6 +5,14 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -308,23 +316,21 @@ fun SettingsScreen(
         // 1.5 VOICE & SHORTCUTS
         item {
             val wakeSummary = buildString {
+                append(preferences.voiceProfile.label)
                 if (preferences.wakeWordMode.wireValue != "off") {
-                    append("Hey Mimore")
+                    append(" · Hey Mimore")
                 } else if (permissions.defaultAssistantHeld) {
-                    append("Shortcut on")
-                } else {
-                    append("Set up")
+                    append(" · Shortcut on")
                 }
                 if (preferences.hasVoiceprint && preferences.voiceMatchEnabled) {
                     append(" · Voice Match")
                 }
-                append(" · ${preferences.voicePersona.label}")
             }
             SettingsGroup(header = "VOICE & ASSISTANT") {
                 CleanNavRow(
-                    title = "Voice & Shortcuts",
+                    title = "Voice & Personalities",
                     trailing = wakeSummary,
-                    trailingActive = permissions.defaultAssistantHeld || preferences.hasVoiceprint,
+                    trailingActive = permissions.defaultAssistantHeld || preferences.hasVoiceprint || preferences.wakeWordMode.wireValue != "off",
                     onClick = onOpenVoiceSettings,
                 )
             }
@@ -444,7 +450,11 @@ fun SettingsScreen(
                     onClick = { showServerSection = !showServerSection },
                 )
 
-                AnimatedVisibility(visible = showServerSection) {
+                AnimatedVisibility(
+                    visible = showServerSection,
+                    enter = expandVertically(animationSpec = tween(220)) + fadeIn(tween(200)),
+                    exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(tween(150)),
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -561,7 +571,9 @@ private fun SettingsGroup(
             modifier = Modifier.padding(start = 4.dp),
         )
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
             color = MimoreColors.SurfaceCard,
             shape = RoundedCornerShape(18.dp),
             border = BorderStroke(0.8.dp, MimoreColors.CardBorder),

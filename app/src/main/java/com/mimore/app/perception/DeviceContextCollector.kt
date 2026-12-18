@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import com.mimore.app.brain.DeviceContextGateway
 import com.mimore.app.brain.DeviceContextSnapshot
 import com.mimore.app.brain.InstalledAppHint
 import com.mimore.app.data.prefs.BackendConfigSource
@@ -18,14 +19,14 @@ class DeviceContextCollector @Inject constructor(
     @ApplicationContext private val context: Context,
     private val accessibilityBridge: AccessibilityBridge,
     private val configSource: BackendConfigSource,
-) {
+) : DeviceContextGateway {
     @Volatile
     private var cachedApps: List<InstalledAppHint> = emptyList()
 
     @Volatile
     private var cachedAtMs: Long = 0L
 
-    fun collect(foregroundPackage: String): DeviceContextSnapshot {
+    override fun collect(foregroundPackage: String): DeviceContextSnapshot {
         val apps = getInstalledAppsCached()
         val fgLabel = apps.firstOrNull { it.packageName == foregroundPackage }?.name
             ?: resolveAppName(foregroundPackage)

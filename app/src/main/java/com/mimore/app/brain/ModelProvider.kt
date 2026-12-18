@@ -1,7 +1,9 @@
 package com.mimore.app.brain
 
+import com.mimore.app.intelligence.retrieval.IntelligencePromptContext
 import kotlinx.serialization.json.Json
 import java.io.IOException
+import java.io.InputStream
 import java.net.SocketTimeoutException
 
 data class ModelRequest(
@@ -20,6 +22,8 @@ data class ModelRequest(
     val voicePersona: String = "warm_friend",
     val languageStyle: String = "english",
     val inputMode: String = "text",
+    val intelligenceContext: IntelligencePromptContext? = null,
+    val idempotencyKey: String = "",
     val isCompletionCheck: Boolean = false,
 ) {
     val hasScreenshot: Boolean get() = screenshotJpegBytes != null && screenshotJpegBytes.isNotEmpty()
@@ -85,6 +89,18 @@ interface HttpTransport {
         headers: Map<String, String> = emptyMap(),
         jsonBody: String,
     ): HttpBinaryResult = HttpBinaryResult(501, "", ByteArray(0), "")
+
+    suspend fun openBinaryStream(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        jsonBody: String,
+    ): HttpStreamResult = HttpStreamResult(
+        statusCode = 501,
+        contentType = "",
+        voiceProvider = "",
+        stream = null,
+        errorText = "Binary streaming not implemented",
+    )
 }
 
 data class HttpResult(
@@ -97,6 +113,15 @@ data class HttpBinaryResult(
     val contentType: String,
     val bytes: ByteArray,
     val errorText: String = "",
+)
+
+data class HttpStreamResult(
+    val statusCode: Int,
+    val contentType: String,
+    val voiceProvider: String = "",
+    val stream: InputStream? = null,
+    val errorText: String = "",
+    val cancelAndClose: () -> Unit = {},
 )
 
 object AgentPromptBuilder {

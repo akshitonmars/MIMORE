@@ -2,6 +2,7 @@ package com.mimore.app.perception
 
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
+import com.mimore.app.brain.UiActionGateway
 import kotlinx.coroutines.delay
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -21,8 +22,8 @@ sealed interface ActionResult {
 class ActionExecutor @Inject constructor(
     private val accessibilityBridge: AccessibilityBridge,
     private val hardBlockGuard: HardBlockGuard,
-) {
-    suspend fun tap(nodeId: Int, expectedScreenHash: String? = null): ActionResult {
+) : UiActionGateway {
+    override suspend fun tap(nodeId: Int, expectedScreenHash: String?): ActionResult {
         checkBlocked()?.let { return it }
         validateExpectedScreen(expectedScreenHash)?.let { return it }
 
@@ -49,10 +50,10 @@ class ActionExecutor @Inject constructor(
         return ActionResult.Failed("Node #$nodeId not found or could not be tapped")
     }
 
-    suspend fun tapNormalizedCoordinates(
+    override suspend fun tapNormalizedCoordinates(
         xPct: Float,
         yPct: Float,
-        expectedScreenHash: String? = null,
+        expectedScreenHash: String?,
     ): ActionResult {
         checkBlocked()?.let { return it }
         validateExpectedScreen(expectedScreenHash)?.let { return it }
@@ -67,11 +68,11 @@ class ActionExecutor @Inject constructor(
         }
     }
 
-    suspend fun typeText(
+    override suspend fun typeText(
         nodeId: Int,
         text: String,
-        submit: Boolean = false,
-        expectedScreenHash: String? = null,
+        submit: Boolean,
+        expectedScreenHash: String?,
     ): ActionResult {
         checkBlocked()?.let { return it }
         validateExpectedScreen(expectedScreenHash)?.let { return it }
@@ -124,10 +125,10 @@ class ActionExecutor @Inject constructor(
         )
     }
 
-    suspend fun scroll(
+    override suspend fun scroll(
         direction: ScrollDirection,
-        nodeId: Int? = null,
-        expectedScreenHash: String? = null,
+        nodeId: Int?,
+        expectedScreenHash: String?,
     ): ActionResult {
         checkBlocked()?.let { return it }
         validateExpectedScreen(expectedScreenHash)?.let { return it }
@@ -157,7 +158,7 @@ class ActionExecutor @Inject constructor(
         }
     }
 
-    fun back(): ActionResult {
+    override fun back(): ActionResult {
         checkBlocked()?.let { return it }
         return if (accessibilityBridge.performGlobalBack()) {
             ActionResult.Success("Navigated back")
@@ -166,7 +167,7 @@ class ActionExecutor @Inject constructor(
         }
     }
 
-    fun home(): ActionResult {
+    override fun home(): ActionResult {
         return if (accessibilityBridge.performGlobalHome()) {
             ActionResult.Success("Navigated home")
         } else {

@@ -8,12 +8,14 @@ import androidx.room.RoomDatabase
         VipRuleEntity::class,
         TaskLogEntity::class,
         LibraryItemEntity::class,
+        MemoryRecordEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class MimoreDatabase : RoomDatabase() {
     abstract fun vipRuleDao(): VipRuleDao
     abstract fun taskLogDao(): TaskLogDao
     abstract fun libraryDao(): LibraryDao
+    abstract fun memoryDao(): MemoryDao
 }

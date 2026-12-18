@@ -1,8 +1,10 @@
 package com.mimore.app.voice
 
 import com.mimore.app.brain.BackendProvider
+import com.mimore.app.brain.ConversationTurnPayload
 import com.mimore.app.brain.HttpBinaryResult
 import com.mimore.app.brain.HttpResult
+import com.mimore.app.brain.HttpStreamResult
 import com.mimore.app.brain.HttpTransport
 import com.mimore.app.brain.IntentExecutionTier
 import com.mimore.app.brain.ProviderException
@@ -15,6 +17,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 
 class BackendVoiceApiTest {
 
@@ -30,10 +33,12 @@ class BackendVoiceApiTest {
     private class VoiceFakeTransport : HttpTransport {
         var lastUrl: String = ""
         var lastHeaders: Map<String, String> = emptyMap()
+        var lastBody: String = ""
         var lastMultipartFields: Map<String, String> = emptyMap()
         var nextPostResult: HttpResult = HttpResult(200, "{}")
         var nextGetResult: HttpResult = HttpResult(200, "{}")
         var nextBinaryResult: HttpBinaryResult = HttpBinaryResult(501, "application/json", ByteArray(0))
+        var nextStreamResult: HttpStreamResult = HttpStreamResult(501, "application/json")
 
         override suspend fun getJson(url: String, headers: Map<String, String>): HttpResult {
             lastUrl = url
@@ -44,6 +49,7 @@ class BackendVoiceApiTest {
         override suspend fun postJson(url: String, headers: Map<String, String>, jsonBody: String): HttpResult {
             lastUrl = url
             lastHeaders = headers
+            lastBody = jsonBody
             return nextPostResult
         }
 
@@ -64,7 +70,15 @@ class BackendVoiceApiTest {
         override suspend fun postBinary(url: String, headers: Map<String, String>, jsonBody: String): HttpBinaryResult {
             lastUrl = url
             lastHeaders = headers
+            lastBody = jsonBody
             return nextBinaryResult
+        }
+
+        override suspend fun openBinaryStream(url: String, headers: Map<String, String>, jsonBody: String): HttpStreamResult {
+            lastUrl = url
+            lastHeaders = headers
+            lastBody = jsonBody
+            return nextStreamResult
         }
     }
 
@@ -134,5 +148,48 @@ class BackendVoiceApiTest {
         val ok = provider.synthesizeCloudSpeech("Hello", voiceProfile = "warm_male", speechRate = 1.1f)
         assertTrue(ok.isSuccess)
         assertArrayEquals(byteArrayOf(9, 8, 7), ok.getOrThrow())
+    }
+
+    @Test
+    fun `createLiveVoiceSession and openCloudSpeechStream parse provider metadata and PCM stream`() = runTest {
+        val transport = VoiceFakeTransport().apply {
+            nextPostResult = HttpResult(
+                200,
+                """{"provider":"gemini_live","model":"models/gemini-4-live","voice_name":"Sulafat","language_code":"en-IN","websocket_url":"wss://example.test/ws","ephemeral_token":"auth_tokens/123","sample_rate_in":16000,"sample_rate_out":24000}""",
+            )
+            nextStreamResult = HttpStreamResult(
+                statusCode = 200,
+                contentType = "audio/L16;rate=24000",
+                voiceProvider = "gemini_tts (gemini-3.8-flash-tts:Sulafat)",
+                stream = ByteArrayInputStream(byteArrayOf(1, 2, 3, 4)),
+            )
+        }
+        val provider = BackendProvider(
+            transport,
+            FakeConfigSource(AppPreferencesState(backendBaseUrl = "https://backend.example")),
+        )
+
+        val liveRes = provider.createLiveVoiceSession(
+            voiceProfile = "calm_female",
+            languageStyle = "english",
+            conversationHistory = listOf(ConversationTurnPayload("user", "Check Zepto")),
+        )
+        assertTrue(liveRes.isSuccess)
+        val live = liveRes.getOrThrow()
+        assertEquals("gemini_live", live.provider)
+        assertEquals("models/gemini-4-live", live.model)
+        assertEquals("Sulafat", live.voiceName)
+        assertEquals("en-IN", live.languageCode)
+        assertTrue(transport.lastBody.contains("Check Zepto"))
+
+        val streamRes = provider.openCloudSpeechStream(
+            text = "Paradise biryani is 240 rupees.",
+            voiceProvider = "auto",
+        )
+        assertTrue(streamRes.isSuccess)
+        val stream = streamRes.getOrThrow()
+        assertEquals(24_000, stream.sampleRateHz)
+        assertEquals("gemini_tts (gemini-3.8-flash-tts:Sulafat)", stream.voiceProvider)
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4), stream.stream.readBytes())
     }
 }

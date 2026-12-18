@@ -8,7 +8,15 @@ import {
   planIntentAndTier,
 } from '../api/v1/_lib/providerRouter.js';
 import { parseMultipartFormData } from '../api/v1/_lib/multipart.js';
-import { transcribeVoiceAudio, synthesizeCloudSpeech, createGeminiLiveSession } from '../api/v1/_lib/voiceService.js';
+import {
+  transcribeVoiceAudio,
+  synthesizeCloudSpeech,
+  synthesizeCloudSpeechStream,
+  createGeminiLiveSession,
+  createLiveVoiceSession,
+  formatTextForNaturalSpeech,
+  resolveGeminiVoiceName,
+} from '../api/v1/_lib/voiceService.js';
 
 function jsonResponse(status, obj, headers = {}) {
   return {
@@ -33,7 +41,6 @@ const fullEnv = {
   OPENROUTER_API_KEY: 'or-key',
 };
 
-
 test('completion-check prompt treats planner completion as unverified and requires visible evidence', () => {
   const prompt = buildUserPrompt({
     goal: 'Add two breads to the cart and report their price',
@@ -49,8 +56,8 @@ test('completion-check prompt treats planner completion as unverified and requir
 });
 
 test('bounds max_tokens per task instead of defaulting to 65536', () => {
-  assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 700);
-  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 1200);
+  assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 512);
+  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 900);
   assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 600, {}), 600);
 });
 
@@ -487,4 +494,224 @@ test('synthesizeCloudSpeech renders Gemini Native Audio WAV when GEMINI_API_KEY 
   assert.equal(res.audioBuffer.slice(0, 4).toString('ascii'), 'RIFF');
   assert.equal(res.audioBuffer.slice(8, 12).toString('ascii'), 'WAVE');
   assert.equal(res.audioBuffer.length, 44 + pcmSample.length);
+});
+
+test('formatTextForNaturalSpeech expands rupee symbols and strips markdown cleanly', () => {
+  assert.equal(
+    formatTextForNaturalSpeech('**Britannia bread** is ₹45 on Zepto https://example.com'),
+    'Britannia bread is 45 rupees on Zepto',
+  );
+  assert.equal(formatTextForNaturalSpeech('Total Rs. 1,250 due'), 'Total 1,250 rupees due');
+});
+
+test('createLiveVoiceSession supports Gemini Live priority and OpenAI Realtime switching', async () => {
+  const geminiPref = await createLiveVoiceSession(
+    {
+      voiceProfile: 'calm_female',
+      languageStyle: 'english',
+      conversationHistory: [{ role: 'user', text: 'Check Zomato' }],
+    },
+    {
+      env: { GEMINI_API_KEY: 'gem-secret', OPENAI_API_KEY: 'oa-secret' },
+      nowFn: () => 1790000000000,
+      fetchImpl: async (url) => {
+        if (url.includes('/v1beta/models')) {
+          return jsonResponse(200, {
+            models: [
+              { name: 'models/gemini-3.1-flash-live-preview', supportedGenerationMethods: ['bidiGenerateContent'] },
+              { name: 'models/gemini-4-live', supportedGenerationMethods: ['bidiGenerateContent'] },
+            ],
+          });
+        }
+        return jsonResponse(200, { name: 'auth_tokens/live-v4' });
+      },
+    },
+  );
+  assert.equal(geminiPref.ok, true);
+  assert.equal(geminiPref.body.provider, 'gemini_live');
+  assert.equal(geminiPref.body.model, 'models/gemini-4-live');
+  assert.equal(geminiPref.body.voice_name, 'Sulafat');
+  assert.equal(geminiPref.body.language_code, 'en-IN');
+
+  const openAiSwitched = await createLiveVoiceSession(
+    { voiceProvider: 'openai_realtime', voiceProfile: 'warm_male' },
+    {
+      env: { GEMINI_API_KEY: 'gem-secret', OPENAI_API_KEY: 'oa-secret' },
+      nowFn: () => 1790000000000,
+      fetchImpl: async (url, init) => {
+        assert.ok(url.includes('api.openai.com/v1/realtime/client_secrets'));
+        const body = JSON.parse(init.body);
+        assert.equal(body.session.audio.output.voice, 'cedar');
+        return jsonResponse(200, { value: 'ek_live_secret_token', expires_at: 1790000600 });
+      },
+    },
+  );
+  assert.equal(openAiSwitched.ok, true);
+  assert.equal(openAiSwitched.body.provider, 'openai_realtime');
+  assert.equal(openAiSwitched.body.ephemeral_token, 'ek_live_secret_token');
+  assert.ok(!openAiSwitched.body.websocket_url.includes('oa-secret'));
+});
+
+test('synthesizeCloudSpeechStream streams PCM chunks progressively for Cartesia and Gemini TTS SSE', async () => {
+  const streamedCartesia = [];
+  const cartesiaRes = await synthesizeCloudSpeechStream(
+    {
+      text: 'Zomato has biryani for ₹240.',
+      voiceProvider: 'cartesia',
+      onPcmChunk: (buf) => streamedCartesia.push(buf),
+    },
+    {
+      env: { CARTESIA_API_KEY: 'cart-key' },
+      fetchImpl: async (url, init) => {
+        assert.ok(url.includes('api.cartesia.ai/tts/bytes'));
+        const body = JSON.parse(init.body);
+        assert.equal(body.model_id, 'sonic-3.6');
+        assert.ok(body.transcript.includes('240 rupees'));
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array([1, 2, 3]));
+            controller.enqueue(new Uint8Array([4, 5, 6]));
+            controller.close();
+          },
+        });
+        return { ok: true, status: 200, body: stream };
+      },
+    },
+  );
+  assert.equal(cartesiaRes.ok, true);
+  assert.equal(Buffer.concat(streamedCartesia).length, 6);
+
+  const streamedGemini = [];
+  const pcmPayload = Buffer.from([10, 20, 30, 40]).toString('base64');
+  const gemRes = await synthesizeCloudSpeechStream(
+    {
+      text: 'Opening Settings now.',
+      voiceProvider: 'gemini_tts',
+      voiceProfile: 'indian_english',
+      onPcmChunk: (buf) => streamedGemini.push(buf),
+    },
+    {
+      env: { GEMINI_API_KEY: 'gem-key' },
+      fetchImpl: async (url) => {
+        assert.ok(url.includes('gemini-3.8-flash-tts:streamGenerateContent'));
+        const sseEvent = `data: ${JSON.stringify({
+          candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;rate=24000', data: pcmPayload } }] } }],
+        })}\n\n`;
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(sseEvent));
+            controller.close();
+          },
+        });
+        return { ok: true, status: 200, body: stream };
+      },
+    },
+  );
+  assert.equal(gemRes.ok, true);
+  assert.ok(gemRes.provider.includes('Aoede'));
+  assert.deepEqual(Buffer.concat(streamedGemini), Buffer.from([10, 20, 30, 40]));
+});
+
+test('planIntentAndTier passes conversation_history context across follow-up commands', async () => {
+  let sentUserPrompt = '';
+  const res = await planIntentAndTier(
+    {
+      goal: 'Open the first one',
+      conversation_history: [
+        { role: 'user', text: 'Compare biryani on Zomato and Swiggy' },
+        { role: 'assistant', text: 'Paradise Biryani is 240 rupees on Zomato and 265 on Swiggy.' },
+      ],
+    },
+    {
+      env: { GROQ_API_KEY: 'groq-key' },
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        sentUserPrompt = body.messages[1].content;
+        return jsonResponse(200, {
+          choices: [{ message: { content: JSON.stringify({ execution_tier: 'TIER_B_REQUIRES_UNLOCK', target_app: 'Zomato', spoken_ack: 'Opening Zomato now.' }) } }],
+        });
+      },
+    },
+  );
+  assert.equal(res.ok, true);
+  assert.ok(sentUserPrompt.includes('RECENT_CONVERSATION:'));
+  assert.ok(sentUserPrompt.includes('Paradise Biryani is 240 rupees on Zomato'));
+});
+
+test('named voice personalities map cleanly to distinct expressive studio voices', () => {
+  assert.equal(resolveGeminiVoiceName('aria'), 'Sulafat');
+  assert.equal(resolveGeminiVoiceName('rohan'), 'Orus');
+  assert.equal(resolveGeminiVoiceName('meera'), 'Aoede');
+  assert.equal(resolveGeminiVoiceName('kian'), 'Puck');
+  assert.equal(resolveGeminiVoiceName('noor'), 'Vindemiatrix');
+  assert.equal(resolveGeminiVoiceName('sage'), 'Kore');
+});
+
+test('executeWithOrchestration injects modular intelligence context and extracts expected_outcome', async () => {
+  let capturedSystem = '';
+  let capturedUser = '';
+  const res = await executeWithOrchestration(
+    {
+      goal: 'Share report PDF on WhatsApp',
+      step: 1,
+      maxSteps: 10,
+      prunedScreenText: '#1 ImageButton [click|role=attachment_button] desc="Attach"',
+      intelligence_context: {
+        device_profile: 'Android SDK 35 (Google),fg=WhatsApp',
+        screen_understanding: 'nav=conversation_thread,roles=[attachment_button]',
+        android_hints: ['Picker Pattern: Choose Document/Files for PDFs rather than Gallery'],
+        app_knowledge: 'WhatsApp & Messaging (messaging): Attachment sheet separates file_picker_option from media_gallery.',
+        retrieved_memories: [
+          {
+            id: 7,
+            category: 'WORKFLOW',
+            title: 'WhatsApp document sharing rule',
+            content: 'Use Document option, never Gallery',
+            confidence: 0.92,
+          },
+        ],
+      },
+    },
+    {
+      env: { GEMINI_API_KEY: 'gem-key' },
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        capturedSystem = body.system_instruction.parts[0].text;
+        capturedUser = body.contents[0].parts[0].text;
+        return jsonResponse(200, {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      short_label: 'Tapped Attach button',
+                      thought: 'Opening attachment menu to select Document.',
+                      expected_outcome: 'Attachment sheet opens showing Document and Gallery',
+                      action: 'tap',
+                      node_id: 1,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      },
+    },
+  );
+
+  assert.equal(res.ok, true);
+  assert.ok(capturedSystem.includes('expected_outcome'));
+  assert.ok(capturedUser.includes('ANDROID_INTELLIGENCE:'));
+  assert.ok(capturedUser.includes('APP_KNOWLEDGE: WhatsApp & Messaging'));
+  assert.ok(capturedUser.includes('RETRIEVED_MEMORY:'));
+  assert.ok(capturedUser.includes('[WORKFLOW|c=0.92] WhatsApp document sharing rule'));
+  assert.equal(res.body.decision.expected_outcome, 'Attachment sheet opens showing Document and Gallery');
 });

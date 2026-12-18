@@ -36,16 +36,85 @@ enum class VoiceLanguageStyle(val wireValue: String, val sttHint: String, val la
     }
 }
 
-enum class VoiceProfile(val wireValue: String, val label: String, val localeTag: String) {
-    CALM_FEMALE("calm_female", "Calm Female", "en-IN"),
-    WARM_MALE("warm_male", "Warm Male", "en-IN"),
-    CRISP_NEUTRAL("crisp_neutral", "Crisp Neutral", "en-US"),
-    INDIAN_ENGLISH("indian_english", "Indian English", "en-IN"),
+enum class VoiceProfile(
+    val wireValue: String,
+    val label: String,
+    val tagline: String,
+    val sampleLine: String,
+    val localeTag: String,
+) {
+    ARIA(
+        wireValue = "aria",
+        label = "Aria",
+        tagline = "Warm, calm & effortless",
+        sampleLine = "Hey, I'm Aria. Calm, warm, and ready whenever you need a hand.",
+        localeTag = "en-IN",
+    ),
+    ROHAN(
+        wireValue = "rohan",
+        label = "Rohan",
+        tagline = "Grounded, confident & steady",
+        sampleLine = "Hey, I'm Rohan. Tell me what you need and I'll handle it.",
+        localeTag = "en-IN",
+    ),
+    MEERA(
+        wireValue = "meera",
+        label = "Meera",
+        tagline = "Breezy, bright & articulate",
+        sampleLine = "Hi, I'm Meera. Let's get things done cleanly on your phone.",
+        localeTag = "en-IN",
+    ),
+    KIAN(
+        wireValue = "kian",
+        label = "Kian",
+        tagline = "Sharp, expressive & quick",
+        sampleLine = "Hey, I'm Kian. Fast, clear, and ready when you are.",
+        localeTag = "en-IN",
+    ),
+    NOOR(
+        wireValue = "noor",
+        label = "Noor",
+        tagline = "Gentle, soft-spoken & poised",
+        sampleLine = "Hello, I'm Noor. Calm and clear whenever you want to talk.",
+        localeTag = "en-IN",
+    ),
+    SAGE(
+        wireValue = "sage",
+        label = "Sage",
+        tagline = "Neutral, crisp & balanced",
+        sampleLine = "Hi, I'm Sage. Clear and steady, let's get started.",
+        localeTag = "en-US",
+    ),
     ;
 
     companion object {
-        fun fromWire(value: String?): VoiceProfile =
-            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: CALM_FEMALE
+        fun fromWire(value: String?): VoiceProfile {
+            return when (value?.trim()?.lowercase()) {
+                "aria", "calm_female" -> ARIA
+                "rohan", "warm_male" -> ROHAN
+                "meera", "indian_english" -> MEERA
+                "kian" -> KIAN
+                "noor" -> NOOR
+                "sage", "crisp_neutral" -> SAGE
+                else -> ARIA
+            }
+        }
+    }
+}
+
+enum class VoiceProviderPreference(val wireValue: String, val label: String, val subtitle: String) {
+    AUTO("auto", "Auto (Gemini Live)", "Best real-time neural conversation & streaming voice"),
+    GEMINI_LIVE("gemini_live", "Gemini Live + TTS", "Native Gemini 4 Live S2S & Gemini 3.8 TTS"),
+    OPENAI_REALTIME("openai_realtime", "OpenAI Realtime", "GPT Realtime & GPT-4o Mini TTS (when configured)"),
+    ELEVENLABS("elevenlabs", "ElevenLabs", "Eleven v4 Turbo neural streaming (when configured)"),
+    CARTESIA("cartesia", "Cartesia Sonic", "Sonic 3.6 ultra-low latency (when configured)"),
+    SARVAM("sarvam", "Sarvam Bulbul", "Indian English & Hinglish specialized (when configured)"),
+    DEVICE_TTS("device_tts", "Device Offline", "Android built-in offline Text-to-Speech"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): VoiceProviderPreference =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: AUTO
     }
 }
 
@@ -86,10 +155,13 @@ data class AppPreferencesState(
     val strictLevel3Confirm: Boolean = true,
     val voicePersona: VoicePersona = VoicePersona.WARM_FRIEND,
     val voiceLanguageStyle: VoiceLanguageStyle = VoiceLanguageStyle.ENGLISH,
-    val voiceProfile: VoiceProfile = VoiceProfile.CALM_FEMALE,
+    val voiceProfile: VoiceProfile = VoiceProfile.ARIA,
     val speechRate: Float = 1.0f,
     val earconsEnabled: Boolean = true,
-    val cloudTtsEnabled: Boolean = false,
+    val cloudTtsEnabled: Boolean = true,
+    val liveVoiceEnabled: Boolean = true,
+    val continuousConversationEnabled: Boolean = true,
+    val voiceProvider: VoiceProviderPreference = VoiceProviderPreference.AUTO,
     val wakeWordMode: WakeWordMode = WakeWordMode.OFF,
     val wakeSensitivity: Float = 0.62f,
     val voiceMatchEnabled: Boolean = true,
@@ -97,6 +169,7 @@ data class AppPreferencesState(
     val proximityPocketGuard: Boolean = true,
     val hasVoiceprint: Boolean = false,
     val voiceOnboardingCompleted: Boolean = false,
+    val appOnboardingCompleted: Boolean = false,
 ) {
     val hasBackendUrl: Boolean get() = backendBaseUrl.isNotBlank()
 }
@@ -167,6 +240,17 @@ class SecurePreferences @Inject constructor(
         val storedUrl = prefs.getString(KEY_BACKEND_URL, "")?.trim().orEmpty()
         val effectiveUrl = storedUrl.ifEmpty { BuildConfig.MIMORE_BACKEND_URL.trim() }
         val hasVoiceprint = !prefs.getString(KEY_VOICEPRINT_VECTOR, null).isNullOrBlank()
+        val migratedV2 = prefs.getBoolean(KEY_VOICE_V2_DEFAULT_APPLIED, false)
+        val cloudTts = if (!migratedV2) {
+            prefs.edit()
+                .putBoolean(KEY_CLOUD_TTS_ENABLED, true)
+                .putBoolean(KEY_LIVE_VOICE_ENABLED, true)
+                .putBoolean(KEY_VOICE_V2_DEFAULT_APPLIED, true)
+                .apply()
+            true
+        } else {
+            prefs.getBoolean(KEY_CLOUD_TTS_ENABLED, true)
+        }
         return AppPreferencesState(
             backendBaseUrl = effectiveUrl,
             clientAccessToken = prefs.getString(KEY_CLIENT_TOKEN, "") ?: "",
@@ -182,7 +266,10 @@ class SecurePreferences @Inject constructor(
             voiceProfile = VoiceProfile.fromWire(prefs.getString(KEY_VOICE_PROFILE, null)),
             speechRate = prefs.getFloat(KEY_SPEECH_RATE, 1.0f).coerceIn(0.85f, 1.35f),
             earconsEnabled = prefs.getBoolean(KEY_EARCONS_ENABLED, true),
-            cloudTtsEnabled = prefs.getBoolean(KEY_CLOUD_TTS_ENABLED, false),
+            cloudTtsEnabled = cloudTts,
+            liveVoiceEnabled = prefs.getBoolean(KEY_LIVE_VOICE_ENABLED, true),
+            continuousConversationEnabled = prefs.getBoolean(KEY_CONTINUOUS_CONVERSATION, true),
+            voiceProvider = VoiceProviderPreference.fromWire(prefs.getString(KEY_VOICE_PROVIDER, null)),
             wakeWordMode = WakeWordMode.fromWire(prefs.getString(KEY_WAKE_WORD_MODE, WakeWordMode.OFF.wireValue)),
             wakeSensitivity = prefs.getFloat(KEY_WAKE_SENSITIVITY, 0.62f).coerceIn(0.30f, 0.90f),
             voiceMatchEnabled = prefs.getBoolean(KEY_VOICE_MATCH_ENABLED, true),
@@ -190,6 +277,7 @@ class SecurePreferences @Inject constructor(
             proximityPocketGuard = prefs.getBoolean(KEY_PROXIMITY_POCKET_GUARD, true),
             hasVoiceprint = hasVoiceprint,
             voiceOnboardingCompleted = prefs.getBoolean(KEY_VOICE_ONBOARDING_DONE, false),
+            appOnboardingCompleted = prefs.getBoolean(KEY_APP_ONBOARDING_DONE, false),
         )
     }
 
@@ -210,12 +298,17 @@ class SecurePreferences @Inject constructor(
             .putFloat(KEY_SPEECH_RATE, config.speechRate.coerceIn(0.85f, 1.35f))
             .putBoolean(KEY_EARCONS_ENABLED, config.earconsEnabled)
             .putBoolean(KEY_CLOUD_TTS_ENABLED, config.cloudTtsEnabled)
+            .putBoolean(KEY_LIVE_VOICE_ENABLED, config.liveVoiceEnabled)
+            .putBoolean(KEY_CONTINUOUS_CONVERSATION, config.continuousConversationEnabled)
+            .putString(KEY_VOICE_PROVIDER, config.voiceProvider.wireValue)
+            .putBoolean(KEY_VOICE_V2_DEFAULT_APPLIED, true)
             .putString(KEY_WAKE_WORD_MODE, config.wakeWordMode.wireValue)
             .putFloat(KEY_WAKE_SENSITIVITY, config.wakeSensitivity.coerceIn(0.30f, 0.90f))
             .putBoolean(KEY_VOICE_MATCH_ENABLED, config.voiceMatchEnabled)
             .putString(KEY_VOICE_MATCH_STRICTNESS, config.voiceMatchStrictness.wireValue)
             .putBoolean(KEY_PROXIMITY_POCKET_GUARD, config.proximityPocketGuard)
             .putBoolean(KEY_VOICE_ONBOARDING_DONE, config.voiceOnboardingCompleted)
+            .putBoolean(KEY_APP_ONBOARDING_DONE, config.appOnboardingCompleted)
             .apply()
     }
 
@@ -237,6 +330,10 @@ class SecurePreferences @Inject constructor(
         private const val KEY_SPEECH_RATE = "speech_rate"
         private const val KEY_EARCONS_ENABLED = "earcons_enabled"
         private const val KEY_CLOUD_TTS_ENABLED = "cloud_tts_enabled"
+        private const val KEY_LIVE_VOICE_ENABLED = "live_voice_enabled"
+        private const val KEY_CONTINUOUS_CONVERSATION = "continuous_conversation_enabled"
+        private const val KEY_VOICE_PROVIDER = "voice_provider_preference"
+        private const val KEY_VOICE_V2_DEFAULT_APPLIED = "voice_v2_default_applied"
         private const val KEY_WAKE_WORD_MODE = "wake_word_mode"
         private const val KEY_WAKE_SENSITIVITY = "wake_sensitivity"
         private const val KEY_VOICE_MATCH_ENABLED = "voice_match_enabled"
@@ -244,5 +341,6 @@ class SecurePreferences @Inject constructor(
         private const val KEY_PROXIMITY_POCKET_GUARD = "proximity_pocket_guard"
         private const val KEY_VOICEPRINT_VECTOR = "voiceprint_embedding_vec"
         private const val KEY_VOICE_ONBOARDING_DONE = "voice_onboarding_completed"
+        private const val KEY_APP_ONBOARDING_DONE = "app_onboarding_completed"
     }
 }

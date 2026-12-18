@@ -2,6 +2,57 @@ package com.mimore.app.perception
 
 import kotlinx.serialization.Serializable
 
+enum class UiSemanticRole(val wireValue: String) {
+    SEARCH_INPUT("search_input"),
+    SEARCH_TRIGGER("search_trigger"),
+    LOCATION_SELECTOR("location_selector"),
+    ADDRESS_INPUT("address_input"),
+    CART_BUTTON("cart_button"),
+    CHECKOUT_CTA("checkout_cta"),
+    SEND_ACTION("send_action"),
+    ATTACHMENT_BUTTON("attachment_button"),
+    FILE_PICKER_OPTION("file_picker_option"),
+    MEDIA_OR_GALLERY("media_gallery"),
+    FILTER_SORT_CONTROL("filter_sort"),
+    NAV_TAB("nav_tab"),
+    BACK_OR_CLOSE("back_close"),
+    CONFIRMATION_CTA("confirm_cta"),
+    DIALOG_DISMISS("dialog_dismiss"),
+    MESSAGE_INPUT("message_input"),
+    INPUT_FIELD("input_field"),
+    LIST_ITEM("list_item"),
+    ACTION_BUTTON("action_button"),
+    TEXT_LABEL("label"),
+    UNKNOWN("unknown"),
+}
+
+enum class ScreenNavigationState(val wireValue: String) {
+    HOME_FEED("home_feed"),
+    SEARCH_PROMPT("search_prompt"),
+    SEARCH_RESULTS("search_results"),
+    DETAIL_VIEW("detail_view"),
+    CART_OR_REVIEW("cart_review"),
+    CHECKOUT_OR_PAYMENT("checkout_payment"),
+    CHAT_LIST("chat_list"),
+    CONVERSATION_THREAD("conversation_thread"),
+    ATTACHMENT_SHEET("attachment_sheet"),
+    SYSTEM_DIALOG("system_dialog"),
+    PERMISSION_PROMPT("permission_prompt"),
+    SETTINGS_PANEL("settings_panel"),
+    SHARE_CHOOSER("share_chooser"),
+    WEBVIEW_OR_CUSTOM("webview_custom"),
+    LOADING("loading"),
+    UNKNOWN("unknown"),
+}
+
+enum class ScreenDialogKind(val wireValue: String) {
+    NONE("none"),
+    CONFIRMATION("confirmation"),
+    INFORMATIONAL("informational"),
+    PERMISSION("permission"),
+    PROMO_NUDGE("promo_nudge"),
+}
+
 data class NodeBounds(
     val left: Int,
     val top: Int,
@@ -55,6 +106,7 @@ data class PrunedUiNode(
     val scrollable: Boolean = false,
     val enabled: Boolean = true,
     val selected: Boolean = false,
+    val semanticRole: String = UiSemanticRole.UNKNOWN.wireValue,
 )
 
 data class NodeTarget(
@@ -64,6 +116,7 @@ data class NodeTarget(
     val rawText: String?,
     val contentDescription: String?,
     val className: String,
+    val semanticRole: UiSemanticRole = UiSemanticRole.UNKNOWN,
 )
 
 data class PrunedScreen(
@@ -76,6 +129,9 @@ data class PrunedScreen(
     val clickableCount: Int,
     val estimatedTokens: Int,
     val isLoading: Boolean = false,
+    val navigationState: ScreenNavigationState = ScreenNavigationState.UNKNOWN,
+    val dialogKind: ScreenDialogKind = ScreenDialogKind.NONE,
+    val semanticSummary: String = "",
 ) {
     val isEmptyOrUnclickable: Boolean
         get() = nodes.isEmpty() || clickableCount == 0

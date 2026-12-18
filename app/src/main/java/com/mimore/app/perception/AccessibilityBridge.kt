@@ -6,6 +6,7 @@ import android.graphics.Path
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.mimore.app.brain.ScreenPerceptionGateway
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,7 +26,7 @@ sealed interface PerceptionState {
 class AccessibilityBridge @Inject constructor(
     private val uiTreePruner: UiTreePruner,
     private val hardBlockGuard: HardBlockGuard,
-) {
+) : ScreenPerceptionGateway {
     @Volatile
     private var service: MimoreAccessibilityService? = null
 
@@ -61,7 +62,7 @@ class AccessibilityBridge @Inject constructor(
         _blockedBanner.value = if (check.isBlocked) check.reason else null
     }
 
-    fun captureScreen(): PerceptionState {
+    override fun captureScreen(): PerceptionState {
         val svc = service ?: return PerceptionState.Unavailable
         val root = svc.rootInActiveWindow ?: return PerceptionState.Unavailable
         val pkg = root.packageName?.toString().orEmpty()
@@ -76,13 +77,13 @@ class AccessibilityBridge @Inject constructor(
         _blockedBanner.value = null
 
         val rawTree = svc.snapshotNode(root, depth = 0)
-        val pruned = uiTreePruner.prune(rawTree)
+        val pruned = uiTreePruner.prune(rawTree, screenHeightPx = getScreenDimensions().second)
         lastPrunedScreen = pruned
         rebuildLiveNodeCache(root, pruned.nodeTargets)
         return PerceptionState.Ready(pruned)
     }
 
-    suspend fun captureCompressedScreenshot(): ByteArray? {
+    override suspend fun captureCompressedScreenshot(): ByteArray? {
         val svc = service ?: return null
         val pkg = svc.rootInActiveWindow?.packageName?.toString().orEmpty()
         val signals = svc.rootInActiveWindow?.let(::collectQuickSignals).orEmpty()

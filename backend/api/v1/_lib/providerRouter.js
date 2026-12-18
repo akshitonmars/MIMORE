@@ -5,6 +5,13 @@
  * health states without exposing any credentials.
  */
 
+import {
+  CORE_AGENT_SYSTEM_PROMPT,
+  MODULAR_PLAN_SYSTEM_PROMPT,
+  buildModularPlanUserPrompt,
+  buildModularStepUserPrompt,
+} from './intelligencePromptBuilder.js';
+
 const DEFAULT_TIMEOUTS_MS = {
   groq: 7500,
   gemini: 10000,
@@ -26,45 +33,7 @@ const RATE_LIMIT_BASE_COOLDOWN_MS = 30 * 1000;
 const TRANSIENT_BASE_COOLDOWN_MS = 20 * 1000;
 const MAX_COOLDOWN_MS = 5 * 60 * 1000;
 
-export const SYSTEM_PROMPT = `You are Mimore, an intelligent, calm native Android OS assistant.
-You receive:
-- The user's true GOAL (interpret intent, not just literal clicks)
-- DEVICE_CONTEXT (installed apps, active app/window, keyboard status, network, battery, and whether Library saving is permitted)
-- STEP_HISTORY (previous actions and outcomes)
-- BLOCKED_ACTIONS (actions that already failed or stalled on this screen — NEVER repeat them)
-- SCREEN (pruned accessibility UI tree; sensitive PII is redacted locally)
-
-Output ONLY valid JSON matching this schema:
-{
-  "short_label": "Max 6 words (e.g. Opened Zomato, Tapped Search)",
-  "thought": "Brief 1-sentence intent-aware reasoning",
-  "spoken_ack": "Optional brief spoken line while acting (empty in quiet_mode)",
-  "spoken_result": "Clean 1-2 sentence spoken summary ONLY when action is done (no markdown/URLs, empty in quiet_mode)",
-  "action": "tap | type | scroll | back | home | wait | open_app | open_settings | share_file | ask_user | done",
-  "node_id": 12,
-  "x_pct": null,
-  "y_pct": null,
-  "text": "optional text, app package, settings target (wifi|bluetooth|display|sound|battery|notifications|storage|apps), or file keyword",
-  "submit": true,
-  "direction": "up | down",
-  "summary_cards": [
-    { "title": "Name", "subtitle": "Details", "meta": "Price · ETA", "action_label": "Open", "target_package": "com.package" }
-  ],
-  "captured_items": [
-    { "title": "Concise insight title", "content": "Captured value/details", "category": "comparison | fact | file | app_state", "source_app": "App name" }
-  ]
-}
-
-CRITICAL EXECUTION & ANTI-LOOP RULES:
-1. Never repeat an action listed in BLOCKED_ACTIONS or repeat the exact same tap/type twice when the screen did not meaningfully change.
-2. If you need to search in an app (like Zomato/Swiggy/Amazon) and the visible search bar is a button/TextView (clickable=true, editable=false), TAP it first to open the real input field. Once editable=true appears, use "type" with "submit": true.
-3. If a promo dialog, location banner, or login nudge blocks the content, dismiss it (tap Skip/Not Now/Close or use "back") before continuing.
-4. If the screen shows a loading spinner or skeleton placeholders, return action "wait" instead of tapping blindly.
-5. Prefer direct OS shortcuts ("open_app" using an installed package from DEVICE_CONTEXT, or "open_settings", or "share_file") over manually navigating Launcher or File Manager.
-6. Only include "captured_items" when DEVICE_CONTEXT shows library_capture_allowed=true AND the screen contains genuinely reusable data (prices, schedules, facts, created tasks, or file references). NEVER save mundane navigation or chat greetings like "sent hi".
-7. If you cannot locate a control in the UI tree on a WebView/custom canvas and a screenshot is attached, you may specify normalized coordinates "x_pct" (0.0-1.0) and "y_pct" (0.0-1.0) with action "tap".
-8. When the user's goal is satisfied, return action "done" with clear "thought" and any useful "summary_cards".
-9. If is_completion_check=true, treat the previous planner's DONE as an unverified claim. Re-evaluate the exact GOAL against the current SCREEN. Return "done" only when visible evidence clearly proves the requested outcome. If evidence is missing, return the next concrete action needed or "ask_user" when the result cannot be verified. Never infer success from an action merely being dispatched or from intended state.`;
+export const SYSTEM_PROMPT = CORE_AGENT_SYSTEM_PROMPT;
 
 function parseIntEnv(env, key, fallback, min = 1, max = 120000) {
   const raw = Number(env[key]);
@@ -121,8 +90,8 @@ export function computeTaskMaxTokens(payload, providerCap, env = process.env) {
     Number(payload.step) <= 1;
 
   const baseLimit = isComplex
-    ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 1200, 256, 2048)
-    : parseIntEnv(env, 'MAX_TOKENS_STEP', 700, 192, 1280);
+    ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 900, 256, 2048)
+    : parseIntEnv(env, 'MAX_TOKENS_STEP', 512, 192, 1280);
 
   return Math.min(baseLimit, providerCap);
 }
@@ -132,6 +101,8 @@ export function sanitizeForSpeech(text, voicePersona = 'warm_friend') {
   let cleaned = String(text || '')
     .replace(/https?:\/\/\S+/gi, '')
     .replace(/[*_`~#>\[\]]+/g, ' ')
+    .replace(/₹\s*(\d+(?:,\d+)*(?:\.\d+)?)/g, '$1 rupees')
+    .replace(/\bRs\.?\s*(\d+(?:,\d+)*(?:\.\d+)?)/gi, '$1 rupees')
     .replace(/\s+/g, ' ')
     .trim();
   if (!cleaned) return '';
@@ -158,35 +129,7 @@ function buildPersonaDirective(payload) {
 }
 
 export function buildUserPrompt(payload) {
-  const lines = [];
-  lines.push(`GOAL: ${payload.goal}`);
-  lines.push(`STEP: ${payload.step}/${payload.maxSteps}`);
-  if (payload.is_completion_check === true) {
-    lines.push(
-      'COMPLETION_CHECK: Independently verify the proposed completion. Do not trust the previous planner. Compare the exact GOAL against the current SCREEN. Choose "done" only when visible evidence clearly proves the result. Otherwise choose the next concrete action, or "ask_user" if the result cannot be verified from the available screen.',
-    );
-  }
-  lines.push(buildPersonaDirective(payload));
-  if (payload.deviceContext) {
-    const dc = { ...payload.deviceContext };
-    if (Array.isArray(dc.installed_apps)) {
-      dc.installed_apps = dc.installed_apps.slice(0, 25).map((a) => `${a.name}:${a.packageName}`);
-    }
-    lines.push(`DEVICE_CONTEXT: ${JSON.stringify(dc)}`);
-  }
-  if (Array.isArray(payload.stepHistory) && payload.stepHistory.length > 0) {
-    lines.push(`STEP_HISTORY:\n${payload.stepHistory.slice(-6).join('\n')}`);
-  } else if (payload.previousActionSummary) {
-    lines.push(`LAST_ACTION: ${payload.previousActionSummary}`);
-  }
-  if (Array.isArray(payload.blockedActions) && payload.blockedActions.length > 0) {
-    lines.push(`BLOCKED_ACTIONS_DO_NOT_REPEAT: ${payload.blockedActions.join(' | ')}`);
-  }
-  if (payload.isLoopRecovery) {
-    lines.push('RECOVERY_NOTICE: Screen state stalled. Choose a genuinely different strategy (scroll, back, wait, alternative node, or open_app).');
-  }
-  lines.push(`SCREEN:\n${payload.prunedScreenText}`);
-  return lines.join('\n');
+  return buildModularStepUserPrompt(payload, buildPersonaDirective(payload));
 }
 
 export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_friend') {
@@ -223,6 +166,7 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
     text: parsed.text != null ? String(parsed.text) : null,
     submit: Boolean(parsed.submit),
     direction: parsed.direction != null ? String(parsed.direction) : null,
+    expected_outcome: typeof parsed.expected_outcome === 'string' ? parsed.expected_outcome.trim() : '',
     summary_cards: Array.isArray(parsed.summary_cards) ? parsed.summary_cards : [],
     captured_items: Array.isArray(parsed.captured_items) ? parsed.captured_items : [],
   };
@@ -553,20 +497,7 @@ export async function executeWithOrchestration(payload, opts = {}) {
   return runResilientInference(payload, SYSTEM_PROMPT, prompt, screenshot, needsMultimodal, parser, 'decision', opts);
 }
 
-const PLAN_SYSTEM_PROMPT = `You are Mimore, a calm native Android voice assistant performing fast intent triage.
-Classify the user's request and respond in strict JSON:
-{
-  "execution_tier": "TIER_A_LOCKSCREEN_SAFE | TIER_B_REQUIRES_UNLOCK",
-  "target_app": "optional app name or package if Tier B (e.g. Zomato, Zepto, WhatsApp, Gallery)",
-  "spoken_ack": "Short persona-matched acknowledgment (empty string in quiet_mode)",
-  "spoken_result": "Direct spoken answer ONLY when execution_tier is TIER_A_LOCKSCREEN_SAFE and no app UI automation is needed; otherwise empty string"
-}
-Rules:
-1. TIER_A_LOCKSCREEN_SAFE: general Q&A, math/facts, summarizing Mimore Library or notifications, setting timer/alarm, or WhatsApp RemoteInput reply.
-2. TIER_B_REQUIRES_UNLOCK: opening or interacting with third-party apps (Zomato, Zepto, Swiggy, Gallery, Play Store, Chrome, Settings UI).
-3. If is_device_locked=true AND TIER_B_REQUIRES_UNLOCK, set spoken_ack to a gentle unlock prompt matching voice_persona & language_style (e.g. "Glance at your screen to unlock so I can open Zepto.").
-4. Never include markdown, URLs, or symbols in spoken_ack or spoken_result.
-5. Respect voice_persona: sharp_brief (<=12 words), warm_friend (natural & concise), quiet_mode (empty strings "").`;
+const PLAN_SYSTEM_PROMPT = MODULAR_PLAN_SYSTEM_PROMPT;
 
 function extractPlanJson(rawText, providerName, voicePersona = 'warm_friend') {
   const trimmed = String(rawText || '')
@@ -594,21 +525,12 @@ function extractPlanJson(rawText, providerName, voicePersona = 'warm_friend') {
 
 export async function planIntentAndTier(payload, opts = {}) {
   const voicePersona = String(payload.voice_persona || 'warm_friend');
-  const lines = [
-    `GOAL: ${payload.goal}`,
-    buildPersonaDirective(payload),
-  ];
-  if (Array.isArray(payload.library_hints) && payload.library_hints.length > 0) {
-    lines.push(`LIBRARY_HINTS: ${JSON.stringify(payload.library_hints.slice(0, 6))}`);
-  }
-  if (payload.deviceContext) {
-    lines.push(`DEVICE_CONTEXT: ${JSON.stringify(payload.deviceContext)}`);
-  }
+  const prompt = buildModularPlanUserPrompt(payload, buildPersonaDirective(payload));
   const parser = (text, label) => extractPlanJson(text, label, voicePersona);
   return runResilientInference(
     { ...payload, step: 1, maxSteps: payload.maxSteps || 15, requiresPlanning: false },
     PLAN_SYSTEM_PROMPT,
-    lines.join('\n'),
+    prompt,
     null,
     false,
     parser,

@@ -13,8 +13,8 @@ class ModelRouter @Inject constructor(
     private val configSource: BackendConfigSource,
     private val backendProvider: BackendProvider,
     private val localEdgeProvider: LocalEdgeProvider,
-) {
-    suspend fun routeAndInfer(request: ModelRequest): Result<RoutedModelResult> {
+) : InferenceGateway {
+    override suspend fun routeAndInfer(request: ModelRequest): Result<RoutedModelResult> {
         val cfg = configSource.currentConfig()
         val requiresCloud = request.requiresPlanning ||
             request.hasScreenshot ||

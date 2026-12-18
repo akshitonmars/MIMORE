@@ -1,9 +1,20 @@
 package com.mimore.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,11 +41,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.data.db.TaskLogEntity
+import com.mimore.app.ui.components.MimorePulseDot
+import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreColors
 import com.mimore.app.ui.viewmodel.TaskSessionUi
 import java.text.SimpleDateFormat
@@ -89,11 +103,21 @@ fun ActionsScreen(
             }
         }
 
-        // Clean underline text tabs
+        // Clean animated underline text tabs
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 listOf("All", "Completed", "Stopped").forEach { tab ->
                     val active = filter == tab
+                    val labelColor by animateColorAsState(
+                        targetValue = if (active) MimoreColors.InkPrimary else MimoreColors.InkMuted,
+                        animationSpec = tween(180),
+                        label = "actions_tab_color",
+                    )
+                    val barWidth by animateDpAsState(
+                        targetValue = if (active) 22.dp else 0.dp,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        label = "actions_tab_bar",
+                    )
                     Column(
                         modifier = Modifier.clickable { filter = tab },
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -103,14 +127,15 @@ fun ActionsScreen(
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                             ),
-                            color = if (active) MimoreColors.InkPrimary else MimoreColors.InkMuted,
+                            color = labelColor,
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Box(
                             modifier = Modifier
-                                .width(20.dp)
+                                .width(barWidth)
                                 .height(2.dp)
-                                .background(if (active) MimoreColors.InkPrimary else androidx.compose.ui.graphics.Color.Transparent),
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(MimoreColors.InkPrimary),
                         )
                     }
                 }
@@ -142,6 +167,7 @@ fun ActionsScreen(
                     onToggleExpand = {
                         expandedTaskId = if (isExpanded) null else session.taskId
                     },
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
@@ -155,7 +181,9 @@ private fun PromptRunCard(
     session: TaskSessionUi,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     val timeText = remember(session.startedAtMs) {
         SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(session.startedAtMs))
     }
@@ -167,9 +195,11 @@ private fun PromptRunCard(
     }
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggleExpand),
+            .springyPressScale(interaction, pressedScale = 0.985f)
+            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+            .clickable(interactionSource = interaction, indication = null, onClick = onToggleExpand),
         color = MimoreColors.SurfaceCard,
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
@@ -183,11 +213,23 @@ private fun PromptRunCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (session.status == "COMPLETED") MimoreColors.StatusGreen else MimoreColors.InkSecondary,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (session.status == "RUNNING") {
+                        MimorePulseDot(active = true, color = MimoreColors.StatusGreen)
+                    }
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (session.status == "COMPLETED" || session.status == "RUNNING") {
+                            MimoreColors.StatusGreen
+                        } else {
+                            MimoreColors.InkSecondary
+                        },
+                    )
+                }
                 Text(
                     text = "$timeText, ${session.steps.size} steps",
                     style = MaterialTheme.typography.labelSmall,
@@ -217,7 +259,11 @@ private fun PromptRunCard(
                 )
             }
 
-            AnimatedVisibility(visible = expanded && session.steps.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = expanded && session.steps.isNotEmpty(),
+                enter = expandVertically(tween(240)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(200)) + fadeOut(tween(150)),
+            ) {
                 Surface(
                     color = MimoreColors.SurfaceWell,
                     shape = RoundedCornerShape(14.dp),

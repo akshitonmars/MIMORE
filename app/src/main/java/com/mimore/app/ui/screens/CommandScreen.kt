@@ -1,14 +1,24 @@
 package com.mimore.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,9 +56,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,7 +69,9 @@ import com.mimore.app.brain.SummaryCard
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.ui.components.ArrowUpwardIcon
 import com.mimore.app.ui.components.MimorePorcupineMark
+import com.mimore.app.ui.components.MimorePulseDot
 import com.mimore.app.ui.components.NorthEastArrowIcon
+import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreColors
 import com.mimore.app.ui.theme.NewsreaderFontFamily
 import kotlinx.coroutines.delay
@@ -118,21 +130,22 @@ fun CommandScreen(
         label = "bg_dim",
     )
 
-    // Simple warm paper gradient background
-    val paperBackground = remember {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color(0xFFF9F7F3),
-                MimoreColors.CanvasPaper,
-                Color(0xFFEEEAE1),
-            ),
-        )
-    }
+    val brandPulseTransition = rememberInfiniteTransition(label = "brand_breath")
+    val brandBreathScale by brandPulseTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = if (isRunning) 1.07f else 1.025f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isRunning) 900 else 2800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "brand_scale",
+    )
+    val sendBtnInteraction = remember { MutableInteractionSource() }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(paperBackground)
+            .background(Color.Transparent)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -146,7 +159,7 @@ fun CommandScreen(
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // Prominent Mimore Brand Header (no right-side setup button)
+            // Prominent Mimore Brand Header (lively subtle breathing emblem)
             item {
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
@@ -156,7 +169,13 @@ fun CommandScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    MimorePorcupineMark(size = 38.dp)
+                    MimorePorcupineMark(
+                        size = 38.dp,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = brandBreathScale
+                            scaleY = brandBreathScale
+                        },
+                    )
                     Text(
                         text = "Mimore",
                         fontFamily = NewsreaderFontFamily,
@@ -166,6 +185,9 @@ fun CommandScreen(
                         letterSpacing = (-0.6).sp,
                         color = MimoreColors.InkPrimary,
                     )
+                    if (isRunning) {
+                        MimorePulseDot(active = true, color = MimoreColors.StatusGreen)
+                    }
                 }
             }
 
@@ -270,9 +292,14 @@ fun CommandScreen(
                             Box(
                                 modifier = Modifier
                                     .size(42.dp)
+                                    .springyPressScale(sendBtnInteraction, pressedScale = 0.90f)
                                     .alpha(if (canSend) 1f else 0.35f)
                                     .background(MimoreColors.InkPrimary, CircleShape)
-                                    .clickable(enabled = canSend) {
+                                    .clickable(
+                                        interactionSource = sendBtnInteraction,
+                                        indication = null,
+                                        enabled = canSend,
+                                    ) {
                                         focusManager.clearFocus()
                                         if (isRunning) onKillSwitch() else onRunGoal(null)
                                     },
@@ -293,16 +320,21 @@ fun CommandScreen(
                 }
             }
 
-            // Transient 3-second cancel banner
-            if (agentState is AgentRuntimeState.Cancelled) {
-                item {
+            // Transient 3-second cancel banner & Live status card with smooth transitions
+            item {
+                AnimatedVisibility(
+                    visible = agentState is AgentRuntimeState.Cancelled,
+                    enter = fadeIn(tween(200)) + expandVertically(tween(220)),
+                    exit = fadeOut(tween(180)) + shrinkVertically(tween(200)),
+                ) {
+                    val cancelMsg = (agentState as? AgentRuntimeState.Cancelled)?.message.orEmpty()
                     Surface(
                         color = MimoreColors.SurfaceWell,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = agentState.message,
+                            text = cancelMsg,
                             style = MaterialTheme.typography.bodySmall,
                             color = MimoreColors.InkSecondary,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -312,8 +344,12 @@ fun CommandScreen(
             }
 
             // Live status card (hidden when Idle or Cancelled)
-            if (agentState !is AgentRuntimeState.Idle && agentState !is AgentRuntimeState.Cancelled) {
-                item {
+            item {
+                AnimatedVisibility(
+                    visible = agentState !is AgentRuntimeState.Idle && agentState !is AgentRuntimeState.Cancelled,
+                    enter = fadeIn(tween(240)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
+                    exit = fadeOut(tween(180)) + shrinkVertically(tween(200)),
+                ) {
                     LiveCommandStatusCard(
                         state = agentState,
                         allowLibrarySave = preferences.allowLibraryCapture,
@@ -326,16 +362,27 @@ fun CommandScreen(
                         onViewTrace = onOpenActionsTab,
                     )
                 }
-            } else if (showVoiceSetupCard && !isComposerFocused) {
-                item {
+
+                AnimatedVisibility(
+                    visible = (agentState is AgentRuntimeState.Idle || agentState is AgentRuntimeState.Cancelled) &&
+                        showVoiceSetupCard && !isComposerFocused,
+                    enter = fadeIn(tween(240)) + expandVertically(tween(240)),
+                    exit = fadeOut(tween(180)) + shrinkVertically(tween(200)),
+                ) {
+                    val setupInteraction = remember { MutableInteractionSource() }
                     Surface(
                         color = MimoreColors.SurfaceCard,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .springyPressScale(setupInteraction, pressedScale = 0.985f)
                             .alpha(backgroundDimAlpha)
-                            .clickable(onClick = onOpenVoiceSetup),
+                            .clickable(
+                                interactionSource = setupInteraction,
+                                indication = null,
+                                onClick = onOpenVoiceSetup,
+                            ),
                     ) {
                         Row(
                             modifier = Modifier
@@ -412,10 +459,12 @@ private fun SuggestionRow(
     title: String,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .springyPressScale(interaction, pressedScale = 0.985f)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -447,7 +496,9 @@ private fun LiveCommandStatusCard(
     onViewTrace: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
         color = MimoreColors.SurfaceCard,
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
@@ -542,6 +593,19 @@ private fun LiveCommandStatusCard(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MimoreColors.InkPrimary,
                     )
+                    if (state.learningNote.isNotBlank()) {
+                        Surface(
+                            color = MimoreColors.SurfaceWell,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(
+                                text = state.learningNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MimoreColors.InkSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                     state.summaryCards.take(3).forEach { card ->
                         Surface(
                             color = MimoreColors.SurfaceWell,

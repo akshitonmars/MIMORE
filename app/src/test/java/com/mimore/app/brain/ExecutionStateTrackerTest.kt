@@ -56,7 +56,6 @@ class ExecutionStateTrackerTest {
         assertTrue(eval3 is LoopDecision.GracefulStop)
     }
 
-
     @Test
     fun `recovers from repeated scrolls when the screen does not change`() {
         val tracker = ExecutionStateTracker()

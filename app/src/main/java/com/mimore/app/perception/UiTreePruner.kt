@@ -12,6 +12,7 @@ import javax.inject.Singleton
 @Singleton
 class UiTreePruner @Inject constructor(
     private val piiRedactor: PiiRedactor,
+    private val semanticUiAnalyzer: SemanticUiAnalyzer = SemanticUiAnalyzer(),
 ) {
     private val wrapperClasses = setOf(
         "FrameLayout",
@@ -36,6 +37,7 @@ class UiTreePruner @Inject constructor(
         root: RawUiNode?,
         maxNodes: Int = DEFAULT_MAX_NODES,
         maxChars: Int = DEFAULT_MAX_CHARS,
+        screenHeightPx: Int = 2400,
     ): PrunedScreen {
         if (root == null) {
             return PrunedScreen(
@@ -129,6 +131,12 @@ class UiTreePruner @Inject constructor(
                 hasLoadingCopy = true
             }
 
+            val role = semanticUiAnalyzer.classifyNodeRole(
+                node = candidate.raw,
+                shortClass = candidate.shortClass,
+                packageName = redactedRoot.packageName,
+                screenHeightPx = screenHeightPx,
+            )
             val pruned = PrunedUiNode(
                 nodeId = nodeId,
                 cls = candidate.shortClass,
@@ -142,9 +150,10 @@ class UiTreePruner @Inject constructor(
                 scrollable = candidate.raw.isScrollable,
                 enabled = candidate.raw.isEnabled,
                 selected = candidate.raw.isSelected,
+                semanticRole = role.wireValue,
             )
 
-            val formattedLine = formatCompactLine(pruned, flags)
+            val formattedLine = formatCompactLine(pruned, flags, role)
             if (lineBuilder.length + formattedLine.length + 1 > maxChars) {
                 continue
             }
@@ -159,6 +168,7 @@ class UiTreePruner @Inject constructor(
                 rawText = candidate.raw.text,
                 contentDescription = candidate.raw.contentDescription,
                 className = candidate.raw.className,
+                semanticRole = role,
             )
             lineBuilder.append(formattedLine).append('\n')
 
@@ -171,24 +181,58 @@ class UiTreePruner @Inject constructor(
                 .append(';')
         }
 
-        val compactText = lineBuilder.toString().trimEnd()
+        val isLoadingState = (hasProgressSpinner || hasLoadingCopy) && clickableCount <= 2
+        val assessment = semanticUiAnalyzer.assessScreen(
+            packageName = redactedRoot.packageName,
+            nodes = prunedNodes,
+            isLoading = isLoadingState,
+        )
+        val semanticsHeader = "STATE:${assessment.semanticSummary}\n"
+        val rawBody = lineBuilder.toString().trimEnd()
+        val combinedText = if (semanticsHeader.length + rawBody.length <= maxChars) {
+            semanticsHeader + rawBody
+        } else {
+            rawBody
+        }
         return PrunedScreen(
             packageName = redactedRoot.packageName,
             nodes = prunedNodes,
             nodeTargets = targets,
-            compactText = compactText,
-            screenHash = sha256(compactText),
+            compactText = combinedText,
+            screenHash = sha256(rawBody),
             structuralFingerprint = sha256(structureBuilder.toString()),
             clickableCount = clickableCount,
-            estimatedTokens = (compactText.length + 3) / 4,
-            isLoading = (hasProgressSpinner || hasLoadingCopy) && clickableCount <= 2,
+            estimatedTokens = (combinedText.length + 3) / 4,
+            isLoading = isLoadingState,
+            navigationState = assessment.navigationState,
+            dialogKind = assessment.dialogKind,
+            semanticSummary = assessment.semanticSummary,
         )
     }
 
-    private fun formatCompactLine(node: PrunedUiNode, flags: String): String {
+    private fun formatCompactLine(node: PrunedUiNode, flags: String, role: UiSemanticRole): String {
+        val roleTag = when (role) {
+            UiSemanticRole.SEARCH_INPUT,
+            UiSemanticRole.SEARCH_TRIGGER,
+            UiSemanticRole.LOCATION_SELECTOR,
+            UiSemanticRole.ADDRESS_INPUT,
+            UiSemanticRole.CART_BUTTON,
+            UiSemanticRole.CHECKOUT_CTA,
+            UiSemanticRole.SEND_ACTION,
+            UiSemanticRole.ATTACHMENT_BUTTON,
+            UiSemanticRole.FILE_PICKER_OPTION,
+            UiSemanticRole.MEDIA_OR_GALLERY,
+            UiSemanticRole.FILTER_SORT_CONTROL,
+            UiSemanticRole.CONFIRMATION_CTA,
+            UiSemanticRole.DIALOG_DISMISS,
+            -> "|role=${role.wireValue}"
+            else -> ""
+        }
         return buildString {
             append('#').append(node.nodeId).append(' ').append(node.cls)
-            if (flags.isNotEmpty()) append(" [").append(flags).append(']')
+            if (flags.isNotEmpty() || roleTag.isNotEmpty()) {
+                append(" [").append(flags).append(roleTag).append(']')
+            }
             node.text?.let { append(" \"").append(it).append('"') }
             node.desc?.let { append(" desc=\"").append(it).append('"') }
             node.hint?.let { append(" hint=\"").append(it).append('"') }

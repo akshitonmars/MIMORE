@@ -104,6 +104,9 @@ class MimoreAssistActivity : ComponentActivity() {
 
     override fun onDestroy() {
         releaseWakeLock()
+        if (isFinishing && handoffController.overlayState.value !is VoiceOverlayState.RunningTask) {
+            handoffController.cancelSession(playEarcon = false)
+        }
         handoffController.detachHostActivity(this)
         super.onDestroy()
     }

@@ -10,6 +10,13 @@ enum class VoiceEarcon {
 
 interface VoiceSpeechGateway {
     suspend fun speak(text: String, forceSpeak: Boolean = false)
+    suspend fun speakWithAmplitude(
+        text: String,
+        forceSpeak: Boolean = false,
+        onAmplitude: (Float) -> Unit = {},
+    ) {
+        speak(text, forceSpeak)
+    }
     fun stopSpeaking()
 }
 
@@ -43,6 +50,8 @@ sealed interface VoiceOverlayState {
         val amplitudeNorm: Float = 0.08f,
         val statusLabel: String = "LISTENING",
         val keyboardMode: Boolean = false,
+        val isLiveMode: Boolean = false,
+        val lastAssistantReply: String = "",
     ) : VoiceOverlayState
 
     data class Understanding(
@@ -59,6 +68,7 @@ sealed interface VoiceOverlayState {
         val isSpeaking: Boolean = true,
         val amplitudeNorm: Float = 0.25f,
         val statusLabel: String = "DONE",
+        val isLiveMode: Boolean = false,
     ) : VoiceOverlayState
 
     data class WaitingUnlock(

@@ -13,12 +13,18 @@ import com.mimore.app.brain.MimoreAgentForegroundService
 import com.mimore.app.brain.SummaryCard
 import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.db.LibraryItemEntity
+import com.mimore.app.data.db.MemoryCategory
+import com.mimore.app.data.db.MemoryRecordEntity
+import com.mimore.app.data.db.MemorySource
 import com.mimore.app.data.db.TaskLogDao
 import com.mimore.app.data.db.TaskLogEntity
 import com.mimore.app.data.db.VipRuleDao
 import com.mimore.app.data.db.VipRuleEntity
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.prefs.SecurePreferences
+import com.mimore.app.data.prefs.VoiceProfile
+import com.mimore.app.intelligence.memory.MemoryProposal
+import com.mimore.app.intelligence.memory.MemoryStore
 import com.mimore.app.overlay.FloatingHudManager
 import com.mimore.app.perception.AccessibilityBridge
 import com.mimore.app.tier0.IntentExecutor
@@ -27,6 +33,8 @@ import com.mimore.app.ui.OemRestrictedHint
 import com.mimore.app.ui.PermissionChecker
 import com.mimore.app.voice.AssistantRoleHelper
 import com.mimore.app.voice.MimoreAssistActivity
+import com.mimore.app.voice.VoiceTelemetrySnapshot
+import com.mimore.app.voice.VoiceTelemetryTracker
 import com.mimore.app.voice.output.VoiceOutputEngine
 import com.mimore.app.voice.wake.EnrollmentUiState
 import com.mimore.app.voice.wake.MimoreWakeWordService
@@ -82,6 +90,8 @@ class MimoreMainViewModel @Inject constructor(
     private val voiceModelManager: VoiceModelManager,
     private val wakeGuardMonitor: WakeGuardMonitor,
     private val voiceOutputEngine: VoiceOutputEngine,
+    private val voiceTelemetryTracker: VoiceTelemetryTracker,
+    private val memoryStore: MemoryStore,
 ) : ViewModel() {
 
     val agentState: StateFlow<AgentRuntimeState> = orchestrator.state
@@ -92,6 +102,12 @@ class MimoreMainViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val libraryItems: StateFlow<List<LibraryItemEntity>> = libraryDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val memories: StateFlow<List<MemoryRecordEntity>> = memoryStore.observeManageable()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val pendingMemoryApprovals: StateFlow<List<MemoryRecordEntity>> = memoryStore.observePendingApprovals()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val taskSessions: StateFlow<List<TaskSessionUi>> = taskLogDao.observeRecentLogs()
@@ -107,6 +123,8 @@ class MimoreMainViewModel @Inject constructor(
     val voiceEnrollment: StateFlow<EnrollmentUiState> = voiceEnrollmentController.state
     val voicePacksStatus: StateFlow<VoicePacksStatus> = voiceModelManager.status
     val wakeGuardStatus: StateFlow<WakeGuardSnapshot> = wakeGuardMonitor.guardState
+    val voiceTelemetry: StateFlow<VoiceTelemetrySnapshot> = voiceTelemetryTracker.snapshot
+    val previewingVoiceProfile: StateFlow<VoiceProfile?> = voiceOutputEngine.previewingProfile
 
     private val _permissions = MutableStateFlow(permissionChecker.snapshot())
     val permissions: StateFlow<MimorePermissionsSnapshot> = _permissions.asStateFlow()
@@ -242,6 +260,39 @@ class MimoreMainViewModel @Inject constructor(
         viewModelScope.launch { libraryDao.clearAll() }
     }
 
+    fun approveMemory(id: Long) {
+        viewModelScope.launch { memoryStore.approveMemory(id) }
+    }
+
+    fun rejectMemory(id: Long) {
+        viewModelScope.launch { memoryStore.rejectMemory(id) }
+    }
+
+    fun updateMemory(id: Long, title: String, content: String) {
+        viewModelScope.launch { memoryStore.updateMemoryContent(id, title, content) }
+    }
+
+    fun deleteMemory(id: Long) {
+        viewModelScope.launch { memoryStore.deleteMemory(id) }
+    }
+
+    fun addManualPreferenceMemory(title: String, content: String) {
+        viewModelScope.launch {
+            memoryStore.proposeOrReinforce(
+                MemoryProposal(
+                    category = MemoryCategory.USER,
+                    scopePackage = "*",
+                    title = title,
+                    content = content,
+                    source = MemorySource.USER_EXPLICIT,
+                    confidence = 0.92f,
+                    relevanceScore = 0.90f,
+                    requiresUserApproval = false,
+                ),
+            )
+        }
+    }
+
     fun addVipRule(
         senderPattern: String,
         triggerKeyword: String,
@@ -294,6 +345,10 @@ class MimoreMainViewModel @Inject constructor(
         }
     }
 
+    fun completeAppOnboarding() {
+        securePreferences.updateConfig { it.copy(appOnboardingCompleted = true) }
+    }
+
     fun buildDefaultAssistantIntent(): Intent = assistantRoleHelper.buildSetDefaultAssistantIntent()
 
     fun openExtendUnlockSettings() {
@@ -327,6 +382,10 @@ class MimoreMainViewModel @Inject constructor(
 
     fun previewVoice() {
         viewModelScope.launch { voiceOutputEngine.previewVoice() }
+    }
+
+    fun previewVoice(profile: VoiceProfile) {
+        viewModelScope.launch { voiceOutputEngine.previewVoice(profile) }
     }
 
     fun downloadCoreVoicePack() {

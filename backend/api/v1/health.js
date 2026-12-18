@@ -9,31 +9,47 @@ export default async function handler(req, res) {
 
   const configs = getProviderConfigs();
   const healthSnapshot = defaultHealthRegistry.snapshot(configs);
+  const elevenReady = Boolean(String(process.env.ELEVENLABS_API_KEY || '').trim());
+  const cartesiaReady = Boolean(String(process.env.CARTESIA_API_KEY || '').trim());
+  const openAiReady = Boolean(String(process.env.OPENAI_API_KEY || '').trim());
+  const sarvamReady = Boolean(String(process.env.SARVAM_API_KEY || '').trim());
+
   const voiceSttReady = Boolean(configs.groq.apiKey || configs.gemini.apiKey);
-  const voiceLiveReady = Boolean(configs.gemini.apiKey);
+  const voiceLiveReady = Boolean(configs.gemini.apiKey || openAiReady);
   const voiceTtsCloudReady = Boolean(
     configs.gemini.apiKey ||
-    String(process.env.ELEVENLABS_API_KEY || '').trim() ||
-    String(process.env.CARTESIA_API_KEY || '').trim() ||
-    String(process.env.OPENAI_API_KEY || '').trim(),
+    elevenReady ||
+    cartesiaReady ||
+    openAiReady ||
+    sarvamReady,
   );
-  const voiceProviderPrimary = String(process.env.ELEVENLABS_API_KEY || '').trim()
-    ? 'elevenlabs'
-    : String(process.env.CARTESIA_API_KEY || '').trim()
-      ? 'cartesia'
-      : configs.gemini.apiKey
-        ? 'gemini_live'
-        : String(process.env.OPENAI_API_KEY || '').trim()
-          ? 'openai'
-          : 'device_tts';
+  const voiceProviderPrimary = configs.gemini.apiKey
+    ? 'gemini_live'
+    : openAiReady
+      ? 'openai_realtime'
+      : elevenReady
+        ? 'elevenlabs'
+        : cartesiaReady
+          ? 'cartesia'
+          : sarvamReady
+            ? 'sarvam'
+            : 'device_tts';
 
   return res.status(200).json({
     ok: true,
-    version: '1.3.0',
+    version: '2.0.0',
     voice_stt_ready: voiceSttReady,
     voice_live_ready: voiceLiveReady,
     voice_tts_cloud_ready: voiceTtsCloudReady,
     voice_provider_primary: voiceProviderPrimary,
+    voice_providers: {
+      gemini_live: Boolean(configs.gemini.apiKey),
+      gemini_tts: Boolean(configs.gemini.apiKey),
+      openai_realtime: openAiReady,
+      elevenlabs: elevenReady,
+      cartesia: cartesiaReady,
+      sarvam: sarvamReady,
+    },
     providers: {
       gemini: Boolean(configs.gemini.apiKey),
       groq: Boolean(configs.groq.apiKey),

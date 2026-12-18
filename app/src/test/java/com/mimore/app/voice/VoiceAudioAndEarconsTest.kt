@@ -4,7 +4,9 @@ import com.mimore.app.voice.audio.PcmWavUtil
 import com.mimore.app.voice.audio.VadDecision
 import com.mimore.app.voice.audio.VadEndpointTracker
 import com.mimore.app.voice.output.ProceduralEarcons
+import com.mimore.app.voice.output.StreamingAudioPlayer
 import com.mimore.app.voice.output.VoiceOutputEngine
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -79,5 +81,30 @@ class VoiceAudioAndEarconsTest {
     fun `sanitizeForSpeech removes markdown formatting and URLs`() {
         val dirty = "Done! Check **Zepto** `bread` at https://zepto.now/item123 right now."
         assertEquals("Done! Check Zepto bread at right now.", VoiceOutputEngine.sanitizeForSpeech(dirty))
+        assertEquals("Total 240 rupees is 240 rupees.", VoiceOutputEngine.formatForNaturalSpeech("Total ₹240 is ₹240."))
+    }
+
+    @Test
+    fun `alignEvenPcmChunk preserves odd trailing byte across streamed packets`() {
+        val (firstOut, firstPending) = StreamingAudioPlayer.alignEvenPcmChunk(byteArrayOf(10, 20, 30), 3, null)
+        assertArrayEquals(byteArrayOf(10, 20), firstOut)
+        assertEquals(30.toByte(), firstPending)
+
+        val (secondOut, secondPending) = StreamingAudioPlayer.alignEvenPcmChunk(byteArrayOf(40, 50, 60), 3, firstPending)
+        assertArrayEquals(byteArrayOf(30, 40, 50, 60), secondOut)
+        assertEquals(null, secondPending)
+    }
+
+    @Test
+    fun `splitForProgressiveStreaming keeps short replies single-chunk and splits long multi-sentence replies`() {
+        val shortReply = "Paradise biryani is 240 rupees on Zomato. Delivery is 25 minutes."
+        assertEquals(listOf(shortReply), VoiceOutputEngine.splitForProgressiveStreaming(shortReply, maxChars = 220))
+
+        val longReply = "First sentence gives the Zomato total and item breakdown for your lunch order. " +
+            "Second sentence compares Swiggy Instamart pricing and estimated arrival window. " +
+            "Third sentence confirms which store has free delivery right now in your area."
+        val parts = VoiceOutputEngine.splitForProgressiveStreaming(longReply, maxChars = 160)
+        assertTrue(parts.size >= 2)
+        assertEquals(longReply, parts.joinToString(" "))
     }
 }

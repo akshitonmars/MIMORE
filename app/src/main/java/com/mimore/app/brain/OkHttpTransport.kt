@@ -7,6 +7,8 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -18,7 +20,20 @@ class OkHttpTransport @Inject constructor() : HttpTransport {
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .build()
+
+    fun openWebSocket(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        listener: WebSocketListener,
+    ): WebSocket {
+        val builder = Request.Builder().url(url)
+        for ((key, value) in headers) {
+            builder.header(key, value)
+        }
+        return client.newWebSocket(builder.build(), listener)
+    }
 
     override suspend fun getJson(
         url: String,
@@ -124,6 +139,57 @@ class OkHttpTransport @Inject constructor() : HttpTransport {
                     errorText = response.body?.string().orEmpty(),
                 )
             }
+        }
+    }
+
+    override suspend fun openBinaryStream(
+        url: String,
+        headers: Map<String, String>,
+        jsonBody: String,
+    ): HttpStreamResult = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
+            .url(url)
+            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Content-Type", "application/json")
+
+        for ((key, value) in headers) {
+            builder.header(key, value)
+        }
+
+        val call = client.newCall(builder.build())
+        val response = call.execute()
+        val ct = response.header("Content-Type").orEmpty()
+        val provider = response.header("X-Mimore-Voice-Provider").orEmpty()
+        if (response.isSuccessful) {
+            val body = response.body
+            if (body == null) {
+                response.close()
+                HttpStreamResult(
+                    statusCode = 502,
+                    contentType = ct,
+                    voiceProvider = provider,
+                    errorText = "Empty streaming response body",
+                )
+            } else {
+                HttpStreamResult(
+                    statusCode = response.code,
+                    contentType = ct,
+                    voiceProvider = provider,
+                    stream = body.byteStream(),
+                    cancelAndClose = {
+                        runCatching { call.cancel() }
+                        runCatching { response.close() }
+                    },
+                )
+            }
+        } else {
+            val err = response.use { it.body?.string().orEmpty() }
+            HttpStreamResult(
+                statusCode = response.code,
+                contentType = ct,
+                voiceProvider = provider,
+                errorText = err,
+            )
         }
     }
 

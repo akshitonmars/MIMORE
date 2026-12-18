@@ -3,10 +3,19 @@ package com.mimore.app.ui.screens
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,11 +37,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.mimore.app.data.prefs.AppPreferencesState
+import com.mimore.app.data.prefs.VoiceProfile
 import com.mimore.app.ui.MimorePermissionsSnapshot
+import com.mimore.app.ui.components.MimorePaperBackdrop
+import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreColors
 import com.mimore.app.voice.wake.EnrollmentUiState
 import com.mimore.app.voice.wake.VoicePacksStatus
@@ -48,13 +61,14 @@ fun VoiceSettingsScreen(
     enrollment: EnrollmentUiState,
     packsStatus: VoicePacksStatus,
     wakeStatusText: String,
+    previewingProfile: VoiceProfile? = null,
     onClose: () -> Unit,
     onOpenOnboarding: () -> Unit,
     onRequestDefaultAssistant: () -> Unit,
     onRefreshPermissions: () -> Unit,
     onTestWakeWord: () -> Unit,
     onDeleteVoiceprint: () -> Unit,
-    onPreviewVoice: () -> Unit,
+    onPreviewVoice: (VoiceProfile) -> Unit,
     onTestAssistSheet: () -> Unit,
     onDownloadVoicePack: () -> Unit,
     onClearVoicePacks: () -> Unit,
@@ -67,15 +81,17 @@ fun VoiceSettingsScreen(
         onRefreshPermissions()
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MimoreColors.CanvasPaper)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        MimorePaperBackdrop(animated = true)
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
         item {
             Spacer(Modifier.height(10.dp))
             Row(
@@ -243,7 +259,11 @@ fun VoiceSettingsScreen(
                         }
                     }
 
-                    if (enrollment.testResultMessage.isNotBlank()) {
+                    AnimatedVisibility(
+                        visible = enrollment.testResultMessage.isNotBlank(),
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
                         Surface(color = MimoreColors.SurfaceWell, shape = RoundedCornerShape(10.dp)) {
                             Text(
                                 text = enrollment.testResultMessage,
@@ -257,40 +277,14 @@ fun VoiceSettingsScreen(
             }
         }
 
-        // Voice Style & Language
+        // Voice Personalities, Style & Language
         item {
             VoiceStyleControlsCard(
                 preferences = preferences,
+                previewingProfile = previewingProfile,
                 onUpdatePreferences = onUpdatePreferences,
                 onPreviewVoice = onPreviewVoice,
             )
-        }
-
-        // Cloud Neural Voice Adapter Option
-        item {
-            Surface(
-                color = MimoreColors.SurfaceCard,
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Cloud neural voice", style = MaterialTheme.typography.titleSmall, color = MimoreColors.InkPrimary)
-                        Text("Uses backend TTS when configured; falls back to device TTS", style = MaterialTheme.typography.bodySmall, color = MimoreColors.InkSecondary)
-                    }
-                    Switch(
-                        checked = preferences.cloudTtsEnabled,
-                        onCheckedChange = { checked -> onUpdatePreferences { it.copy(cloudTtsEnabled = checked) } },
-                        colors = SwitchDefaults.colors(checkedThumbColor = MimoreColors.SurfaceCard, checkedTrackColor = MimoreColors.InkPrimary),
-                    )
-                }
-            }
         }
 
         // Lock-Screen & Battery Controls
@@ -306,11 +300,15 @@ fun VoiceSettingsScreen(
 
         if (packsStatus.downloadedIds.isNotEmpty()) {
             item {
+                val clearInteraction = remember { MutableInteractionSource() }
                 OutlinedButton(
                     onClick = onClearVoicePacks,
+                    interactionSource = clearInteraction,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .springyPressScale(clearInteraction),
                 ) {
                     Text("Remove downloaded voice packs", style = MaterialTheme.typography.labelMedium, color = MimoreColors.InkSecondary)
                 }
@@ -318,5 +316,6 @@ fun VoiceSettingsScreen(
         }
 
         item { Spacer(Modifier.height(24.dp)) }
+        }
     }
 }

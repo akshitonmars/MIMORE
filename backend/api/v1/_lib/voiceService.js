@@ -4,15 +4,70 @@ const MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
 let cachedGeminiModels = { fetchedAtMs: 0, liveModels: [], ttsModels: [] };
 
 const VOICE_MAP_GEMINI = {
-  calm_female: 'Aoede',
+  aria: 'Sulafat',
+  calm_female: 'Sulafat',
+  rohan: 'Orus',
   warm_male: 'Orus',
-  crisp_neutral: 'Kore',
+  meera: 'Aoede',
   indian_english: 'Aoede',
+  kian: 'Puck',
+  noor: 'Vindemiatrix',
+  sage: 'Kore',
+  crisp_neutral: 'Kore',
 };
 
-export function resolveGeminiVoiceName(voiceProfile = 'calm_female') {
-  const key = String(voiceProfile || 'calm_female').trim().toLowerCase();
-  return VOICE_MAP_GEMINI[key] || 'Aoede';
+const VOICE_MAP_OPENAI = {
+  aria: 'marin',
+  calm_female: 'marin',
+  rohan: 'cedar',
+  warm_male: 'cedar',
+  meera: 'coral',
+  indian_english: 'coral',
+  kian: 'verse',
+  noor: 'sage',
+  sage: 'alloy',
+  crisp_neutral: 'alloy',
+};
+
+const VOICE_MAP_SARVAM = {
+  aria: 'anushka',
+  calm_female: 'anushka',
+  rohan: 'abhilash',
+  warm_male: 'abhilash',
+  meera: 'vidya',
+  indian_english: 'anushka',
+  kian: 'karun',
+  noor: 'manisha',
+  sage: 'manisha',
+  crisp_neutral: 'manisha',
+};
+
+export function resolveGeminiVoiceName(voiceProfile = 'aria') {
+  const key = String(voiceProfile || 'aria').trim().toLowerCase();
+  return VOICE_MAP_GEMINI[key] || 'Sulafat';
+}
+
+export function resolveOpenAiVoiceName(voiceProfile = 'aria') {
+  const key = String(voiceProfile || 'aria').trim().toLowerCase();
+  return VOICE_MAP_OPENAI[key] || 'marin';
+}
+
+export function resolveLanguageCode(voiceProfile = 'aria', languageStyle = 'english') {
+  const style = String(languageStyle || 'english').trim().toLowerCase();
+  const profile = String(voiceProfile || 'aria').trim().toLowerCase();
+  if (style === 'hindi') return 'hi-IN';
+  if ((profile === 'crisp_neutral' || profile === 'sage') && style === 'english') return 'en-US';
+  return 'en-IN';
+}
+
+export function formatTextForNaturalSpeech(rawText) {
+  return String(rawText || '')
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/[*_`~#>\[\]]+/g, ' ')
+    .replace(/₹\s*(\d+(?:,\d+)*(?:\.\d+)?)/g, '$1 rupees')
+    .replace(/\bRs\.?\s*(\d+(?:,\d+)*(?:\.\d+)?)/gi, '$1 rupees')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function buildVoiceSystemInstruction({
@@ -20,36 +75,43 @@ export function buildVoiceSystemInstruction({
   languageStyle = 'english',
   isDeviceLocked = false,
   libraryHints = [],
+  conversationHistory = [],
 } = {}) {
   const personaGuidance = voicePersona === 'sharp_brief'
     ? 'Be ultra-concise (under 15 words when simple), direct, crisp, zero filler.'
     : voicePersona === 'quiet_mode'
       ? 'Keep spoken replies ultra-short and restrained unless the user asks for details.'
-      : 'Speak like a calm, sharp, confident human friend—warm, grounded, natural cadence with contractions, zero robotic filler or announcer cheeriness.';
+      : 'Speak like a calm, sharp, confident human companion—warm, grounded, conversational pacing with natural pauses and contractions. Never sound like an announcer or robotic text reader.';
 
   const langGuidance = languageStyle === 'hindi'
     ? 'Speak naturally in conversational Hindi.'
     : languageStyle === 'hinglish'
-      ? 'Match the user smoothly across neutral Indian English and natural conversational Hinglish code-switching.'
-      : 'Speak in natural, clear, neutral Indian English.';
+      ? 'Match the user fluidly across neutral Indian English and natural conversational Hinglish code-switching.'
+      : 'Speak in clear, natural, modern, neutral Indian English with authentic phrasing and emphasis. Never stereotype or overuse "Namaste" unless the user greets in Hindi.';
 
   const lockNote = isDeviceLocked
-    ? 'The phone screen is currently locked. For questions, summaries, notifications, or math/facts, answer directly aloud. Only if an app UI needs tapping/opening (e.g. Zomato, Zepto, Gallery, Settings UI), call run_phone_task and say briefly that unlocking is needed.'
+    ? 'The phone screen is currently locked. For questions, summaries, notifications, or math/facts, answer directly aloud. Only if an app UI needs tapping or opening (e.g. Zomato, Zepto, Gallery, Settings UI), invoke run_phone_task and say briefly that unlocking is needed.'
     : 'The phone is unlocked and ready for direct cross-app actions via run_phone_task.';
 
   const hintsBlock = Array.isArray(libraryHints) && libraryHints.length > 0
     ? `\nRecent saved Mimore Memory notes:\n${libraryHints.slice(0, 6).map((h) => `- ${h.title}: ${h.content}`).join('\n')}`
     : '';
 
+  const historyBlock = Array.isArray(conversationHistory) && conversationHistory.length > 0
+    ? `\nPrior conversation context:\n${conversationHistory.slice(-6).map((t) => `${String(t.role || 'user').toUpperCase()}: ${String(t.text || '').trim()}`).join('\n')}`
+    : '';
+
   return [
-    'You are Mimore, a native Android AI voice assistant.',
+    'You are Mimore, a world-class native Android voice assistant.',
     personaGuidance,
     langGuidance,
-    'Pronounce prices, times, Indian names, and tech terms cleanly. Never read markdown syntax, URLs, bullet symbols, or emojis.',
-    'Do not use repetitive AI openers like "Sure, I would be happy to help" or "Here is what I found". Jump straight into the natural answer.',
-    'When the user asks you to open an app, tap/search inside an app, find a PDF, change phone settings, or message someone on the phone, immediately invoke the run_phone_task tool with a clear one-sentence goal.',
+    'Pronounce Indian names, places, rupee prices, times, and tech terms naturally. Never read markdown syntax, URLs, bullet symbols, or emojis.',
+    'Do not use repetitive AI openers like "Sure, I would be happy to help", "Of course!", or "Here is what I found". Jump straight into the natural response.',
+    'Remember prior turns in this conversation so follow-ups work seamlessly without repeating context.',
+    'When the user asks you to open an app, tap or search inside an app, find a PDF, change phone settings, or message someone on the phone, immediately invoke run_phone_task with a clear one-sentence goal and give a brief natural acknowledgment.',
     lockNote,
     hintsBlock,
+    historyBlock,
   ].filter(Boolean).join('\n');
 }
 
@@ -216,6 +278,26 @@ export async function transcribeVoiceAudio(
   };
 }
 
+function defaultGeminiLiveModels(env = process.env) {
+  return [
+    String(env.GEMINI_LIVE_MODEL || '').trim(),
+    'models/gemini-4-live',
+    'models/gemini-3.1-flash-live-preview',
+    'models/gemini-2.5-flash-native-audio-latest',
+    'models/gemini-2.5-flash-native-audio-preview-12-2025',
+  ].filter(Boolean);
+}
+
+function defaultGeminiTtsModels(env = process.env) {
+  return [
+    String(env.GEMINI_TTS_MODEL || '').trim(),
+    'models/gemini-3.8-flash-tts',
+    'models/gemini-3.8-flash-lite-tts',
+    'models/gemini-2.5-flash-preview-tts',
+    'models/gemini-2.5-pro-preview-tts',
+  ].filter(Boolean);
+}
+
 export async function discoverGeminiVoiceModels({ env = process.env, fetchImpl = fetch, nowFn = () => Date.now() } = {}) {
   const apiKey = String(env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return { liveModels: [], ttsModels: [] };
@@ -225,26 +307,13 @@ export async function discoverGeminiVoiceModels({ env = process.env, fetchImpl =
     return cachedGeminiModels;
   }
 
-  const fallbackLive = [
-    String(env.GEMINI_LIVE_MODEL || '').trim(),
-    'models/gemini-2.5-flash-native-audio-preview-12-2025',
-    'models/gemini-2.5-flash-native-audio-preview-09-2025',
-    'models/gemini-live-2.5-flash-preview',
-    'models/gemini-3.8-live',
-    'models/gemini-4-live',
-  ].filter(Boolean);
-
-  const fallbackTts = [
-    String(env.GEMINI_TTS_MODEL || '').trim(),
-    'models/gemini-2.5-flash-preview-tts',
-    'models/gemini-2.5-pro-preview-tts',
-    'models/gemini-2.5-flash',
-  ].filter(Boolean);
+  const fallbackLive = defaultGeminiLiveModels(env);
+  const fallbackTts = defaultGeminiTtsModels(env);
 
   try {
     const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${encodeURIComponent(apiKey)}`, {
       method: 'GET',
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(4500),
     });
     if (!res.ok) {
       return { liveModels: fallbackLive, ttsModels: fallbackTts };
@@ -252,18 +321,38 @@ export async function discoverGeminiVoiceModels({ env = process.env, fetchImpl =
     const data = await res.json();
     const models = Array.isArray(data?.models) ? data.models : [];
 
+    const scoreLive = (n) => {
+      if (/transcribe/i.test(n)) return -10;
+      let s = 0;
+      if (n.includes('gemini-4-live')) s += 12;
+      if (n.includes('3.8-live')) s += 10;
+      if (n.includes('3.1-flash-live')) s += 8;
+      if (n.includes('native-audio-latest')) s += 6;
+      if (n.includes('native-audio')) s += 3;
+      if (n.includes('live')) s += 2;
+      return s;
+    };
+
     const bidi = models
       .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('bidiGenerateContent'))
       .map((m) => m.name)
-      .sort((a, b) => {
-        const score = (n) => (n.includes('3.1-flash-live') ? 5 : 0) + (n.includes('native-audio-latest') ? 4 : 0) + (n.includes('native-audio') ? 2 : 0) + (n.includes('live') ? 2 : 0);
-        return score(b) - score(a);
-      });
+      .filter((n) => !/transcribe/i.test(n))
+      .sort((a, b) => scoreLive(b) - scoreLive(a));
+
+    const scoreTts = (n) => {
+      let s = 0;
+      if (n.includes('3.8-flash-tts')) s += 12;
+      if (n.includes('3.8-flash-lite-tts')) s += 9;
+      if (n.includes('2.5-flash-preview-tts')) s += 6;
+      if (n.includes('2.5-pro-preview-tts')) s += 4;
+      if (n.includes('flash') && !n.includes('lite')) s += 2;
+      return s;
+    };
 
     const tts = models
       .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent') && /tts/i.test(m.name))
       .map((m) => m.name)
-      .sort((a, b) => (a.includes('flash') ? -1 : b.includes('flash') ? 1 : 0));
+      .sort((a, b) => scoreTts(b) - scoreTts(a));
 
     const discovered = {
       fetchedAtMs: now,
@@ -279,30 +368,8 @@ export async function discoverGeminiVoiceModels({ env = process.env, fetchImpl =
   }
 }
 
-export async function createGeminiLiveSession(
-  { voiceProfile = 'calm_female', voicePersona = 'warm_friend', languageStyle = 'english', isDeviceLocked = false, libraryHints = [] } = {},
-  { env = process.env, fetchImpl = fetch, nowFn = () => Date.now() } = {},
-) {
-  const apiKey = String(env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) {
-    return { ok: false, statusCode: 501, error: 'GEMINI_API_KEY is not configured for Live Voice.' };
-  }
-
-  const { liveModels } = await discoverGeminiVoiceModels({ env, fetchImpl, nowFn });
-  const targetModel = liveModels[0] || 'models/gemini-2.5-flash-native-audio-preview-12-2025';
-  const voiceName = resolveGeminiVoiceName(voiceProfile);
-  const now = nowFn();
-  const expireTime = new Date(now + 20 * 60 * 1000).toISOString();
-  const newSessionExpireTime = new Date(now + 2 * 60 * 1000).toISOString();
-
-  const systemInstructionText = buildVoiceSystemInstruction({
-    voicePersona,
-    languageStyle,
-    isDeviceLocked,
-    libraryHints,
-  });
-
-  const liveTools = [
+function buildMimoreLiveTools() {
+  return [
     {
       functionDeclarations: [
         {
@@ -324,14 +391,83 @@ export async function createGeminiLiveSession(
       ],
     },
   ];
+}
 
-  const tryCreateToken = async (includeFullSetupConstraint, includeBasicConstraint) => {
+export async function createGeminiLiveSession(
+  {
+    voiceProfile = 'calm_female',
+    voicePersona = 'warm_friend',
+    languageStyle = 'english',
+    isDeviceLocked = false,
+    libraryHints = [],
+    conversationHistory = [],
+  } = {},
+  { env = process.env, fetchImpl = fetch, nowFn = () => Date.now() } = {},
+) {
+  const apiKey = String(env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    return { ok: false, statusCode: 501, error: 'GEMINI_API_KEY is not configured for Live Voice.' };
+  }
+
+  const fastCandidates = defaultGeminiLiveModels(env);
+  const liveModels = (env === process.env && cachedGeminiModels.fetchedAtMs > 0 && cachedGeminiModels.liveModels.length > 0)
+    ? Array.from(new Set([...cachedGeminiModels.liveModels, ...fastCandidates]))
+    : (env === process.env ? fastCandidates : (await discoverGeminiVoiceModels({ env, fetchImpl, nowFn })).liveModels);
+  const targetModel = liveModels[0] || 'models/gemini-4-live';
+  const voiceName = resolveGeminiVoiceName(voiceProfile);
+  const languageCode = resolveLanguageCode(voiceProfile, languageStyle);
+  const now = nowFn();
+  const expireTime = new Date(now + 20 * 60 * 1000).toISOString();
+  const newSessionExpireTime = new Date(now + 2 * 60 * 1000).toISOString();
+
+  const systemInstructionText = buildVoiceSystemInstruction({
+    voicePersona,
+    languageStyle,
+    isDeviceLocked,
+    libraryHints,
+    conversationHistory,
+  });
+
+  const liveTools = buildMimoreLiveTools();
+  const thinkingConfig = targetModel.includes('2.5')
+    ? { thinkingBudget: 0 }
+    : { thinkingLevel: 'minimal' };
+
+  const tryCreateToken = async (mode) => {
     const payload = {
       uses: 1,
       expireTime,
       newSessionExpireTime,
     };
-    if (includeFullSetupConstraint) {
+    if (mode === 'full') {
+      payload.bidiGenerateContentSetup = {
+        model: targetModel,
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: { prebuiltVoiceConfig: { voiceName } },
+            languageCode,
+          },
+          thinkingConfig,
+        },
+        realtimeInputConfig: {
+          automaticActivityDetection: {
+            disabled: false,
+            startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+            endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+            prefixPaddingMs: 120,
+            silenceDurationMs: 480,
+          },
+          activityHandling: 'START_OF_ACTIVITY_INTERRUPTS',
+        },
+        sessionResumption: {},
+        contextWindowCompression: { slidingWindow: {} },
+        systemInstruction: { parts: [{ text: systemInstructionText }] },
+        tools: liveTools,
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+      };
+    } else if (mode === 'compat') {
       payload.bidiGenerateContentSetup = {
         model: targetModel,
         generationConfig: {
@@ -341,12 +477,14 @@ export async function createGeminiLiveSession(
           },
           ...(targetModel.includes('2.5') ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
         },
+        sessionResumption: {},
+        contextWindowCompression: { slidingWindow: {} },
         systemInstruction: { parts: [{ text: systemInstructionText }] },
         tools: liveTools,
         inputAudioTranscription: {},
         outputAudioTranscription: {},
       };
-    } else if (includeBasicConstraint) {
+    } else if (mode === 'basic') {
       payload.bidiGenerateContentSetup = {
         model: targetModel,
         generationConfig: {
@@ -365,16 +503,15 @@ export async function createGeminiLiveSession(
     });
   };
 
-  let res = await tryCreateToken(true, false);
+  const modes = ['full', 'compat', 'basic', 'unconstrained'];
+  let res = null;
   let usedConstraintLevel = 'full';
-  if (!res.ok && res.status === 400) {
-    res = await tryCreateToken(false, true);
-    usedConstraintLevel = 'basic';
+  for (const mode of modes) {
+    usedConstraintLevel = mode;
+    res = await tryCreateToken(mode);
+    if (res.ok || res.status !== 400) break;
   }
-  if (!res.ok && res.status === 400) {
-    res = await tryCreateToken(false, false);
-    usedConstraintLevel = 'unconstrained';
-  }
+
   if (!res.ok) {
     const errText = await res.text();
     return {
@@ -403,6 +540,7 @@ export async function createGeminiLiveSession(
       model: targetModel,
       alternate_models: liveModels.slice(0, 4),
       voice_name: voiceName,
+      language_code: languageCode,
       websocket_url: wsEndpoint,
       ephemeral_token: tokenName,
       constrained: usedConstraintLevel !== 'unconstrained',
@@ -413,6 +551,156 @@ export async function createGeminiLiveSession(
       tools: liveTools,
       system_instruction: systemInstructionText,
     },
+  };
+}
+
+export async function createOpenAiRealtimeSession(
+  {
+    voiceProfile = 'calm_female',
+    voicePersona = 'warm_friend',
+    languageStyle = 'english',
+    isDeviceLocked = false,
+    libraryHints = [],
+    conversationHistory = [],
+  } = {},
+  { env = process.env, fetchImpl = fetch, nowFn = () => Date.now() } = {},
+) {
+  const apiKey = String(env.OPENAI_API_KEY || '').trim();
+  if (!apiKey) {
+    return { ok: false, statusCode: 501, error: 'OPENAI_API_KEY is not configured for OpenAI Realtime.' };
+  }
+
+  const model = String(env.OPENAI_REALTIME_MODEL || 'gpt-realtime-2.1').trim();
+  const voiceName = resolveOpenAiVoiceName(voiceProfile);
+  const systemInstructionText = buildVoiceSystemInstruction({
+    voicePersona,
+    languageStyle,
+    isDeviceLocked,
+    libraryHints,
+    conversationHistory,
+  });
+
+  const openAiTools = [
+    {
+      type: 'function',
+      name: 'run_phone_task',
+      description: 'Execute a real action on the Android phone (open apps, search prices/items, send messages, change settings, find local files).',
+      parameters: {
+        type: 'object',
+        properties: {
+          goal: { type: 'string', description: 'Clear user goal to perform on the phone' },
+        },
+        required: ['goal'],
+      },
+    },
+    {
+      type: 'function',
+      name: 'stop_current_task',
+      description: 'Immediately stop any currently running background Mimore automation task.',
+      parameters: { type: 'object', properties: {} },
+    },
+  ];
+
+  const res = await fetchImpl('https://api.openai.com/v1/realtime/client_secrets', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    signal: AbortSignal.timeout(7000),
+    body: JSON.stringify({
+      session: {
+        type: 'realtime',
+        model,
+        instructions: systemInstructionText,
+        audio: {
+          input: {
+            format: { type: 'audio/pcm', rate: 24000 },
+            turn_detection: {
+              type: 'semantic_vad',
+              eagerness: 'medium',
+              create_response: true,
+              interrupt_response: true,
+            },
+          },
+          output: {
+            format: { type: 'audio/pcm', rate: 24000 },
+            voice: voiceName,
+          },
+        },
+        tools: openAiTools,
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    return {
+      ok: false,
+      statusCode: res.status === 401 || res.status === 403 ? 502 : res.status,
+      error: `OpenAI Realtime client_secrets error (${res.status}): ${errText.slice(0, 220)}`,
+    };
+  }
+
+  const data = await res.json();
+  const value = String(data?.value || '').trim();
+  if (!value) {
+    return { ok: false, statusCode: 502, error: 'OpenAI client_secrets returned empty token value.' };
+  }
+
+  const expiresAtIso = data?.expires_at
+    ? new Date(Number(data.expires_at) * 1000).toISOString()
+    : new Date(nowFn() + 10 * 60 * 1000).toISOString();
+
+  return {
+    ok: true,
+    statusCode: 200,
+    body: {
+      provider: 'openai_realtime',
+      model,
+      alternate_models: ['gpt-realtime-2.1', 'gpt-realtime-2.1-mini'],
+      voice_name: voiceName,
+      language_code: resolveLanguageCode(voiceProfile, languageStyle),
+      websocket_url: `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`,
+      ephemeral_token: value,
+      constrained: true,
+      constraint_level: 'session',
+      expires_at: expiresAtIso,
+      sample_rate_in: 24000,
+      sample_rate_out: 24000,
+      tools: buildMimoreLiveTools(),
+      system_instruction: systemInstructionText,
+    },
+  };
+}
+
+export async function createLiveVoiceSession(
+  params = {},
+  { env = process.env, fetchImpl = fetch, nowFn = () => Date.now() } = {},
+) {
+  const requested = String(params.voiceProvider || env.VOICE_LIVE_PROVIDER || 'auto').trim().toLowerCase();
+  const order = requested === 'openai_realtime'
+    ? ['openai_realtime', 'gemini_live']
+    : ['gemini_live', 'openai_realtime'];
+
+  let lastError = null;
+  for (const id of order) {
+    if (id === 'gemini_live' && String(env.GEMINI_API_KEY || '').trim()) {
+      const res = await createGeminiLiveSession(params, { env, fetchImpl, nowFn });
+      if (res.ok) return res;
+      lastError = res;
+    }
+    if (id === 'openai_realtime' && String(env.OPENAI_API_KEY || '').trim()) {
+      const res = await createOpenAiRealtimeSession(params, { env, fetchImpl, nowFn });
+      if (res.ok) return res;
+      lastError = res;
+    }
+  }
+
+  return lastError || {
+    ok: false,
+    statusCode: 501,
+    error: 'No Live Voice provider key is configured on the server.',
   };
 }
 
@@ -434,95 +722,169 @@ function wrapPcm16AsWav(pcmBuf, sampleRate = 24000) {
   return Buffer.concat([header, pcmBuf]);
 }
 
-async function synthesizeWithGeminiTts({ cleanText, voiceProfile, languageStyle, env, fetchImpl }) {
-  const apiKey = String(env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) return null;
-
-  const { ttsModels } = await discoverGeminiVoiceModels({ env, fetchImpl });
-  const voiceName = resolveGeminiVoiceName(voiceProfile);
+function buildGeminiTtsContent({ cleanText, voicePersona, languageStyle, includeMetadata = true }) {
   const langLabel = languageStyle === 'hindi'
     ? 'natural conversational Hindi'
     : languageStyle === 'hinglish'
       ? 'natural Indian English and conversational Hinglish'
-      : 'warm, clear neutral Indian English';
+      : 'warm, clear, neutral Indian English';
+  const styleLabel = voicePersona === 'sharp_brief'
+    ? 'crisp, direct, confident, conversational'
+    : 'calm, warm, confident human companion, natural conversational pacing and emphasis';
 
-  const styledPrompt = `Speak naturally in ${langLabel}, with conversational pacing and crisp enunciation (avoid robotic announcements): ${cleanText}`;
+  const part = { text: cleanText };
+  if (includeMetadata) {
+    part.speech_metadata = {
+      speaker: 'Mimore',
+      style: `${styleLabel} in ${langLabel}`,
+    };
+  }
+  return [{ role: 'user', parts: [part] }];
+}
 
-  for (const modelPath of ttsModels.slice(0, 3)) {
-    const cleanModel = modelPath.replace(/^models\//, '');
-    const res = await fetchImpl(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(12000),
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: styledPrompt }] }],
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName },
+async function getFastGeminiTtsCandidates({ env, fetchImpl }) {
+  const defaults = defaultGeminiTtsModels(env);
+  if (cachedGeminiModels.fetchedAtMs > 0 && cachedGeminiModels.ttsModels.length > 0 && env === process.env) {
+    return Array.from(new Set([...cachedGeminiModels.ttsModels, ...defaults]));
+  }
+  return defaults;
+}
+
+async function synthesizeWithGeminiTts({ cleanText, voiceProfile, voicePersona, languageStyle, env, fetchImpl }) {
+  const apiKey = String(env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+
+  const voiceName = resolveGeminiVoiceName(voiceProfile);
+  let candidates = await getFastGeminiTtsCandidates({ env, fetchImpl });
+
+  const attemptModels = async (modelList) => {
+    for (const modelPath of modelList.slice(0, 3)) {
+      const cleanModel = modelPath.replace(/^models\//, '');
+      const useMetadata = cleanModel.includes('3.8') || cleanModel.includes('4');
+      let res = await fetchImpl(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify({
+            contents: buildGeminiTtsContent({ cleanText, voicePersona, languageStyle, includeMetadata: useMetadata }),
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
               },
             },
+          }),
+        },
+      );
+      if (!res.ok && res.status === 400 && useMetadata) {
+        res = await fetchImpl(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(12000),
+            body: JSON.stringify({
+              contents: buildGeminiTtsContent({ cleanText, voicePersona, languageStyle, includeMetadata: false }),
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName },
+                  },
+                },
+              },
+            }),
           },
-        }),
-      },
-    );
-    if (!res.ok) continue;
-    const data = await res.json();
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const pcmChunks = [];
-    let sampleRate = 24000;
-    for (const part of parts) {
-      const inline = part?.inlineData || part?.inline_data;
-      if (inline?.data) {
-        const mime = String(inline.mimeType || inline.mime_type || '');
-        const rateMatch = mime.match(/rate=(\d+)/i);
-        if (rateMatch) sampleRate = Number(rateMatch[1]) || 24000;
-        pcmChunks.push(Buffer.from(inline.data, 'base64'));
+        );
+      }
+      if (!res.ok) continue;
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const pcmChunks = [];
+      let sampleRate = 24000;
+      for (const part of parts) {
+        const inline = part?.inlineData || part?.inline_data;
+        if (inline?.data) {
+          const mime = String(inline.mimeType || inline.mime_type || '');
+          const rateMatch = mime.match(/rate=(\d+)/i);
+          if (rateMatch) sampleRate = Number(rateMatch[1]) || 24000;
+          pcmChunks.push(Buffer.from(inline.data, 'base64'));
+        }
+      }
+      if (pcmChunks.length > 0) {
+        const rawPcm = Buffer.concat(pcmChunks);
+        return {
+          ok: true,
+          statusCode: 200,
+          provider: `gemini_tts (${cleanModel}:${voiceName})`,
+          contentType: 'audio/wav',
+          audioBuffer: wrapPcm16AsWav(rawPcm, sampleRate),
+        };
       }
     }
-    if (pcmChunks.length > 0) {
-      const rawPcm = Buffer.concat(pcmChunks);
-      return {
-        ok: true,
-        statusCode: 200,
-        provider: `gemini_tts (${cleanModel}:${voiceName})`,
-        contentType: 'audio/wav',
-        audioBuffer: wrapPcm16AsWav(rawPcm, sampleRate),
-      };
-    }
+    return null;
+  };
+
+  const direct = await attemptModels(candidates);
+  if (direct) return direct;
+
+  const discovered = await discoverGeminiVoiceModels({ env, fetchImpl });
+  if (discovered.ttsModels.length > 0) {
+    return attemptModels(discovered.ttsModels);
   }
   return null;
 }
 
+function normalizeProviderAlias(rawProvider) {
+  const p = String(rawProvider || 'auto').trim().toLowerCase();
+  if (p === 'gemini' || p === 'gemini_live' || p === 'gemini_tts') return 'gemini';
+  if (p === 'openai' || p === 'openai_realtime' || p === 'openai_tts') return 'openai';
+  if (p === 'elevenlabs' || p === 'cartesia' || p === 'sarvam') return p;
+  return 'auto';
+}
+
 export async function synthesizeCloudSpeech(
-  { text, voiceProfile = 'calm_female', speechRate = 1.0, languageStyle = 'english' },
+  { text, voiceProfile = 'calm_female', voicePersona = 'warm_friend', speechRate = 1.0, languageStyle = 'english', voiceProvider = 'auto' },
   { env = process.env, fetchImpl = fetch } = {},
 ) {
-  const cleanText = String(text || '').trim();
+  const cleanText = formatTextForNaturalSpeech(text);
   if (!cleanText) {
     return { ok: false, statusCode: 400, error: 'Missing text' };
   }
 
-  const preferred = String(env.VOICE_TTS_PROVIDER || 'auto').trim().toLowerCase();
+  const preferred = normalizeProviderAlias(
+    voiceProvider && voiceProvider !== 'auto' ? voiceProvider : (env.VOICE_TTS_PROVIDER || 'auto'),
+  );
   const elevenKey = String(env.ELEVENLABS_API_KEY || '').trim();
   const cartesiaKey = String(env.CARTESIA_API_KEY || '').trim();
   const openAiKey = String(env.OPENAI_API_KEY || '').trim();
+  const sarvamKey = String(env.SARVAM_API_KEY || '').trim();
   const geminiKey = String(env.GEMINI_API_KEY || '').trim();
 
   const tryProvider = async (id) => {
     if (id === 'elevenlabs' && elevenKey) {
-      const voiceId = String(env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM').trim();
-      const modelId = String(env.ELEVENLABS_TTS_MODEL || 'eleven_flash_v2_5').trim();
+      const isMale = voiceProfile === 'warm_male' || voiceProfile === 'rohan' || voiceProfile === 'kian';
+      const voiceId = String(
+        isMale
+          ? (env.ELEVENLABS_VOICE_MALE || env.ELEVENLABS_VOICE_ID || 'pNInz6obpgDQGcFmaJgB')
+          : (env.ELEVENLABS_VOICE_FEMALE || env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM'),
+      ).trim();
+      const modelId = String(env.ELEVENLABS_TTS_MODEL || 'eleven_v4_turbo').trim();
       const res = await fetchImpl(
-        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?optimize_streaming_latency=3&output_format=pcm_24000`,
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?optimize_streaming_latency=4&output_format=pcm_24000`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'xi-api-key': elevenKey },
           signal: AbortSignal.timeout(10000),
-          body: JSON.stringify({ text: cleanText, model_id: modelId }),
+          body: JSON.stringify({
+            text: cleanText,
+            model_id: modelId,
+            voice_settings: { stability: 0.48, similarity_boost: 0.78, style: 0.25, speed: Math.max(0.8, Math.min(1.25, Number(speechRate) || 1.0)) },
+          }),
         },
       );
       if (res.ok) {
@@ -539,18 +901,19 @@ export async function synthesizeCloudSpeech(
 
     if (id === 'cartesia' && cartesiaKey) {
       const voiceId = String(env.CARTESIA_VOICE_ID || 'a0e99841-438c-4a64-b679-ae501e7d6091').trim();
-      const modelId = String(env.CARTESIA_MODEL || 'sonic-3').trim();
+      const modelId = String(env.CARTESIA_MODEL || 'sonic-3.6').trim();
       const res = await fetchImpl('https://api.cartesia.ai/tts/bytes', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-API-Key': cartesiaKey,
-          'Cartesia-Version': '2024-06-10',
+          'Cartesia-Version': '2025-04-16',
         },
         signal: AbortSignal.timeout(10000),
         body: JSON.stringify({
           model_id: modelId,
           transcript: cleanText,
+          language: languageStyle === 'hindi' ? 'hi' : 'en',
           voice: { mode: 'id', id: voiceId },
           output_format: { container: 'raw', encoding: 'pcm_s16le', sample_rate: 24000 },
         }),
@@ -567,8 +930,44 @@ export async function synthesizeCloudSpeech(
       }
     }
 
+    if (id === 'sarvam' && sarvamKey) {
+      const speaker = VOICE_MAP_SARVAM[voiceProfile] || 'anushka';
+      const targetLang = languageStyle === 'hindi' ? 'hi-IN' : 'en-IN';
+      const res = await fetchImpl('https://api.sarvam.ai/text-to-speech', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'api-subscription-key': sarvamKey,
+        },
+        signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({
+          text: cleanText,
+          target_language_code: targetLang,
+          speaker,
+          model: String(env.SARVAM_TTS_MODEL || 'bulbul:v4-flash').trim(),
+          speech_sample_rate: 24000,
+          output_audio_codec: 'wav',
+          pace: Math.max(0.75, Math.min(1.5, Number(speechRate) || 1.0)),
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const b64 = Array.isArray(data?.audios) ? data.audios[0] : null;
+        if (b64) {
+          return {
+            ok: true,
+            statusCode: 200,
+            provider: `sarvam (${speaker})`,
+            contentType: 'audio/wav',
+            audioBuffer: Buffer.from(b64, 'base64'),
+          };
+        }
+      }
+    }
+
     if (id === 'openai' && openAiKey) {
-      const voice = voiceProfile.includes('male') ? 'onyx' : 'nova';
+      const isMale = voiceProfile.includes('male') || voiceProfile === 'rohan' || voiceProfile === 'kian';
+      const voice = isMale ? 'onyx' : resolveOpenAiVoiceName(voiceProfile);
       const res = await fetchImpl('https://api.openai.com/v1/audio/speech', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openAiKey}` },
@@ -577,6 +976,7 @@ export async function synthesizeCloudSpeech(
           model: String(env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts').trim(),
           voice,
           input: cleanText,
+          instructions: 'Speak like a calm, confident, warm companion with natural pauses and conversational rhythm.',
           response_format: 'mp3',
           speed: Math.max(0.75, Math.min(1.5, Number(speechRate) || 1.0)),
         }),
@@ -586,7 +986,7 @@ export async function synthesizeCloudSpeech(
         return {
           ok: true,
           statusCode: 200,
-          provider: 'openai (gpt-4o-mini-tts)',
+          provider: `openai (${voice})`,
           contentType: 'audio/mpeg',
           audioBuffer: buf,
         };
@@ -594,14 +994,15 @@ export async function synthesizeCloudSpeech(
     }
 
     if (id === 'gemini' && geminiKey) {
-      return synthesizeWithGeminiTts({ cleanText, voiceProfile, languageStyle, env, fetchImpl });
+      return synthesizeWithGeminiTts({ cleanText, voiceProfile, voicePersona, languageStyle, env, fetchImpl });
     }
     return null;
   };
 
+  const baseOrder = ['elevenlabs', 'cartesia', 'gemini', 'sarvam', 'openai'];
   const order = preferred !== 'auto'
-    ? [preferred, 'elevenlabs', 'cartesia', 'gemini', 'openai'].filter((v, i, a) => a.indexOf(v) === i)
-    : ['elevenlabs', 'cartesia', 'gemini', 'openai'];
+    ? [preferred, ...baseOrder.filter((v) => v !== preferred)]
+    : baseOrder;
 
   for (const id of order) {
     try {
@@ -619,139 +1020,234 @@ export async function synthesizeCloudSpeech(
   };
 }
 
+async function pumpEvenPcmStream(reader, onPcmChunk) {
+  let residual = null;
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.length > 0) {
+      let buf = Buffer.from(value);
+      if (residual) {
+        buf = Buffer.concat([residual, buf]);
+        residual = null;
+      }
+      if (buf.length % 2 === 1) {
+        residual = buf.subarray(buf.length - 1);
+        buf = buf.subarray(0, buf.length - 1);
+      }
+      if (buf.length > 0) {
+        totalBytes += buf.length;
+        onPcmChunk(buf);
+      }
+    }
+  }
+  return totalBytes;
+}
+
 /**
- * Low-latency progressive PCM streaming (24kHz, 16-bit LE mono) via ElevenLabs or Gemini SSE.
- * Calls onPcmChunk(Buffer) immediately as audio chunks arrive so Android AudioTrack starts
- * playing without waiting for the entire sentence to finish generating.
+ * Low-latency progressive PCM streaming (24kHz, 16-bit LE mono) across
+ * ElevenLabs, Cartesia Sonic 3.6, Gemini 3.8 Flash TTS SSE, OpenAI PCM, and Sarvam fallback.
  */
 export async function synthesizeCloudSpeechStream(
-  { text, voiceProfile = 'calm_female', speechRate = 1.0, languageStyle = 'english', onPcmChunk, onMeta },
+  { text, voiceProfile = 'calm_female', voicePersona = 'warm_friend', speechRate = 1.0, languageStyle = 'english', voiceProvider = 'auto', onPcmChunk, onMeta },
   { env = process.env, fetchImpl = fetch } = {},
 ) {
-  const cleanText = String(text || '').trim();
+  const cleanText = formatTextForNaturalSpeech(text);
   if (!cleanText) {
     return { ok: false, statusCode: 400, error: 'Missing text' };
   }
 
+  const preferred = normalizeProviderAlias(
+    voiceProvider && voiceProvider !== 'auto' ? voiceProvider : (env.VOICE_TTS_PROVIDER || 'auto'),
+  );
   const elevenKey = String(env.ELEVENLABS_API_KEY || '').trim();
-  const preferred = String(env.VOICE_TTS_PROVIDER || 'auto').trim().toLowerCase();
+  const cartesiaKey = String(env.CARTESIA_API_KEY || '').trim();
+  const openAiKey = String(env.OPENAI_API_KEY || '').trim();
+  const geminiKey = String(env.GEMINI_API_KEY || '').trim();
 
-  if (elevenKey && (preferred === 'auto' || preferred === 'elevenlabs')) {
-    const voiceId = String(env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM').trim();
-    const modelId = String(env.ELEVENLABS_TTS_MODEL || 'eleven_flash_v2_5').trim();
-    const res = await fetchImpl(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?optimize_streaming_latency=4&output_format=pcm_24000`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'xi-api-key': elevenKey },
-        signal: AbortSignal.timeout(15000),
-        body: JSON.stringify({ text: cleanText, model_id: modelId }),
-      },
-    );
-    if (res.ok && res.body) {
-      onMeta?.({ provider: `elevenlabs (${modelId})`, sampleRate: 24000 });
-      const reader = res.body.getReader();
-      let residual = null;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.length > 0) {
-          let buf = Buffer.from(value);
-          if (residual) {
-            buf = Buffer.concat([residual, buf]);
-            residual = null;
-          }
-          if (buf.length % 2 === 1) {
-            residual = buf.subarray(buf.length - 1);
-            buf = buf.subarray(0, buf.length - 1);
-          }
-          if (buf.length > 0) onPcmChunk(buf);
+  const baseOrder = ['elevenlabs', 'cartesia', 'gemini', 'openai', 'sarvam'];
+  const order = preferred !== 'auto'
+    ? [preferred, ...baseOrder.filter((v) => v !== preferred)]
+    : baseOrder;
+
+  for (const id of order) {
+    try {
+      if (id === 'elevenlabs' && elevenKey) {
+        const isMale = voiceProfile === 'warm_male' || voiceProfile === 'rohan' || voiceProfile === 'kian';
+        const voiceId = String(
+          isMale
+            ? (env.ELEVENLABS_VOICE_MALE || env.ELEVENLABS_VOICE_ID || 'pNInz6obpgDQGcFmaJgB')
+            : (env.ELEVENLABS_VOICE_FEMALE || env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM'),
+        ).trim();
+        const modelId = String(env.ELEVENLABS_TTS_MODEL || 'eleven_v4_turbo').trim();
+        const res = await fetchImpl(
+          `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?optimize_streaming_latency=4&output_format=pcm_24000`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'xi-api-key': elevenKey },
+            signal: AbortSignal.timeout(15000),
+            body: JSON.stringify({
+              text: cleanText,
+              model_id: modelId,
+              voice_settings: { stability: 0.48, similarity_boost: 0.78, style: 0.25, speed: Math.max(0.8, Math.min(1.25, Number(speechRate) || 1.0)) },
+            }),
+          },
+        );
+        if (res.ok && res.body) {
+          onMeta?.({ provider: `elevenlabs (${modelId})`, sampleRate: 24000 });
+          const bytes = await pumpEvenPcmStream(res.body.getReader(), onPcmChunk);
+          if (bytes > 0) return { ok: true, provider: `elevenlabs (${modelId})`, sampleRate: 24000 };
         }
       }
-      return { ok: true, provider: `elevenlabs (${modelId})`, sampleRate: 24000 };
-    }
-  }
 
-  const geminiKey = String(env.GEMINI_API_KEY || '').trim();
-  if (geminiKey && (preferred === 'auto' || preferred === 'gemini')) {
-    const { ttsModels } = await discoverGeminiVoiceModels({ env, fetchImpl });
-    const voiceName = resolveGeminiVoiceName(voiceProfile);
-    const langLabel = languageStyle === 'hindi'
-      ? 'natural conversational Hindi'
-      : languageStyle === 'hinglish'
-        ? 'natural Indian English and conversational Hinglish'
-        : 'warm, clear neutral Indian English';
-    const styledPrompt = `Speak naturally in ${langLabel}, with steady conversational rhythm and clear enunciation: ${cleanText}`;
-
-    for (const modelPath of ttsModels.slice(0, 2)) {
-      const cleanModel = modelPath.replace(/^models\//, '');
-      const res = await fetchImpl(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`,
-        {
+      if (id === 'cartesia' && cartesiaKey) {
+        const voiceId = String(env.CARTESIA_VOICE_ID || 'a0e99841-438c-4a64-b679-ae501e7d6091').trim();
+        const modelId = String(env.CARTESIA_MODEL || 'sonic-3.6').trim();
+        const res = await fetchImpl('https://api.cartesia.ai/tts/bytes', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(18000),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-API-Key': cartesiaKey,
+            'Cartesia-Version': '2025-04-16',
+          },
+          signal: AbortSignal.timeout(15000),
           body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: styledPrompt }] }],
-            generationConfig: {
-              responseModalities: ['AUDIO'],
-              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
-            },
+            model_id: modelId,
+            transcript: cleanText,
+            language: languageStyle === 'hindi' ? 'hi' : 'en',
+            voice: { mode: 'id', id: voiceId },
+            output_format: { container: 'raw', encoding: 'pcm_s16le', sample_rate: 24000 },
           }),
-        },
-      );
-      if (!res.ok || !res.body) continue;
+        });
+        if (res.ok && res.body) {
+          onMeta?.({ provider: `cartesia (${modelId})`, sampleRate: 24000 });
+          const bytes = await pumpEvenPcmStream(res.body.getReader(), onPcmChunk);
+          if (bytes > 0) return { ok: true, provider: `cartesia (${modelId})`, sampleRate: 24000 };
+        }
+      }
 
-      let sentMeta = false;
-      let streamedBytes = 0;
-      const decoder = new TextDecoder();
-      let sseBuf = '';
-      const reader = res.body.getReader();
+      if (id === 'openai' && openAiKey) {
+        const isMale = voiceProfile.includes('male') || voiceProfile === 'rohan' || voiceProfile === 'kian';
+        const voice = isMale ? 'cedar' : resolveOpenAiVoiceName(voiceProfile);
+        const res = await fetchImpl('https://api.openai.com/v1/audio/speech', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openAiKey}` },
+          signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({
+            model: String(env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts').trim(),
+            voice,
+            input: cleanText,
+            instructions: 'Speak naturally like a calm, confident human friend with realistic intonation and conversational pacing.',
+            response_format: 'pcm',
+            speed: Math.max(0.75, Math.min(1.5, Number(speechRate) || 1.0)),
+          }),
+        });
+        if (res.ok && res.body) {
+          onMeta?.({ provider: `openai (gpt-4o-mini-tts:${voice})`, sampleRate: 24000 });
+          const bytes = await pumpEvenPcmStream(res.body.getReader(), onPcmChunk);
+          if (bytes > 0) return { ok: true, provider: `openai (gpt-4o-mini-tts:${voice})`, sampleRate: 24000 };
+        }
+      }
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        sseBuf += decoder.decode(value, { stream: true });
-        let nlIdx;
-        while ((nlIdx = sseBuf.indexOf('\n')) !== -1) {
-          const line = sseBuf.slice(0, nlIdx).trim();
-          sseBuf = sseBuf.slice(nlIdx + 1);
-          if (!line.startsWith('data:')) continue;
-          const jsonStr = line.slice(5).trim();
-          if (!jsonStr || jsonStr === '[DONE]') continue;
-          try {
-            const event = JSON.parse(jsonStr);
-            const parts = event?.candidates?.[0]?.content?.parts || [];
-            for (const part of parts) {
-              const inline = part?.inlineData || part?.inline_data;
-              if (inline?.data) {
-                const mime = String(inline.mimeType || inline.mime_type || '');
-                const rateMatch = mime.match(/rate=(\d+)/i);
-                const sr = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
-                if (!sentMeta) {
-                  onMeta?.({ provider: `gemini_tts (${cleanModel}:${voiceName})`, sampleRate: sr });
-                  sentMeta = true;
+      if (id === 'gemini' && geminiKey) {
+        const candidates = await getFastGeminiTtsCandidates({ env, fetchImpl });
+        const voiceName = resolveGeminiVoiceName(voiceProfile);
+
+        for (const modelPath of candidates.slice(0, 3)) {
+          const cleanModel = modelPath.replace(/^models\//, '');
+          const useMetadata = cleanModel.includes('3.8') || cleanModel.includes('4');
+          let res = await fetchImpl(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: AbortSignal.timeout(18000),
+              body: JSON.stringify({
+                contents: buildGeminiTtsContent({ cleanText, voicePersona, languageStyle, includeMetadata: useMetadata }),
+                generationConfig: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
+                },
+              }),
+            },
+          );
+          if (!res.ok && res.status === 400 && useMetadata) {
+            res = await fetchImpl(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: AbortSignal.timeout(18000),
+                body: JSON.stringify({
+                  contents: buildGeminiTtsContent({ cleanText, voicePersona, languageStyle, includeMetadata: false }),
+                  generationConfig: {
+                    responseModalities: ['AUDIO'],
+                    speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
+                  },
+                }),
+              },
+            );
+          }
+          if (!res.ok || !res.body) continue;
+
+          let sentMeta = false;
+          let streamedBytes = 0;
+          let sampleRate = 24000;
+          const decoder = new TextDecoder();
+          let sseBuf = '';
+          const reader = res.body.getReader();
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            sseBuf += decoder.decode(value, { stream: true });
+            let nlIdx;
+            while ((nlIdx = sseBuf.indexOf('\n')) !== -1) {
+              const line = sseBuf.slice(0, nlIdx).trim();
+              sseBuf = sseBuf.slice(nlIdx + 1);
+              if (!line.startsWith('data:')) continue;
+              const jsonStr = line.slice(5).trim();
+              if (!jsonStr || jsonStr === '[DONE]') continue;
+              try {
+                const event = JSON.parse(jsonStr);
+                const parts = event?.candidates?.[0]?.content?.parts || [];
+                for (const part of parts) {
+                  const inline = part?.inlineData || part?.inline_data;
+                  if (inline?.data) {
+                    const mime = String(inline.mimeType || inline.mime_type || '');
+                    const rateMatch = mime.match(/rate=(\d+)/i);
+                    sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : sampleRate;
+                    if (!sentMeta) {
+                      onMeta?.({ provider: `gemini_tts (${cleanModel}:${voiceName})`, sampleRate });
+                      sentMeta = true;
+                    }
+                    const chunkBuf = Buffer.from(inline.data, 'base64');
+                    if (chunkBuf.length > 0) {
+                      streamedBytes += chunkBuf.length;
+                      onPcmChunk(chunkBuf);
+                    }
+                  }
                 }
-                const chunkBuf = Buffer.from(inline.data, 'base64');
-                if (chunkBuf.length > 0) {
-                  streamedBytes += chunkBuf.length;
-                  onPcmChunk(chunkBuf);
-                }
+              } catch {
+                // Skip malformed SSE line
               }
             }
-          } catch {
-            // Skip malformed SSE line
+          }
+          if (streamedBytes > 0) {
+            return { ok: true, provider: `gemini_tts (${cleanModel}:${voiceName})`, sampleRate };
           }
         }
       }
-      if (streamedBytes > 0) {
-        return { ok: true, provider: `gemini_tts (${cleanModel}:${voiceName})`, sampleRate: 24000 };
-      }
+    } catch {
+      // Fall through cleanly to next configured streaming provider
     }
   }
 
-  // Fallback to non-streaming buffered synthesis converted to raw PCM / WAV
-  const fallback = await synthesizeCloudSpeech({ text: cleanText, voiceProfile, speechRate, languageStyle }, { env, fetchImpl });
+  const fallback = await synthesizeCloudSpeech(
+    { text: cleanText, voiceProfile, voicePersona, speechRate, languageStyle, voiceProvider },
+    { env, fetchImpl },
+  );
   if (!fallback.ok) return fallback;
 
   if (fallback.contentType === 'audio/wav' && fallback.audioBuffer.length > 44) {

@@ -111,6 +111,7 @@ class UiTreePrunerTest {
         assertTrue(pruned.isEmptyOrUnclickable)
         assertTrue(pruner.prune(null).isEmptyOrUnclickable)
     }
+
     @Test
     fun `keeps later actionable controls when an earlier text node exceeds the character budget`() {
         val tree = RawUiNode(
@@ -139,5 +140,4 @@ class UiTreePrunerTest {
         assertEquals(1, pruned.clickableCount)
         assertTrue(pruned.compactText.length <= 100)
     }
-
 }

@@ -1,8 +1,33 @@
 package com.mimore.app.brain
 
+import com.mimore.app.perception.ActionResult
+import com.mimore.app.perception.PerceptionState
+import com.mimore.app.perception.ScrollDirection
 import kotlinx.coroutines.flow.MutableStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
+
+interface ScreenPerceptionGateway {
+    fun captureScreen(): PerceptionState
+    suspend fun captureCompressedScreenshot(): ByteArray?
+}
+
+interface UiActionGateway {
+    suspend fun tap(nodeId: Int, expectedScreenHash: String? = null): ActionResult
+    suspend fun tapNormalizedCoordinates(xPct: Float, yPct: Float, expectedScreenHash: String? = null): ActionResult
+    suspend fun typeText(nodeId: Int, text: String, submit: Boolean = false, expectedScreenHash: String? = null): ActionResult
+    suspend fun scroll(direction: ScrollDirection, nodeId: Int? = null, expectedScreenHash: String? = null): ActionResult
+    fun back(): ActionResult
+    fun home(): ActionResult
+}
+
+interface DeviceContextGateway {
+    fun collect(foregroundPackage: String): DeviceContextSnapshot
+}
+
+interface InferenceGateway {
+    suspend fun routeAndInfer(request: ModelRequest): Result<RoutedModelResult>
+}
 
 data class Tier0ActionOutcome(
     val success: Boolean,

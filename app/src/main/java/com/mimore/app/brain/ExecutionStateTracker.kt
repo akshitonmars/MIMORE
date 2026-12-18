@@ -1,5 +1,7 @@
 package com.mimore.app.brain
 
+import com.mimore.app.intelligence.verification.ActionVerificationResult
+import com.mimore.app.intelligence.verification.VerificationStatus
 import com.mimore.app.perception.PrunedScreen
 
 sealed interface LoopDecision {
@@ -24,8 +26,14 @@ class ExecutionStateTracker {
     private var consecutiveStallCount: Int = 0
     private var consecutiveFailureCount: Int = 0
     private var recoveryAttemptCount: Int = 0
+    private val executedStepKeys = HashSet<String>()
 
     val stepHistory: List<String> get() = recentSteps.toList()
+
+    fun tryClaimExecutionSlot(step: Int, decision: AgentDecision): Boolean {
+        val slotKey = "$step:${buildActionSignature(decision)}"
+        return executedStepKeys.add(slotKey)
+    }
 
     val isInStallOrLoop: Boolean
         get() = consecutiveStallCount >= 2 || consecutiveFailureCount >= 2
@@ -124,24 +132,51 @@ class ExecutionStateTracker {
         succeeded: Boolean,
         outcomeDetail: String,
     ): LoopDecision? {
+        val fallbackVerification = ActionVerificationResult(
+            status = if (succeeded) VerificationStatus.VERIFIED else VerificationStatus.FAILED_NO_CHANGE,
+            summary = outcomeDetail,
+        )
+        return recordVerificationOutcome(step, screen, decision, fallbackVerification)
+    }
+
+    fun recordVerificationOutcome(
+        step: Int,
+        screen: PrunedScreen,
+        decision: AgentDecision,
+        verification: ActionVerificationResult,
+    ): LoopDecision? {
         val sig = buildActionSignature(decision)
         lastActionSignature = sig
 
-        recentSteps.addLast("Step $step [${screen.packageName.substringAfterLast('.')}]: $sig -> $outcomeDetail")
+        recentSteps.addLast("Step $step [${screen.packageName.substringAfterLast('.')}]: $sig -> ${verification.summary}")
         while (recentSteps.size > MAX_HISTORY_ENTRIES) {
             recentSteps.removeFirst()
         }
 
-        if (!succeeded) {
+        val failedOrStalled = !verification.succeededAndVerified
+        if (failedOrStalled) {
+            if (verification.status == VerificationStatus.UNEXPECTED_STATE) {
+                // Action DID change the screen (e.g., opened a promo/permission dialog); do not blacklist the control.
+                return null
+            }
             consecutiveFailureCount++
-            blockAction(screen.screenHash, sig)
+            if (decision.actionType != AgentActionType.WAIT) {
+                blockAction(screen.screenHash, sig)
+            }
+            if (verification.status == VerificationStatus.FAILED_NO_CHANGE) {
+                consecutiveStallCount++
+            }
             if (consecutiveFailureCount >= MAX_CONSECUTIVE_FAILURES) {
                 return LoopDecision.GracefulStop(
-                    "Stopped gracefully after $consecutiveFailureCount consecutive action failures ($outcomeDetail).",
+                    "Stopped gracefully after $consecutiveFailureCount failed or unverified actions (${verification.summary}).",
                 )
             }
         } else {
             consecutiveFailureCount = 0
+            if (verification.observedScreenChanged) {
+                consecutiveStallCount = 0
+                recoveryAttemptCount = 0
+            }
         }
         return null
     }

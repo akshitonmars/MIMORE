@@ -7,7 +7,16 @@ export default async function handler(req, res) {
   }
   if (!verifyClientAuth(req, res)) return;
 
-  const { text, voice_persona, voice_profile, speech_rate, language_style, stream } = req.body || {};
+  const {
+    text,
+    voice_persona,
+    voice_profile,
+    speech_rate,
+    language_style,
+    voice_provider,
+    stream,
+  } = req.body || {};
+
   if (voice_persona === 'quiet_mode') {
     return res.status(204).end();
   }
@@ -18,8 +27,10 @@ export default async function handler(req, res) {
     const outcome = await synthesizeCloudSpeechStream({
       text,
       voiceProfile: voice_profile || 'calm_female',
+      voicePersona: voice_persona || 'warm_friend',
       speechRate: speech_rate || 1.0,
       languageStyle: language_style || 'english',
+      voiceProvider: voice_provider || 'auto',
       onMeta: ({ provider, sampleRate }) => {
         if (!headersSent) {
           headersSent = true;
@@ -46,7 +57,6 @@ export default async function handler(req, res) {
     if (!outcome.ok) {
       return res.status(outcome.statusCode || 501).json({ error: outcome.error });
     }
-    // Non-WAV MP3 fallback if returned unchunked
     if (outcome.audioBuffer) {
       res.setHeader('Content-Type', outcome.contentType || 'audio/mpeg');
       res.setHeader('Content-Length', outcome.audioBuffer.length);
@@ -58,8 +68,10 @@ export default async function handler(req, res) {
   const outcome = await synthesizeCloudSpeech({
     text,
     voiceProfile: voice_profile || 'calm_female',
+    voicePersona: voice_persona || 'warm_friend',
     speechRate: speech_rate || 1.0,
     languageStyle: language_style || 'english',
+    voiceProvider: voice_provider || 'auto',
   });
 
   if (!outcome.ok) {

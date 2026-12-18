@@ -77,6 +77,8 @@ data class AgentDecision(
     val text: String? = null,
     val submit: Boolean = false,
     val direction: String? = null,
+    @SerialName("expected_outcome")
+    val expectedOutcome: String = "",
     @SerialName("summary_cards")
     val summaryCards: List<SummaryCard> = emptyList(),
     @SerialName("captured_items")
@@ -153,6 +155,7 @@ sealed interface AgentRuntimeState {
         val spokenSummary: String = "",
         val summaryCards: List<SummaryCard> = emptyList(),
         val capturedCount: Int = 0,
+        val learningNote: String = "",
     ) : AgentRuntimeState
 
     data class Cancelled(
@@ -192,6 +195,13 @@ object PermissionEvaluator {
                 if (vipAutoApproved) PermissionLevel.LEVEL_2_VIP_AUTO else PermissionLevel.LEVEL_3_CONFIRM
             }
             AgentActionType.TAP -> {
+                val role = targetNode?.semanticRole.orEmpty()
+                if (role == "checkout_cta") {
+                    return PermissionLevel.LEVEL_3_CONFIRM
+                }
+                if (role == "send_action") {
+                    return if (vipAutoApproved) PermissionLevel.LEVEL_2_VIP_AUTO else PermissionLevel.LEVEL_3_CONFIRM
+                }
                 val combined = buildString {
                     append(targetNode?.text.orEmpty()).append(' ')
                     append(targetNode?.desc.orEmpty()).append(' ')

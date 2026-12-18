@@ -3,10 +3,16 @@ package com.mimore.app.ui.screens
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,10 +45,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.mimore.app.data.prefs.AppPreferencesState
@@ -52,12 +62,16 @@ import com.mimore.app.data.prefs.VoicePersona
 import com.mimore.app.data.prefs.VoiceProfile
 import com.mimore.app.data.prefs.WakeWordMode
 import com.mimore.app.ui.MimorePermissionsSnapshot
+import com.mimore.app.ui.components.MimorePaperBackdrop
 import com.mimore.app.ui.components.MimorePorcupineMark
+import com.mimore.app.ui.components.MimoreVoiceWaveBars
+import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreColors
 import com.mimore.app.voice.ui.InkEqualizerBars
 import com.mimore.app.voice.wake.EnrollmentUiState
 import com.mimore.app.voice.wake.VoicePacksStatus
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -69,12 +83,13 @@ fun VoiceOnboardingScreen(
     permissions: MimorePermissionsSnapshot,
     enrollment: EnrollmentUiState,
     packsStatus: VoicePacksStatus,
+    previewingProfile: VoiceProfile? = null,
     onRequestDefaultAssistant: () -> Unit,
     onRefreshPermissions: () -> Unit,
     onRecordSample: () -> Unit,
     onResetSamples: () -> Unit,
     onTestWakeWord: () -> Unit,
-    onPreviewVoice: () -> Unit,
+    onPreviewVoice: (VoiceProfile) -> Unit,
     onDownloadVoicePack: () -> Unit,
     onOpenExtendUnlock: () -> Unit,
     onUpdatePreferences: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
@@ -90,112 +105,139 @@ fun VoiceOnboardingScreen(
         onRefreshPermissions()
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MimoreColors.CanvasPaper)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-    ) {
-        // Header bar: Brand + Step pill + Skip
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+    Box(modifier = Modifier.fillMaxSize()) {
+        MimorePaperBackdrop(animated = true)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
         ) {
+            // Header bar: Brand + Step pill + Skip
             Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                MimorePorcupineMark(size = 24.dp)
-                Text(
-                    text = "STEP 0${pagerState.currentPage + 1} / 04",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MimoreColors.InkMuted,
-                )
-            }
-            Text(
-                text = "Skip",
-                style = MaterialTheme.typography.labelLarge,
-                color = MimoreColors.InkSecondary,
-                modifier = Modifier
-                    .clickable(onClick = onSkip)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-            )
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.weight(1f),
-        ) { page ->
-            when (page) {
-                0 -> Step1ShortcutPage(
-                    permissions = permissions,
-                    onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                    onRequestAssistant = onRequestDefaultAssistant,
-                )
-                1 -> Step2TeachWakePage(
-                    permissions = permissions,
-                    enrollment = enrollment,
-                    onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                    onRecordSample = onRecordSample,
-                    onResetSamples = onResetSamples,
-                    onTestWakeWord = onTestWakeWord,
-                )
-                2 -> Step3SoundPersonaPage(
-                    preferences = preferences,
-                    onUpdatePreferences = onUpdatePreferences,
-                    onPreviewVoice = onPreviewVoice,
-                )
-                else -> Step4BatteryLockPage(
-                    preferences = preferences,
-                    packsStatus = packsStatus,
-                    onUpdatePreferences = onUpdatePreferences,
-                    onDownloadPack = onDownloadVoicePack,
-                    onOpenExtendUnlock = onOpenExtendUnlock,
-                )
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        // Bottom navigation row: Back + Next / Finish
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (pagerState.currentPage > 0) {
-                OutlinedButton(
-                    onClick = { scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) } },
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
-                    modifier = Modifier.weight(0.38f).height(50.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Back", style = MaterialTheme.typography.labelLarge, color = MimoreColors.InkPrimary)
+                    MimorePorcupineMark(size = 24.dp)
+                    Text(
+                        text = "STEP 0${pagerState.currentPage + 1} / 04",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MimoreColors.InkMuted,
+                    )
+                }
+                Text(
+                    text = "Skip",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MimoreColors.InkSecondary,
+                    modifier = Modifier
+                        .clickable(onClick = onSkip)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.weight(1f),
+            ) { page ->
+                val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                val offsetAbs = abs(pageOffset).coerceIn(0f, 1f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val scale = 1f - offsetAbs * 0.04f
+                            scaleX = scale
+                            scaleY = scale
+                            alpha = 1f - offsetAbs * 0.35f
+                        },
+                ) {
+                    when (page) {
+                        0 -> Step1ShortcutPage(
+                            permissions = permissions,
+                            onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                            onRequestAssistant = onRequestDefaultAssistant,
+                        )
+                        1 -> Step2TeachWakePage(
+                            permissions = permissions,
+                            enrollment = enrollment,
+                            onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                            onRecordSample = onRecordSample,
+                            onResetSamples = onResetSamples,
+                            onTestWakeWord = onTestWakeWord,
+                        )
+                        2 -> Step3SoundPersonaPage(
+                            preferences = preferences,
+                            previewingProfile = previewingProfile,
+                            onUpdatePreferences = onUpdatePreferences,
+                            onPreviewVoice = onPreviewVoice,
+                        )
+                        else -> Step4BatteryLockPage(
+                            preferences = preferences,
+                            packsStatus = packsStatus,
+                            onUpdatePreferences = onUpdatePreferences,
+                            onDownloadPack = onDownloadVoicePack,
+                            onOpenExtendUnlock = onOpenExtendUnlock,
+                        )
+                    }
                 }
             }
-            Button(
-                onClick = {
-                    if (pagerState.currentPage < 3) {
-                        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-                    } else {
-                        onFinish()
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MimoreColors.InkPrimary,
-                    contentColor = MimoreColors.SurfaceCard,
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f).height(50.dp),
+
+            Spacer(Modifier.height(12.dp))
+
+            // Bottom navigation row: Back + Next / Finish
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = if (pagerState.currentPage < 3) "Continue" else "Finish setup",
-                    style = MaterialTheme.typography.labelLarge,
-                )
+                if (pagerState.currentPage > 0) {
+                    val backInteraction = remember { MutableInteractionSource() }
+                    OutlinedButton(
+                        onClick = { scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) } },
+                        interactionSource = backInteraction,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
+                        modifier = Modifier
+                            .weight(0.38f)
+                            .height(50.dp)
+                            .springyPressScale(backInteraction),
+                    ) {
+                        Text("Back", style = MaterialTheme.typography.labelLarge, color = MimoreColors.InkPrimary)
+                    }
+                }
+                val nextInteraction = remember { MutableInteractionSource() }
+                Button(
+                    onClick = {
+                        if (pagerState.currentPage < 3) {
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                        } else {
+                            onFinish()
+                        }
+                    },
+                    interactionSource = nextInteraction,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MimoreColors.InkPrimary,
+                        contentColor = MimoreColors.SurfaceCard,
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .springyPressScale(nextInteraction),
+                ) {
+                    Text(
+                        text = if (pagerState.currentPage < 3) "Continue" else "Finish setup",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
             }
         }
     }
@@ -454,8 +496,9 @@ private fun Step2TeachWakePage(
 @Composable
 private fun Step3SoundPersonaPage(
     preferences: AppPreferencesState,
+    previewingProfile: VoiceProfile?,
     onUpdatePreferences: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
-    onPreviewVoice: () -> Unit,
+    onPreviewVoice: (VoiceProfile) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -464,18 +507,19 @@ private fun Step3SoundPersonaPage(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(
-            text = "Sound & style",
+            text = "Sound & voice",
             style = MaterialTheme.typography.displaySmall,
             color = MimoreColors.InkPrimary,
         )
         Text(
-            text = "Choose how Mimore sounds and how concise or conversational replies stay.",
+            text = "Pick an AI voice personality and tap any voice to hear how Mimore sounds in live conversation.",
             style = MaterialTheme.typography.bodyMedium,
             color = MimoreColors.InkSecondary,
         )
 
         VoiceStyleControlsCard(
             preferences = preferences,
+            previewingProfile = previewingProfile,
             onUpdatePreferences = onUpdatePreferences,
             onPreviewVoice = onPreviewVoice,
         )
@@ -486,13 +530,15 @@ private fun Step3SoundPersonaPage(
 @Composable
 fun VoiceStyleControlsCard(
     preferences: AppPreferencesState,
+    previewingProfile: VoiceProfile? = null,
     onUpdatePreferences: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
-    onPreviewVoice: () -> Unit,
+    onPreviewVoice: (VoiceProfile) -> Unit,
 ) {
     Surface(
         color = MimoreColors.SurfaceCard,
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
+        modifier = Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(
@@ -500,27 +546,148 @@ fun VoiceStyleControlsCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Voice profile", style = MaterialTheme.typography.titleSmall, color = MimoreColors.InkPrimary)
-                Surface(
-                    color = MimoreColors.SurfaceWell,
-                    shape = RoundedCornerShape(100.dp),
-                    modifier = Modifier.clickable(onClick = onPreviewVoice),
-                ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Voice personality", style = MaterialTheme.typography.titleSmall, color = MimoreColors.InkPrimary)
                     Text(
-                        text = "Preview voice",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MimoreColors.InkPrimary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        text = "Tap any personality to select & preview",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MimoreColors.InkSecondary,
                     )
+                }
+                val activePlaying = previewingProfile == preferences.voiceProfile
+                val previewPillBg by animateColorAsState(
+                    targetValue = if (activePlaying) MimoreColors.InkPrimary else MimoreColors.SurfaceWell,
+                    animationSpec = tween(180),
+                    label = "preview_pill_bg",
+                )
+                val previewPillFg by animateColorAsState(
+                    targetValue = if (activePlaying) MimoreColors.SurfaceCard else MimoreColors.InkPrimary,
+                    animationSpec = tween(180),
+                    label = "preview_pill_fg",
+                )
+                val previewInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    color = previewPillBg,
+                    shape = RoundedCornerShape(100.dp),
+                    modifier = Modifier
+                        .springyPressScale(previewInteraction)
+                        .clickable(
+                            interactionSource = previewInteraction,
+                            indication = null,
+                        ) { onPreviewVoice(preferences.voiceProfile) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MimoreVoiceWaveBars(isPlaying = activePlaying, tint = previewPillFg)
+                        Text(
+                            text = if (activePlaying) "Stop" else "Preview ${preferences.voiceProfile.label}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = previewPillFg,
+                        )
+                    }
                 }
             }
 
-            OptionChipGrid(
-                items = VoiceProfile.entries,
-                selected = preferences.voiceProfile,
-                labelOf = { it.label },
-                onSelect = { profile -> onUpdatePreferences { it.copy(voiceProfile = profile) } },
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                VoiceProfile.entries.forEach { profile ->
+                    val isSelected = preferences.voiceProfile == profile
+                    val isPlaying = previewingProfile == profile
+                    val cardBg by animateColorAsState(
+                        targetValue = if (isSelected) MimoreColors.InkPrimary else MimoreColors.SurfaceWell,
+                        animationSpec = tween(220),
+                        label = "voice_card_bg",
+                    )
+                    val titleColor by animateColorAsState(
+                        targetValue = if (isSelected) MimoreColors.SurfaceCard else MimoreColors.InkPrimary,
+                        animationSpec = tween(220),
+                        label = "voice_card_title",
+                    )
+                    val subtitleColor by animateColorAsState(
+                        targetValue = if (isSelected) MimoreColors.SurfaceWell else MimoreColors.InkSecondary,
+                        animationSpec = tween(220),
+                        label = "voice_card_subtitle",
+                    )
+                    val rowInteraction = remember { MutableInteractionSource() }
+
+                    Surface(
+                        color = cardBg,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.dp else 0.8.dp,
+                            color = if (isSelected) MimoreColors.InkPrimary else MimoreColors.CardBorder,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .springyPressScale(rowInteraction, pressedScale = 0.985f)
+                            .clickable(
+                                interactionSource = rowInteraction,
+                                indication = null,
+                            ) {
+                                onUpdatePreferences { it.copy(voiceProfile = profile) }
+                                onPreviewVoice(profile)
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isSelected) Color.White.copy(alpha = 0.14f) else MimoreColors.SurfaceCard,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    MimoreVoiceWaveBars(
+                                        isPlaying = isPlaying,
+                                        tint = titleColor,
+                                    )
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = profile.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = titleColor,
+                                    )
+                                    Text(
+                                        text = profile.tagline,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = subtitleColor,
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = if (isSelected) Color.White.copy(alpha = 0.16f) else MimoreColors.SurfaceCard,
+                                shape = RoundedCornerShape(100.dp),
+                            ) {
+                                Text(
+                                    text = when {
+                                        isPlaying -> "Playing"
+                                        isSelected -> "Active"
+                                        else -> "Listen"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = titleColor,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             HorizontalDivider(thickness = 0.8.dp, color = MimoreColors.Hairline)
 

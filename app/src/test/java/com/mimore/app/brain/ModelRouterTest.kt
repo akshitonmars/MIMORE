@@ -146,6 +146,7 @@ class ModelRouterTest {
         assertTrue(body.providers.groq)
         assertTrue(body.providers.nvidia)
     }
+
     @Test
     fun `completion verification always uses backend instead of local edge stub`() = runTest {
         val config = FakeBackendConfigSource(
@@ -185,5 +186,4 @@ class ModelRouterTest {
         assertTrue(sentBody.contains("\"is_completion_check\":true"))
         assertTrue(transport.calledUrls.single().endsWith("/api/v1/agent-step"))
     }
-
 }

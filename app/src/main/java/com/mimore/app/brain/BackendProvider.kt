@@ -1,6 +1,7 @@
 package com.mimore.app.brain
 
 import com.mimore.app.data.prefs.BackendConfigSource
+import com.mimore.app.intelligence.retrieval.IntelligencePromptContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -17,13 +18,32 @@ data class BackendProvidersStatus(
 )
 
 @Serializable
+data class VoiceProvidersCapability(
+    @SerialName("gemini_live")
+    val geminiLive: Boolean = false,
+    @SerialName("gemini_tts")
+    val geminiTts: Boolean = false,
+    @SerialName("openai_realtime")
+    val openaiRealtime: Boolean = false,
+    val elevenlabs: Boolean = false,
+    val cartesia: Boolean = false,
+    val sarvam: Boolean = false,
+)
+
+@Serializable
 data class BackendHealthResponse(
     val ok: Boolean = false,
     val version: String = "",
     @SerialName("voice_stt_ready")
     val voiceSttReady: Boolean = false,
+    @SerialName("voice_live_ready")
+    val voiceLiveReady: Boolean = false,
     @SerialName("voice_tts_cloud_ready")
     val voiceTtsCloudReady: Boolean = false,
+    @SerialName("voice_provider_primary")
+    val voiceProviderPrimary: String = "",
+    @SerialName("voice_providers")
+    val voiceProviders: VoiceProvidersCapability = VoiceProvidersCapability(),
     val providers: BackendProvidersStatus = BackendProvidersStatus(),
 )
 
@@ -68,6 +88,42 @@ data class LibraryHintPayload(
     val category: String = "fact",
     @SerialName("source_app")
     val sourceApp: String = "",
+)
+
+@Serializable
+data class ConversationTurnPayload(
+    val role: String,
+    val text: String,
+)
+
+@Serializable
+data class LiveSessionConfig(
+    val provider: String = "gemini_live",
+    val model: String = "",
+    @SerialName("voice_name")
+    val voiceName: String = "",
+    @SerialName("language_code")
+    val languageCode: String = "en-IN",
+    @SerialName("websocket_url")
+    val websocketUrl: String = "",
+    @SerialName("ephemeral_token")
+    val ephemeralToken: String = "",
+    @SerialName("expires_at")
+    val expiresAt: String = "",
+    @SerialName("sample_rate_in")
+    val sampleRateIn: Int = 16_000,
+    @SerialName("sample_rate_out")
+    val sampleRateOut: Int = 24_000,
+    @SerialName("system_instruction")
+    val systemInstruction: String = "",
+)
+
+data class StreamingSpeechResponse(
+    val contentType: String,
+    val voiceProvider: String,
+    val sampleRateHz: Int,
+    val stream: java.io.InputStream,
+    val cancelAndClose: () -> Unit,
 )
 
 /**
@@ -134,6 +190,8 @@ class BackendProvider @Inject constructor(
             voicePersona = request.voicePersona,
             languageStyle = request.languageStyle,
             inputMode = request.inputMode,
+            intelligenceContext = request.intelligenceContext,
+            idempotencyKey = request.idempotencyKey,
             isCompletionCheck = request.isCompletionCheck,
         )
 
@@ -184,6 +242,8 @@ class BackendProvider @Inject constructor(
         inputMode: String = "voice",
         libraryHints: List<LibraryHintPayload> = emptyList(),
         deviceContext: DeviceContextSnapshot? = null,
+        conversationHistory: List<ConversationTurnPayload> = emptyList(),
+        intelligenceContext: IntelligencePromptContext? = null,
     ): Result<IntentPlanResult> {
         val cfg = configSource.currentConfig()
         val baseUrl = cfg.backendBaseUrl.trim().trimEnd('/')
@@ -199,6 +259,8 @@ class BackendProvider @Inject constructor(
             inputMode = inputMode,
             libraryHints = libraryHints,
             deviceContext = deviceContext,
+            conversationHistory = conversationHistory,
+            intelligenceContext = intelligenceContext,
         )
         return runCatching {
             val response = httpTransport.postJson(
@@ -268,6 +330,9 @@ class BackendProvider @Inject constructor(
         text: String,
         voiceProfile: String = "calm_female",
         speechRate: Float = 1.0f,
+        languageStyle: String = "english",
+        voicePersona: String = "warm_friend",
+        voiceProvider: String = "auto",
     ): Result<ByteArray> {
         val cfg = configSource.currentConfig()
         val baseUrl = cfg.backendBaseUrl.trim().trimEnd('/')
@@ -279,6 +344,10 @@ class BackendProvider @Inject constructor(
             text = text,
             voiceProfile = voiceProfile,
             speechRate = speechRate,
+            languageStyle = languageStyle,
+            voicePersona = voicePersona,
+            voiceProvider = voiceProvider,
+            stream = false,
         )
         return runCatching {
             val response = httpTransport.postBinary(
@@ -291,6 +360,106 @@ class BackendProvider @Inject constructor(
                 501 -> throw ProviderException.NotImplemented(providerName, "Cloud TTS not configured")
                 401, 403 -> throw ProviderException.Unauthorized(providerName, response.statusCode, "Backend auth rejected")
                 else -> throw ProviderException.NetworkOrParse(providerName, "Cloud TTS HTTP ${response.statusCode}")
+            }
+        }.recoverCatching { throw AgentPromptBuilder.mapThrowable(providerName, it) }
+    }
+
+    suspend fun openCloudSpeechStream(
+        text: String,
+        voiceProfile: String = "calm_female",
+        speechRate: Float = 1.0f,
+        languageStyle: String = "english",
+        voicePersona: String = "warm_friend",
+        voiceProvider: String = "auto",
+    ): Result<StreamingSpeechResponse> {
+        val cfg = configSource.currentConfig()
+        val baseUrl = cfg.backendBaseUrl.trim().trimEnd('/')
+        if (baseUrl.isEmpty()) {
+            return Result.failure(ProviderException.Unauthorized(providerName, 400, "Backend URL not configured"))
+        }
+        val headers = buildHeaders(cfg.clientAccessToken)
+        val payload = BackendSpeakRequest(
+            text = text,
+            voiceProfile = voiceProfile,
+            speechRate = speechRate,
+            languageStyle = languageStyle,
+            voicePersona = voicePersona,
+            voiceProvider = voiceProvider,
+            stream = true,
+        )
+        return runCatching {
+            val response = httpTransport.openBinaryStream(
+                url = "$baseUrl/v1/voice/speak?stream=1",
+                headers = headers,
+                jsonBody = AgentPromptBuilder.json.encodeToString(payload),
+            )
+            when (response.statusCode) {
+                in 200..299 -> {
+                    val stream = response.stream
+                        ?: throw ProviderException.NetworkOrParse(providerName, "Empty audio stream")
+                    val rateMatch = Regex("""rate=(\d+)""", RegexOption.IGNORE_CASE).find(response.contentType)
+                    val sr = rateMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 24_000
+                    StreamingSpeechResponse(
+                        contentType = response.contentType,
+                        voiceProvider = response.voiceProvider.ifBlank { "cloud_tts" },
+                        sampleRateHz = sr,
+                        stream = stream,
+                        cancelAndClose = response.cancelAndClose,
+                    )
+                }
+                204 -> throw ProviderException.NotImplemented(providerName, "Quiet mode suppressed audio")
+                501 -> throw ProviderException.NotImplemented(providerName, "Cloud TTS not configured")
+                429 -> throw ProviderException.RateLimited(providerName, 429, "Cloud TTS rate limited")
+                401, 403 -> throw ProviderException.Unauthorized(providerName, response.statusCode, "Backend auth rejected")
+                else -> throw ProviderException.NetworkOrParse(
+                    providerName,
+                    response.errorText.ifBlank { "Cloud TTS stream HTTP ${response.statusCode}" },
+                )
+            }
+        }.recoverCatching { throw AgentPromptBuilder.mapThrowable(providerName, it) }
+    }
+
+    suspend fun createLiveVoiceSession(
+        voiceProfile: String = "calm_female",
+        voicePersona: String = "warm_friend",
+        languageStyle: String = "english",
+        voiceProvider: String = "auto",
+        isDeviceLocked: Boolean = false,
+        libraryHints: List<LibraryHintPayload> = emptyList(),
+        conversationHistory: List<ConversationTurnPayload> = emptyList(),
+    ): Result<LiveSessionConfig> {
+        val cfg = configSource.currentConfig()
+        val baseUrl = cfg.backendBaseUrl.trim().trimEnd('/')
+        if (baseUrl.isEmpty()) {
+            return Result.failure(ProviderException.Unauthorized(providerName, 400, "Backend URL not configured"))
+        }
+        val headers = buildHeaders(cfg.clientAccessToken)
+        val payload = BackendLiveSessionRequest(
+            voiceProfile = voiceProfile,
+            voicePersona = voicePersona,
+            languageStyle = languageStyle,
+            voiceProvider = voiceProvider,
+            isDeviceLocked = isDeviceLocked,
+            libraryHints = libraryHints,
+            conversationHistory = conversationHistory,
+        )
+        return runCatching {
+            val response = httpTransport.postJson(
+                url = "$baseUrl/v1/voice/live-session",
+                headers = headers,
+                jsonBody = AgentPromptBuilder.json.encodeToString(payload),
+            )
+            when (response.statusCode) {
+                in 200..299 -> AgentPromptBuilder.json.decodeFromString<LiveSessionConfig>(response.body)
+                501 -> throw ProviderException.NotImplemented(providerName, "Live voice not configured")
+                429 -> throw ProviderException.RateLimited(providerName, 429, "Live session rate limited")
+                401, 403 -> throw ProviderException.Unauthorized(providerName, response.statusCode, "Backend auth rejected")
+                else -> {
+                    val detail = runCatching {
+                        AgentPromptBuilder.json.decodeFromString<BackendErrorBody>(response.body).error
+                    }.getOrNull()
+                    throw ProviderException.NetworkOrParse(providerName, detail ?: "Live session HTTP ${response.statusCode}")
+                }
             }
         }.recoverCatching { throw AgentPromptBuilder.mapThrowable(providerName, it) }
     }
@@ -328,6 +497,10 @@ class BackendProvider @Inject constructor(
         val languageStyle: String = "english",
         @SerialName("input_mode")
         val inputMode: String = "text",
+        @SerialName("intelligence_context")
+        val intelligenceContext: IntelligencePromptContext? = null,
+        @SerialName("idempotency_key")
+        val idempotencyKey: String = "",
         @SerialName("is_completion_check")
         val isCompletionCheck: Boolean = false,
     )
@@ -358,6 +531,10 @@ class BackendProvider @Inject constructor(
         @SerialName("library_hints")
         val libraryHints: List<LibraryHintPayload> = emptyList(),
         val deviceContext: DeviceContextSnapshot? = null,
+        @SerialName("conversation_history")
+        val conversationHistory: List<ConversationTurnPayload> = emptyList(),
+        @SerialName("intelligence_context")
+        val intelligenceContext: IntelligencePromptContext? = null,
     )
 
     @Serializable
@@ -380,6 +557,31 @@ class BackendProvider @Inject constructor(
         val voiceProfile: String = "calm_female",
         @SerialName("speech_rate")
         val speechRate: Float = 1.0f,
+        @SerialName("language_style")
+        val languageStyle: String = "english",
+        @SerialName("voice_persona")
+        val voicePersona: String = "warm_friend",
+        @SerialName("voice_provider")
+        val voiceProvider: String = "auto",
+        val stream: Boolean = false,
+    )
+
+    @Serializable
+    private data class BackendLiveSessionRequest(
+        @SerialName("voice_profile")
+        val voiceProfile: String = "calm_female",
+        @SerialName("voice_persona")
+        val voicePersona: String = "warm_friend",
+        @SerialName("language_style")
+        val languageStyle: String = "english",
+        @SerialName("voice_provider")
+        val voiceProvider: String = "auto",
+        @SerialName("is_device_locked")
+        val isDeviceLocked: Boolean = false,
+        @SerialName("library_hints")
+        val libraryHints: List<LibraryHintPayload> = emptyList(),
+        @SerialName("conversation_history")
+        val conversationHistory: List<ConversationTurnPayload> = emptyList(),
     )
 
     @Serializable
