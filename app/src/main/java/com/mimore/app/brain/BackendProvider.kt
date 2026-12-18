@@ -134,6 +134,7 @@ class BackendProvider @Inject constructor(
             voicePersona = request.voicePersona,
             languageStyle = request.languageStyle,
             inputMode = request.inputMode,
+            isCompletionCheck = request.isCompletionCheck,
         )
 
         val headers = buildHeaders(cfg.clientAccessToken)
@@ -327,6 +328,8 @@ class BackendProvider @Inject constructor(
         val languageStyle: String = "english",
         @SerialName("input_mode")
         val inputMode: String = "text",
+        @SerialName("is_completion_check")
+        val isCompletionCheck: Boolean = false,
     )
 
     @Serializable

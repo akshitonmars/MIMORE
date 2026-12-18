@@ -125,7 +125,7 @@ class AgentOrchestrator @Inject constructor(
                 if (!scope.isActive) break
 
                 // 1. OBSERVE
-                val screen = when (val perception = accessibilityBridge.captureScreen()) {
+                var screen = when (val perception = accessibilityBridge.captureScreen()) {
                     is PerceptionState.Blocked -> {
                         val blocked = AgentRuntimeState.PausedBlocked(perception.packageName, perception.message)
                         updateState(blocked)
@@ -264,6 +264,63 @@ class AgentOrchestrator @Inject constructor(
 
                 val modelResult = routedResult.getOrThrow()
                 var decision = modelResult.decision
+                var activeProviderName = modelResult.providerUsed
+
+                // A planner's DONE is a claim, not proof. Refresh the screen and ask
+                // a separate verifier pass to confirm the requested outcome from evidence.
+                if (decision.actionType == AgentActionType.DONE) {
+                    screen = when (val latest = accessibilityBridge.captureScreen()) {
+                        is PerceptionState.Ready -> latest.screen
+                        is PerceptionState.Blocked -> {
+                            updateState(AgentRuntimeState.PausedBlocked(latest.packageName, latest.message))
+                            taskLogSink.finishTask(taskId, "COMPLETION_UNVERIFIED", latest.message)
+                            return
+                        }
+                        PerceptionState.Unavailable -> {
+                            val message = "Could not refresh the screen to verify task completion."
+                            updateState(AgentRuntimeState.Failed(message))
+                            taskLogSink.finishTask(taskId, "COMPLETION_UNVERIFIED", message)
+                            return
+                        }
+                    }
+
+                    val verificationRequest = request.copy(
+                        prunedScreenText = screen.compactText,
+                        stepHistory = tracker.stepHistory + "Completion verifier: re-check the goal against the current screen.",
+                        blockedActions = tracker.blockedActionsFor(screen),
+                        screenshotJpegBytes = if (screen.isEmptyOrUnclickable) {
+                            request.screenshotJpegBytes ?: accessibilityBridge.captureCompressedScreenshot()
+                        } else {
+                            null
+                        },
+                        requiresPlanning = false,
+                        isLoopRecovery = tracker.isInStallOrLoop,
+                        isCompletionCheck = true,
+                    )
+                    val verificationResult = modelRouter.routeAndInfer(verificationRequest)
+                    if (verificationResult.isFailure) {
+                        val message = "Completion could not be independently verified: " +
+                            (verificationResult.exceptionOrNull()?.message ?: "verification request failed")
+                        updateState(AgentRuntimeState.Failed(message))
+                        taskLogSink.finishTask(taskId, "COMPLETION_UNVERIFIED", message)
+                        return
+                    }
+
+                    val proposedCompletion = decision
+                    val verifier = verificationResult.getOrThrow()
+                    activeProviderName = "${modelResult.providerUsed} + verifier: ${verifier.providerUsed}"
+                    decision = if (verifier.decision.actionType == AgentActionType.DONE) {
+                        verifier.decision.copy(
+                            shortLabel = verifier.decision.shortLabel.ifBlank { proposedCompletion.shortLabel },
+                            thought = proposedCompletion.thought.ifBlank { verifier.decision.thought },
+                            spokenResult = proposedCompletion.spokenResult.ifBlank { verifier.decision.spokenResult },
+                            summaryCards = proposedCompletion.summaryCards.ifEmpty { verifier.decision.summaryCards },
+                            capturedItems = proposedCompletion.capturedItems.ifEmpty { verifier.decision.capturedItems },
+                        )
+                    } else {
+                        verifier.decision
+                    }
+                }
 
                 // Loop-prevention safeguard before execution
                 when (val loopEval = tracker.evaluateProposedAction(screen, decision)) {
@@ -334,12 +391,22 @@ class AgentOrchestrator @Inject constructor(
                         maxSteps = maxSteps,
                         statusLabel = "${decision.actionType.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }} in $activeAppLabel",
                         lastThought = decision.thought,
-                        activeProvider = modelResult.providerUsed,
+                        activeProvider = activeProviderName,
                         currentApp = activeAppLabel,
                     ),
                 )
 
-                val (succeeded, outcomeDetail) = executeDecision(decision, screen.packageName)
+                val execution = executeDecision(decision, screen.packageName, screen.screenHash)
+                var succeeded = execution.first
+                var outcomeDetail = execution.second
+                if (succeeded && requiresVisibleTransition(decision)) {
+                    succeeded = waitForVisibleTransition(screen)
+                    outcomeDetail = if (succeeded) {
+                        "$outcomeDetail; visible UI transition verified"
+                    } else {
+                        "$outcomeDetail; no visible UI transition detected"
+                    }
+                }
                 lastActionSummary = "${decision.actionType.name}: $outcomeDetail"
                 val stepLabel = decision.shortLabel.trim().ifEmpty {
                     when (decision.actionType) {
@@ -364,7 +431,7 @@ class AgentOrchestrator @Inject constructor(
                     thought = decision.thought,
                     action = ExecutionStateTracker.buildActionSignature(decision),
                     result = outcomeDetail,
-                    provider = modelResult.providerUsed,
+                    provider = activeProviderName,
                 )
 
                 if (decision.actionType == AgentActionType.DONE) {
@@ -439,14 +506,18 @@ class AgentOrchestrator @Inject constructor(
         )
     }
 
-    private suspend fun executeDecision(decision: AgentDecision, currentPackage: String): Pair<Boolean, String> {
+    private suspend fun executeDecision(
+        decision: AgentDecision,
+        currentPackage: String,
+        expectedScreenHash: String,
+    ): Pair<Boolean, String> {
         return when (decision.actionType) {
             AgentActionType.TAP -> {
                 val id = decision.nodeId
                 val result = when {
-                    id != null -> actionExecutor.tap(id)
+                    id != null -> actionExecutor.tap(id, expectedScreenHash)
                     decision.xPct != null && decision.yPct != null ->
-                        actionExecutor.tapNormalizedCoordinates(decision.xPct, decision.yPct)
+                        actionExecutor.tapNormalizedCoordinates(decision.xPct, decision.yPct, expectedScreenHash)
                     else -> ActionResult.Failed("Missing node_id or coordinates for tap")
                 }
                 (result is ActionResult.Success) to result.describe()
@@ -454,7 +525,12 @@ class AgentOrchestrator @Inject constructor(
             AgentActionType.TYPE -> {
                 val id = decision.nodeId ?: return false to "Missing node_id for type"
                 val text = decision.text.orEmpty()
-                val result = actionExecutor.typeText(id, text, submit = decision.submit)
+                val result = actionExecutor.typeText(
+                    id,
+                    text,
+                    submit = decision.submit,
+                    expectedScreenHash = expectedScreenHash,
+                )
                 (result is ActionResult.Success) to result.describe()
             }
             AgentActionType.SCROLL -> {
@@ -463,7 +539,11 @@ class AgentOrchestrator @Inject constructor(
                 } else {
                     ScrollDirection.DOWN
                 }
-                val result = actionExecutor.scroll(dir, decision.nodeId)
+                val result = actionExecutor.scroll(
+                    dir,
+                    decision.nodeId,
+                    expectedScreenHash = expectedScreenHash,
+                )
                 (result is ActionResult.Success) to result.describe()
             }
             AgentActionType.BACK -> {
@@ -498,6 +578,37 @@ class AgentOrchestrator @Inject constructor(
             AgentActionType.ASK_USER -> true to (decision.text ?: "Waiting for user")
             AgentActionType.DONE -> true to decision.thought
         }
+    }
+
+    private fun requiresVisibleTransition(decision: AgentDecision): Boolean {
+        return when (decision.actionType) {
+            AgentActionType.TAP,
+            AgentActionType.SCROLL,
+            AgentActionType.BACK,
+            AgentActionType.HOME,
+            AgentActionType.OPEN_APP,
+            AgentActionType.OPEN_SETTINGS,
+            AgentActionType.SHARE_FILE -> true
+            AgentActionType.TYPE -> decision.submit
+            else -> false
+        }
+    }
+
+    private suspend fun waitForVisibleTransition(before: PrunedScreen): Boolean {
+        repeat(4) { attempt ->
+            delay(250L + attempt * 180L)
+            when (val perception = accessibilityBridge.captureScreen()) {
+                is PerceptionState.Ready -> {
+                    val after = perception.screen
+                    if (after.packageName != before.packageName || after.screenHash != before.screenHash) {
+                        return true
+                    }
+                }
+                is PerceptionState.Blocked -> return false
+                PerceptionState.Unavailable -> Unit
+            }
+        }
+        return false
     }
 
     private fun ActionResult.describe(): String = when (this) {

@@ -22,8 +22,9 @@ class ActionExecutor @Inject constructor(
     private val accessibilityBridge: AccessibilityBridge,
     private val hardBlockGuard: HardBlockGuard,
 ) {
-    suspend fun tap(nodeId: Int): ActionResult {
+    suspend fun tap(nodeId: Int, expectedScreenHash: String? = null): ActionResult {
         checkBlocked()?.let { return it }
+        validateExpectedScreen(expectedScreenHash)?.let { return it }
 
         val target = accessibilityBridge.lastPrunedScreen?.nodeTargets?.get(nodeId)
         val liveNode = accessibilityBridge.getLiveNode(nodeId)
@@ -48,8 +49,13 @@ class ActionExecutor @Inject constructor(
         return ActionResult.Failed("Node #$nodeId not found or could not be tapped")
     }
 
-    suspend fun tapNormalizedCoordinates(xPct: Float, yPct: Float): ActionResult {
+    suspend fun tapNormalizedCoordinates(
+        xPct: Float,
+        yPct: Float,
+        expectedScreenHash: String? = null,
+    ): ActionResult {
         checkBlocked()?.let { return it }
+        validateExpectedScreen(expectedScreenHash)?.let { return it }
         val (width, height) = accessibilityBridge.getScreenDimensions()
         val x = (xPct.coerceIn(0.02f, 0.98f) * width)
         val y = (yPct.coerceIn(0.02f, 0.98f) * height)
@@ -61,63 +67,70 @@ class ActionExecutor @Inject constructor(
         }
     }
 
-    suspend fun typeText(nodeId: Int, text: String, submit: Boolean = false): ActionResult {
+    suspend fun typeText(
+        nodeId: Int,
+        text: String,
+        submit: Boolean = false,
+        expectedScreenHash: String? = null,
+    ): ActionResult {
         checkBlocked()?.let { return it }
+        validateExpectedScreen(expectedScreenHash)?.let { return it }
 
-        var focusTarget = accessibilityBridge.getLiveNode(nodeId)
-        val target = accessibilityBridge.lastPrunedScreen?.nodeTargets?.get(nodeId)
+        val targetNode = accessibilityBridge.getLiveNode(nodeId)
+            ?: return ActionResult.Failed("Input target #$nodeId is no longer on the observed screen")
 
-        if (focusTarget == null && target != null && target.bounds.isValidArea) {
-            accessibilityBridge.dispatchTapGesture(
-                target.bounds.centerX.toFloat(),
-                target.bounds.centerY.toFloat(),
-            )
-            delay(250)
-            focusTarget = accessibilityBridge.getLiveNode(nodeId) ?: accessibilityBridge.findFirstFocusedEditableNode()
-        }
-
-        if (focusTarget == null) {
-            return ActionResult.Failed("Input node #$nodeId not found")
-        }
-
-        // If node is a clickable non-editable search container (common in food/e-commerce apps),
-        // tap it first to reveal the actual EditText screen, then locate the focused input.
-        if (!focusTarget.isEditable && findEditableChild(focusTarget) == null) {
-            performClickOrAncestor(focusTarget)
-            delay(420)
-            focusTarget = accessibilityBridge.findFirstFocusedEditableNode() ?: focusTarget
-        }
-
-        focusTarget.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        performClickOrAncestor(focusTarget)
-        delay(150)
-
-        val editableNode = if (focusTarget.isEditable) {
-            focusTarget
+        // A real editable descendant is acceptable only when it belongs to the selected target.
+        // Otherwise open the selected search/container control and require a focused input.
+        var editableNode: AccessibilityNodeInfo? = if (targetNode.isEditable) {
+            targetNode
         } else {
-            findEditableChild(focusTarget) ?: accessibilityBridge.findFirstFocusedEditableNode() ?: focusTarget
+            findEditableChild(targetNode)
         }
 
+        if (editableNode == null) {
+            if (!performClickOrAncestor(targetNode)) {
+                return ActionResult.Failed("Could not open input control #$nodeId")
+            }
+            delay(420)
+            editableNode = accessibilityBridge.findFocusedEditableNode()
+                ?: return ActionResult.Failed("Input control opened, but no focused text field appeared")
+        }
+
+        if (!editableNode.isVisibleToUser || !editableNode.isEnabled || !editableNode.isEditable) {
+            return ActionResult.Failed("Selected input target is not an enabled editable field")
+        }
+
+        editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         val setOk = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (!setOk) {
-            return ActionResult.Failed("Failed to type text into node #$nodeId")
+            return ActionResult.Failed("Failed to type text into selected input #$nodeId")
         }
 
         if (submit) {
             delay(180)
-            editableNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            val submitted = editableNode.performAction(
+                AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id,
+            )
+            if (!submitted) {
+                return ActionResult.Failed("Text was entered, but the input did not accept submit")
+            }
         }
 
         return ActionResult.Success(
-            if (submit) "Typed '$text' and submitted" else "Typed '$text' into node #$nodeId",
+            if (submit) "Typed into selected input and submitted" else "Typed into selected input #$nodeId",
         )
     }
 
-    suspend fun scroll(direction: ScrollDirection, nodeId: Int? = null): ActionResult {
+    suspend fun scroll(
+        direction: ScrollDirection,
+        nodeId: Int? = null,
+        expectedScreenHash: String? = null,
+    ): ActionResult {
         checkBlocked()?.let { return it }
+        validateExpectedScreen(expectedScreenHash)?.let { return it }
 
         val scrollable = accessibilityBridge.findScrollableNode(nodeId)
         if (scrollable != null) {
@@ -158,6 +171,21 @@ class ActionExecutor @Inject constructor(
             ActionResult.Success("Navigated home")
         } else {
             ActionResult.Failed("Global home action failed")
+        }
+    }
+
+    private fun validateExpectedScreen(expectedScreenHash: String?): ActionResult? {
+        if (expectedScreenHash.isNullOrBlank()) return null
+        return when (val perception = accessibilityBridge.captureScreen()) {
+            is PerceptionState.Ready -> {
+                if (perception.screen.screenHash == expectedScreenHash) {
+                    null
+                } else {
+                    ActionResult.Failed("Screen changed after planning; discarded the stale target")
+                }
+            }
+            is PerceptionState.Blocked -> ActionResult.Blocked(perception.message)
+            PerceptionState.Unavailable -> ActionResult.Failed("Could not refresh the screen before acting")
         }
     }
 

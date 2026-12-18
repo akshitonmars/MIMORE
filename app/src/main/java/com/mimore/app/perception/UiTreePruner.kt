@@ -104,7 +104,7 @@ class UiTreePruner @Inject constructor(
         var hasLoadingCopy = false
 
         for (candidate in limitedCandidates) {
-            val nodeId = nextId++
+            val nodeId = nextId
             val flags = buildList {
                 if (candidate.raw.isClickable) add("click")
                 if (candidate.raw.isEditable) add("edit")
@@ -146,9 +146,10 @@ class UiTreePruner @Inject constructor(
 
             val formattedLine = formatCompactLine(pruned, flags)
             if (lineBuilder.length + formattedLine.length + 1 > maxChars) {
-                break
+                continue
             }
 
+            nextId++
             if (pruned.clickable && pruned.enabled) clickableCount++
             prunedNodes += pruned
             targets[nodeId] = NodeTarget(

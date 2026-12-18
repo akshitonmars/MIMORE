@@ -155,6 +155,20 @@ class AccessibilityBridge @Inject constructor(
         }.getOrDefault(false)
     }
 
+    fun findFocusedEditableNode(): AccessibilityNodeInfo? {
+        val root = service?.rootInActiveWindow ?: return null
+        fun walk(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+            if (depth > 30) return null
+            if (node.isEditable && node.isVisibleToUser && node.isFocused) return node
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                walk(child, depth + 1)?.let { return it }
+            }
+            return null
+        }
+        return walk(root, 0)
+    }
+
     fun findFirstFocusedEditableNode(): AccessibilityNodeInfo? {
         val root = service?.rootInActiveWindow ?: return null
         fun walk(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {

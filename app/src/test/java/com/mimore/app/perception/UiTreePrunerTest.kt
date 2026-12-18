@@ -111,4 +111,33 @@ class UiTreePrunerTest {
         assertTrue(pruned.isEmptyOrUnclickable)
         assertTrue(pruner.prune(null).isEmptyOrUnclickable)
     }
+    @Test
+    fun `keeps later actionable controls when an earlier text node exceeds the character budget`() {
+        val tree = RawUiNode(
+            packageName = "com.example",
+            className = "android.widget.FrameLayout",
+            children = listOf(
+                RawUiNode(
+                    packageName = "com.example",
+                    className = "android.widget.TextView",
+                    text = "x".repeat(100),
+                    bounds = NodeBounds(0, 0, 300, 40),
+                ),
+                RawUiNode(
+                    packageName = "com.example",
+                    className = "android.widget.Button",
+                    text = "Continue",
+                    isClickable = true,
+                    bounds = NodeBounds(0, 50, 200, 90),
+                ),
+            ),
+        )
+
+        val pruned = pruner.prune(tree, maxNodes = 10, maxChars = 100)
+
+        assertTrue(pruned.nodes.any { it.text == "Continue" && it.clickable })
+        assertEquals(1, pruned.clickableCount)
+        assertTrue(pruned.compactText.length <= 100)
+    }
+
 }

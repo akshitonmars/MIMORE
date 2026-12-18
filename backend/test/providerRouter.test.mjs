@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ProviderHealthRegistry,
+  buildUserPrompt,
   computeTaskMaxTokens,
   executeWithOrchestration,
   planIntentAndTier,
@@ -31,6 +32,21 @@ const fullEnv = {
   NVIDIA_NIM_API_KEY: 'nim-key',
   OPENROUTER_API_KEY: 'or-key',
 };
+
+
+test('completion-check prompt treats planner completion as unverified and requires visible evidence', () => {
+  const prompt = buildUserPrompt({
+    goal: 'Add two breads to the cart and report their price',
+    step: 5,
+    maxSteps: 20,
+    is_completion_check: true,
+    prunedScreenText: '#1 TextView "Cart is empty"',
+  });
+
+  assert.match(prompt, /COMPLETION_CHECK/);
+  assert.match(prompt, /visible evidence clearly proves the result/);
+  assert.match(prompt, /Cart is empty/);
+});
 
 test('bounds max_tokens per task instead of defaulting to 65536', () => {
   assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 700);

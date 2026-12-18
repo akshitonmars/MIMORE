@@ -146,4 +146,44 @@ class ModelRouterTest {
         assertTrue(body.providers.groq)
         assertTrue(body.providers.nvidia)
     }
+    @Test
+    fun `completion verification always uses backend instead of local edge stub`() = runTest {
+        val config = FakeBackendConfigSource(
+            AppPreferencesState(
+                backendBaseUrl = "https://mimore-api.example.com",
+                useLocalEdgeStub = true,
+            ),
+        )
+        var sentBody = ""
+        val transport = FakeTransport(
+            postHandler = { _, _, body ->
+                sentBody = body
+                HttpResult(
+                    200,
+                    """{"providerUsed":"Gemini (gemini-flash)","decision":{"thought":"Evidence confirms the result","action":"done"}}""",
+                )
+            },
+        )
+
+        val router = ModelRouter(
+            configSource = config,
+            backendProvider = BackendProvider(transport, config),
+            localEdgeProvider = LocalEdgeProvider(),
+        )
+
+        val result = router.routeAndInfer(
+            ModelRequest(
+                goal = "Verify the requested result",
+                step = 4,
+                maxSteps = 15,
+                prunedScreenText = "#1 TextView \"Result ready\"",
+                isCompletionCheck = true,
+            ),
+        )
+
+        assertTrue(result.isSuccess)
+        assertTrue(sentBody.contains("\"is_completion_check\":true"))
+        assertTrue(transport.calledUrls.single().endsWith("/api/v1/agent-step"))
+    }
+
 }

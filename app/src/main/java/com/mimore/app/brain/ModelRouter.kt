@@ -19,6 +19,7 @@ class ModelRouter @Inject constructor(
         val requiresCloud = request.requiresPlanning ||
             request.hasScreenshot ||
             request.isLoopRecovery ||
+            request.isCompletionCheck ||
             request.step <= 1
 
         var failoverReason: String? = null

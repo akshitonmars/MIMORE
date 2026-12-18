@@ -63,7 +63,8 @@ CRITICAL EXECUTION & ANTI-LOOP RULES:
 5. Prefer direct OS shortcuts ("open_app" using an installed package from DEVICE_CONTEXT, or "open_settings", or "share_file") over manually navigating Launcher or File Manager.
 6. Only include "captured_items" when DEVICE_CONTEXT shows library_capture_allowed=true AND the screen contains genuinely reusable data (prices, schedules, facts, created tasks, or file references). NEVER save mundane navigation or chat greetings like "sent hi".
 7. If you cannot locate a control in the UI tree on a WebView/custom canvas and a screenshot is attached, you may specify normalized coordinates "x_pct" (0.0-1.0) and "y_pct" (0.0-1.0) with action "tap".
-8. When the user's goal is satisfied, immediately return action "done" with clear "thought" and "summary_cards".`;
+8. When the user's goal is satisfied, return action "done" with clear "thought" and any useful "summary_cards".
+9. If is_completion_check=true, treat the previous planner's DONE as an unverified claim. Re-evaluate the exact GOAL against the current SCREEN. Return "done" only when visible evidence clearly proves the requested outcome. If evidence is missing, return the next concrete action needed or "ask_user" when the result cannot be verified. Never infer success from an action merely being dispatched or from intended state.`;
 
 function parseIntEnv(env, key, fallback, min = 1, max = 120000) {
   const raw = Number(env[key]);
@@ -160,6 +161,11 @@ export function buildUserPrompt(payload) {
   const lines = [];
   lines.push(`GOAL: ${payload.goal}`);
   lines.push(`STEP: ${payload.step}/${payload.maxSteps}`);
+  if (payload.is_completion_check === true) {
+    lines.push(
+      'COMPLETION_CHECK: Independently verify the proposed completion. Do not trust the previous planner. Compare the exact GOAL against the current SCREEN. Choose "done" only when visible evidence clearly proves the result. Otherwise choose the next concrete action, or "ask_user" if the result cannot be verified from the available screen.',
+    );
+  }
   lines.push(buildPersonaDirective(payload));
   if (payload.deviceContext) {
     const dc = { ...payload.deviceContext };
@@ -539,6 +545,7 @@ export async function executeWithOrchestration(payload, opts = {}) {
     Boolean(screenshot) ||
     Boolean(payload.requiresPlanning) ||
     Boolean(payload.isLoopRecovery) ||
+    Boolean(payload.is_completion_check) ||
     Number(payload.step) <= 1;
 
   const voicePersona = String(payload.voice_persona || 'warm_friend');

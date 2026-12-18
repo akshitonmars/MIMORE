@@ -20,6 +20,7 @@ data class ModelRequest(
     val voicePersona: String = "warm_friend",
     val languageStyle: String = "english",
     val inputMode: String = "text",
+    val isCompletionCheck: Boolean = false,
 ) {
     val hasScreenshot: Boolean get() = screenshotJpegBytes != null && screenshotJpegBytes.isNotEmpty()
 }
