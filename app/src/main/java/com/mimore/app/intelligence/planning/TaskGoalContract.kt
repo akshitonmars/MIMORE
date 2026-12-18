@@ -59,6 +59,17 @@ data class TaskGoalContract(
         return screen.dialogKind == ScreenDialogKind.NONE && isDestinationVisible(screen, targetPackage)
     }
 
+    fun cartContentsVerified(progress: TaskProgressLedger, screen: PrunedScreen): Boolean {
+        if (!isCartTask || !progress.quotaMet || screen.navigationState != ScreenNavigationState.CART_OR_REVIEW) return false
+        if (progress.verifiedItems.size < targetItemCount) return false
+        val visible = screen.compactText.lowercase()
+        return progress.verifiedItems.take(targetItemCount).all { title ->
+            val normalizedTitle = title.substringBefore("₹").substringBefore("$").trim()
+                .lowercase().replace(Regex("""[^a-z0-9]+"""), " ").trim()
+            normalizedTitle.isNotBlank() && visible.contains(normalizedTitle)
+        }
+    }
+
     fun renderTaskState(progress: TaskProgressLedger, screen: PrunedScreen): String {
         val observed = screen.packageName + " / " + screen.navigationState.wireValue
         return when (kind) {
@@ -207,7 +218,23 @@ object ActionPreconditionGuard {
         if (progress.quotaMet) {
             if (screen.navigationState == ScreenNavigationState.CART_OR_REVIEW) {
                 return when (decision.actionType) {
-                    AgentActionType.DONE,
+                    AgentActionType.DONE -> if (contract.cartContentsVerified(progress, screen)) {
+                        decision
+                    } else if (screen.nodes.any { it.scrollable }) {
+                        AgentDecision(
+                            shortLabel = "Verify cart line items",
+                            thought = "The cart is open, but the visible cart screen does not yet prove every requested item is present. Inspect the cart before completing.",
+                            action = "scroll",
+                            direction = "down",
+                        )
+                    } else {
+                        AgentDecision(
+                            shortLabel = "Cart contents not verified",
+                            thought = "Do not report completion until requested product names are visible in the cart.",
+                            action = "ask_user",
+                            text = "The cart is open, but I cannot verify all requested products from the visible cart contents.",
+                        )
+                    }
                     AgentActionType.SCROLL,
                     AgentActionType.WAIT,
                     AgentActionType.ASK_USER,
