@@ -105,6 +105,39 @@ class TaskGoalContractTest {
     }
 
     @Test
+    fun rejectsDoneWhenRequestedLineItemsAreNotVisibleInCart() {
+        val goal = TaskGoalContract.parse("Add two different types of bread to cart")
+        val progress = TaskProgressLedger(goal)
+        assertTrue(progress.recordVerifiedAdd("Amul Milk Bread"))
+        assertTrue(progress.recordVerifiedAdd("Harvest Gold Bread"))
+        val screen = screen(
+            state = ScreenNavigationState.CART_OR_REVIEW,
+            text = "View Cart Bill Summary To Pay ₹120",
+        )
+        val guarded = ActionPreconditionGuard.enforce(
+            goal, progress, screen, AgentDecision(action = "done")
+        )
+        assertEquals("ask_user", guarded.action)
+    }
+
+    @Test
+    fun allowsDoneOnlyWhenAllRequestedProductsAreVisibleInCart() {
+        val goal = TaskGoalContract.parse("Add two different types of bread to cart")
+        val progress = TaskProgressLedger(goal)
+        assertTrue(progress.recordVerifiedAdd("Amul Milk Bread"))
+        assertTrue(progress.recordVerifiedAdd("Harvest Gold Bread"))
+        val screen = screen(
+            state = ScreenNavigationState.CART_OR_REVIEW,
+            text = "Amul Milk Bread Harvest Gold Bread Bill Summary To Pay ₹120",
+        )
+        assertTrue(goal.cartContentsVerified(progress, screen))
+        val guarded = ActionPreconditionGuard.enforce(
+            goal, progress, screen, AgentDecision(action = "done")
+        )
+        assertEquals("done", guarded.action)
+    }
+
+    @Test
     fun allowsReadOnlyScrollingInsideCartAfterQuotaIsMet() {
         val goal = TaskGoalContract.parse("Add two types of bread to cart")
         val progress = TaskProgressLedger(goal)
