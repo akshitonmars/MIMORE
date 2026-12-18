@@ -101,11 +101,37 @@ class UiTreePruner @Inject constructor(
         val lineBuilder = StringBuilder("PKG:${redactedRoot.packageName}\n")
         val structureBuilder = StringBuilder(redactedRoot.packageName).append('|')
 
+        val priorityRoles = setOf(
+            UiSemanticRole.CART_BUTTON,
+            UiSemanticRole.CHECKOUT_CTA,
+            UiSemanticRole.SEARCH_INPUT,
+            UiSemanticRole.SEARCH_TRIGGER,
+            UiSemanticRole.DIALOG_DISMISS,
+            UiSemanticRole.CONFIRMATION_CTA,
+            UiSemanticRole.SEND_ACTION,
+        )
+        val preClassified = limitedCandidates.map { candidate ->
+            val role = semanticUiAnalyzer.classifyNodeRole(
+                node = candidate.raw,
+                shortClass = candidate.shortClass,
+                packageName = redactedRoot.packageName,
+                screenHeightPx = screenHeightPx,
+            )
+            candidate to role
+        }
+        val reservedPriorityChars = preClassified
+            .filter { (_, role) -> role in priorityRoles }
+            .sumOf { (cand, role) ->
+                (cand.raw.text?.length ?: cand.raw.contentDescription?.length ?: 12).coerceAtMost(60) + role.wireValue.length + 34
+            }
+            .coerceAtMost(maxChars / 3)
+
         var nextId = 1
         var clickableCount = 0
         var hasLoadingCopy = false
+        var remainingPriorityChars = reservedPriorityChars
 
-        for (candidate in limitedCandidates) {
+        for ((candidate, role) in preClassified) {
             val nodeId = nextId
             val flags = buildList {
                 if (candidate.raw.isClickable) add("click")
@@ -131,12 +157,6 @@ class UiTreePruner @Inject constructor(
                 hasLoadingCopy = true
             }
 
-            val role = semanticUiAnalyzer.classifyNodeRole(
-                node = candidate.raw,
-                shortClass = candidate.shortClass,
-                packageName = redactedRoot.packageName,
-                screenHeightPx = screenHeightPx,
-            )
             val pruned = PrunedUiNode(
                 nodeId = nodeId,
                 cls = candidate.shortClass,
@@ -154,8 +174,13 @@ class UiTreePruner @Inject constructor(
             )
 
             val formattedLine = formatCompactLine(pruned, flags, role)
-            if (lineBuilder.length + formattedLine.length + 1 > maxChars) {
+            val isPriority = role in priorityRoles
+            val effectiveMax = if (isPriority) maxChars else (maxChars - remainingPriorityChars)
+            if (lineBuilder.length + formattedLine.length + 1 > effectiveMax) {
                 continue
+            }
+            if (isPriority) {
+                remainingPriorityChars = (remainingPriorityChars - (formattedLine.length + 1)).coerceAtLeast(0)
             }
 
             nextId++

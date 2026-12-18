@@ -25,10 +25,39 @@ class ExecutionStateTracker {
     private var lastActionSignature: String? = null
     private var consecutiveStallCount: Int = 0
     private var consecutiveFailureCount: Int = 0
+    private var consecutiveStaleReobserveCount: Int = 0
     private var recoveryAttemptCount: Int = 0
+    private val failedNavTargets = HashSet<String>()
     private val executedStepKeys = HashSet<String>()
 
     val stepHistory: List<String> get() = recentSteps.toList()
+
+    fun recordStaleReobserve(): LoopDecision? {
+        consecutiveStaleReobserveCount++
+        return if (consecutiveStaleReobserveCount >= MAX_STALE_REOBSERVES) {
+            LoopDecision.GracefulStop(
+                "Stopped gracefully: screen kept changing faster than actions could settle.",
+            )
+        } else {
+            null
+        }
+    }
+
+    fun recordExternalNavigation(
+        step: Int,
+        actionSignature: String,
+        targetPackageOrUrl: String,
+        succeeded: Boolean,
+        detail: String,
+    ) {
+        recentSteps.addLast("Step $step [nav]: $actionSignature -> $detail")
+        while (recentSteps.size > MAX_HISTORY_ENTRIES) {
+            recentSteps.removeFirst()
+        }
+        if (!succeeded && targetPackageOrUrl.isNotBlank()) {
+            failedNavTargets += targetPackageOrUrl.lowercase()
+        }
+    }
 
     fun tryClaimExecutionSlot(step: Int, decision: AgentDecision): Boolean {
         val slotKey = "$step:${buildActionSignature(decision)}"
@@ -77,6 +106,15 @@ class ExecutionStateTracker {
 
         val sig = buildActionSignature(decision)
         val blockedSet = blockedActionsByScreen[screen.screenHash]
+
+        if (act == AgentActionType.OPEN_APP || act == AgentActionType.OPEN_SETTINGS) {
+            val targetKey = decision.text.orEmpty().trim().lowercase()
+            if (targetKey.isNotBlank() && targetKey in failedNavTargets) {
+                return LoopDecision.GracefulStop(
+                    "Stopped gracefully: repeated failed navigation target '${decision.text.orEmpty()}'.",
+                )
+            }
+        }
 
         if (blockedSet != null && sig in blockedSet) {
             recoveryAttemptCount++
@@ -147,6 +185,7 @@ class ExecutionStateTracker {
     ): LoopDecision? {
         val sig = buildActionSignature(decision)
         lastActionSignature = sig
+        consecutiveStaleReobserveCount = 0
 
         recentSteps.addLast("Step $step [${screen.packageName.substringAfterLast('.')}]: $sig -> ${verification.summary}")
         while (recentSteps.size > MAX_HISTORY_ENTRIES) {
@@ -160,6 +199,9 @@ class ExecutionStateTracker {
                 return null
             }
             consecutiveFailureCount++
+            if (decision.actionType == AgentActionType.OPEN_APP || decision.actionType == AgentActionType.OPEN_SETTINGS) {
+                decision.text?.trim()?.takeIf { it.isNotBlank() }?.lowercase()?.let { failedNavTargets += it }
+            }
             if (decision.actionType != AgentActionType.WAIT) {
                 blockAction(screen.screenHash, sig)
             }
@@ -187,9 +229,10 @@ class ExecutionStateTracker {
     }
 
     companion object {
-        private const val MAX_HISTORY_ENTRIES = 8
+        private const val MAX_HISTORY_ENTRIES = 12
         private const val MAX_CONSECUTIVE_FAILURES = 3
         private const val MAX_RECOVERY_ATTEMPTS = 3
+        private const val MAX_STALE_REOBSERVES = 6
 
         fun buildActionSignature(decision: AgentDecision): String {
             return when (decision.actionType) {

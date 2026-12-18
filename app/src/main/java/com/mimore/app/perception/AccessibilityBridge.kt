@@ -16,6 +16,12 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 
+enum class PerceptionUnavailableReason {
+    NONE,
+    SERVICE_DISCONNECTED,
+    NO_ACTIVE_WINDOW,
+}
+
 sealed interface PerceptionState {
     data object Unavailable : PerceptionState
     data class Blocked(val packageName: String, val message: String) : PerceptionState
@@ -45,9 +51,14 @@ class AccessibilityBridge @Inject constructor(
     var lastPrunedScreen: PrunedScreen? = null
         private set
 
+    @Volatile
+    var lastUnavailableReason: PerceptionUnavailableReason = PerceptionUnavailableReason.NONE
+        private set
+
     fun attach(accessibilityService: MimoreAccessibilityService) {
         service = accessibilityService
         _isConnected.value = true
+        lastUnavailableReason = PerceptionUnavailableReason.NONE
     }
 
     fun detach() {
@@ -62,9 +73,20 @@ class AccessibilityBridge @Inject constructor(
         _blockedBanner.value = if (check.isBlocked) check.reason else null
     }
 
+    override fun unavailableReason(): PerceptionUnavailableReason = lastUnavailableReason
+
     override fun captureScreen(): PerceptionState {
-        val svc = service ?: return PerceptionState.Unavailable
-        val root = svc.rootInActiveWindow ?: return PerceptionState.Unavailable
+        val svc = service
+        if (svc == null) {
+            lastUnavailableReason = PerceptionUnavailableReason.SERVICE_DISCONNECTED
+            return PerceptionState.Unavailable
+        }
+        val root = svc.rootInActiveWindow ?: findFallbackApplicationRoot(svc)
+        if (root == null) {
+            lastUnavailableReason = PerceptionUnavailableReason.NO_ACTIVE_WINDOW
+            return PerceptionState.Unavailable
+        }
+        lastUnavailableReason = PerceptionUnavailableReason.NONE
         val pkg = root.packageName?.toString().orEmpty()
 
         val signals = collectQuickSignals(root)
@@ -100,7 +122,7 @@ class AccessibilityBridge @Inject constructor(
             return cached
         }
         val target = lastPrunedScreen?.nodeTargets?.get(nodeId) ?: return null
-        val root = service?.rootInActiveWindow ?: return null
+        val root = service?.rootInActiveWindow ?: service?.let(::findFallbackApplicationRoot) ?: return null
         return findNodeByBounds(root, target.bounds, target.className)
     }
 
@@ -109,7 +131,7 @@ class AccessibilityBridge @Inject constructor(
             val preferred = getLiveNode(preferredNodeId)
             if (preferred?.isScrollable == true) return preferred
         }
-        val root = service?.rootInActiveWindow ?: return null
+        val root = service?.rootInActiveWindow ?: service?.let(::findFallbackApplicationRoot) ?: return null
         return findFirstScrollable(root)
     }
 
@@ -157,7 +179,7 @@ class AccessibilityBridge @Inject constructor(
     }
 
     fun findFocusedEditableNode(): AccessibilityNodeInfo? {
-        val root = service?.rootInActiveWindow ?: return null
+        val root = service?.rootInActiveWindow ?: service?.let(::findFallbackApplicationRoot) ?: return null
         fun walk(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
             if (depth > 30) return null
             if (node.isEditable && node.isVisibleToUser && node.isFocused) return node
@@ -171,7 +193,7 @@ class AccessibilityBridge @Inject constructor(
     }
 
     fun findFirstFocusedEditableNode(): AccessibilityNodeInfo? {
-        val root = service?.rootInActiveWindow ?: return null
+        val root = service?.rootInActiveWindow ?: service?.let(::findFallbackApplicationRoot) ?: return null
         fun walk(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
             if (depth > 30) return null
             if (node.isEditable && node.isVisibleToUser && node.isFocused) return node
@@ -278,6 +300,25 @@ class AccessibilityBridge @Inject constructor(
             if (match != null) return match
         }
         return null
+    }
+
+    private fun findFallbackApplicationRoot(svc: MimoreAccessibilityService): AccessibilityNodeInfo? {
+        return runCatching {
+            val windows = svc.windows.orEmpty()
+            val candidates = windows
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .sortedWith(
+                    compareByDescending<AccessibilityWindowInfo> { it.isActive }
+                        .thenByDescending { it.isFocused },
+                )
+            for (win in candidates) {
+                val root = win.root ?: continue
+                if (root.packageName?.toString() != svc.packageName) {
+                    return@runCatching root
+                }
+            }
+            candidates.firstNotNullOfOrNull { it.root }
+        }.getOrNull()
     }
 
     private fun clearNodeCache() {

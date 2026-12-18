@@ -21,6 +21,7 @@ import javax.inject.Singleton
 
 data class MimorePermissionsSnapshot(
     val accessibilityEnabled: Boolean = false,
+    val accessibilityNeedsRebind: Boolean = false,
     val overlayEnabled: Boolean = false,
     val notificationListenerEnabled: Boolean = false,
     val filesAccessEnabled: Boolean = false,
@@ -45,8 +46,11 @@ class PermissionChecker @Inject constructor(
     private val assistantRoleHelper: AssistantRoleHelper,
 ) {
     fun snapshot(): MimorePermissionsSnapshot {
+        val a11ySetting = isAccessibilitySettingEnabled()
+        val a11yBound = accessibilityBridge.isConnected.value
         return MimorePermissionsSnapshot(
-            accessibilityEnabled = isAccessibilityEnabled(),
+            accessibilityEnabled = a11yBound || a11ySetting,
+            accessibilityNeedsRebind = a11ySetting && !a11yBound,
             overlayEnabled = Settings.canDrawOverlays(context),
             notificationListenerEnabled = isNotificationListenerEnabled(),
             filesAccessEnabled = isFilesAccessGranted(),
@@ -74,8 +78,7 @@ class PermissionChecker @Inject constructor(
         )
     }
 
-    private fun isAccessibilityEnabled(): Boolean {
-        if (accessibilityBridge.isConnected.value) return true
+    fun isAccessibilitySettingEnabled(): Boolean {
         val expected = ComponentName(context, MimoreAccessibilityService::class.java).flattenToString()
         val enabled = Settings.Secure.getString(
             context.contentResolver,

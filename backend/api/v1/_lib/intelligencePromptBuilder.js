@@ -103,7 +103,7 @@ export function buildModularStepUserPrompt(payload, personaDirective) {
   }
 
   if (Array.isArray(payload.stepHistory) && payload.stepHistory.length > 0) {
-    lines.push(`STEP_HISTORY:\n${payload.stepHistory.slice(-6).join('\n')}`);
+    lines.push(`STEP_HISTORY:\n${payload.stepHistory.slice(-10).join('\n')}`);
   } else if (payload.previousActionSummary) {
     lines.push(`LAST_ACTION: ${payload.previousActionSummary}`);
   }

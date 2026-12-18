@@ -150,15 +150,16 @@ class AppKnowledgeRegistry @Inject constructor() {
                 interfaceGuidance = listOf(
                     "Top location_selector sets delivery address/pincode vs editable address_input in address sheets",
                     "Search is usually a two-stage search_trigger -> search_input",
-                    "Results expose filter_sort and product list items with prices/ETAs",
-                    "Cart review (cart_button) is distinct from final payment (checkout_cta)",
+                    "Results expose filter_sort and product cards with item buttons labeled role=add_to_cart",
+                    "Opening cart (cart_button) for review is distinct from add_to_cart and final payment (checkout_cta)",
                 ),
                 workflows = listOf(
                     AppWorkflowHint(
                         workflowName = "Add items to cart or order",
                         semanticSequence = listOf(
-                            "Tap search_trigger -> type first item in search_input -> tap Add on matching product",
-                            "For multi-item goals, repeat search & Add for every remaining item before opening cart_button",
+                            "Tap search_trigger -> type item in search_input -> tap role=add_to_cart on matching product",
+                            "Stop add_to_cart immediately once requested item quantities are met; do not add extra unrelated items",
+                            "Tap role=cart_button to open cart_review and verify requested items/quantities before done",
                             "Stop for user confirmation before any checkout_cta or payment tap",
                         ),
                     ),

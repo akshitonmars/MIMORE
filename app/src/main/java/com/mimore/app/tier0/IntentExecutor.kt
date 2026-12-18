@@ -1,9 +1,11 @@
 package com.mimore.app.tier0
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import com.mimore.app.perception.MimoreAccessibilityService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -100,6 +102,15 @@ class IntentExecutor @Inject constructor(
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+    }
+
+    fun isAccessibilityServiceEnabledInSettings(): Boolean {
+        val expected = ComponentName(context, MimoreAccessibilityService::class.java).flattenToString()
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ).orEmpty()
+        return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
     }
 
     fun openWebsite(uriString: String): Boolean {

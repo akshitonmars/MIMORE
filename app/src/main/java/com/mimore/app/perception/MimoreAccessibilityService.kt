@@ -3,6 +3,7 @@ package com.mimore.app.perception
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.content.Intent
 import android.os.Build
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
@@ -25,6 +26,9 @@ class MimoreAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (!accessibilityBridge.isConnected.value) {
+            accessibilityBridge.attach(this)
+        }
         val pkg = event?.packageName?.toString()
             ?: rootInActiveWindow?.packageName?.toString()
             ?: return
@@ -39,6 +43,11 @@ class MimoreAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         // Keep connection clean; orchestrator listens to isConnected state.
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        accessibilityBridge.detach()
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {

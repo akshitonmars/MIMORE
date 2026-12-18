@@ -267,10 +267,23 @@ fun SettingsScreen(
             SettingsGroup(header = "PERMISSIONS") {
                 CleanNavRow(
                     title = "Accessibility",
-                    trailing = if (permissions.accessibilityEnabled) "Active" else "Set up",
-                    trailingActive = permissions.accessibilityEnabled,
+                    trailing = when {
+                        permissions.accessibilityNeedsRebind -> "Reconnect"
+                        permissions.accessibilityEnabled -> "Active"
+                        else -> "Set up"
+                    },
+                    trailingActive = permissions.accessibilityEnabled && !permissions.accessibilityNeedsRebind,
                     onClick = onRequestAccessibility,
                 )
+                if (permissions.accessibilityNeedsRebind) {
+                    GroupDivider()
+                    CleanNavRow(
+                        title = "Toggle Accessibility Off & On",
+                        trailing = "Fix",
+                        trailingActive = false,
+                        onClick = onRequestAccessibility,
+                    )
+                }
                 if (!permissions.accessibilityEnabled) {
                     GroupDivider()
                     CleanNavRow(

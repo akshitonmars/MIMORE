@@ -15,6 +15,10 @@ class DefaultTier0Gateway @Inject constructor(
         return intentExecutor.resolvePackageFromText(goalOrAppName)
     }
 
+    override fun isAccessibilitySettingEnabled(): Boolean {
+        return intentExecutor.isAccessibilityServiceEnabledInSettings()
+    }
+
     override suspend fun openWebsite(url: String): Tier0ActionOutcome {
         val ok = intentExecutor.openWebsite(url)
         return if (ok) Tier0ActionOutcome(true, "Opened $url through the system web handler")

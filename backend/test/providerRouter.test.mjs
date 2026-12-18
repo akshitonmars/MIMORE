@@ -737,3 +737,41 @@ test('durable task state survives history truncation and preserves navigation/ca
   assert.ok(prompt.includes('PROHIBITED_ACTIONS=ADD_TO_CART'));
   assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('once the verified quota is met, never add another item'));
 });
+
+test('escalates VERIFY_CART_CONTENTS and keeps 10 step history entries', async () => {
+  const history = Array.from({ length: 10 }, (_, idx) => `Step ${idx + 1}: action_${idx + 1}`);
+  const prompt = buildUserPrompt({
+    goal: 'Add two different types of bread to cart',
+    step: 11,
+    maxSteps: 20,
+    prunedScreenText: 'STATE:nav=cart_review',
+    stepHistory: history,
+    task_state: 'CURRENT_PHASE=VERIFY_CART_CONTENTS\nITEM_QUOTA=bread: 2/2',
+  });
+  assert.ok(prompt.includes('Step 1: action_1'));
+
+  let calledUrl = '';
+  const res = await executeWithOrchestration(
+    {
+      goal: 'Add two breads to cart',
+      step: 11,
+      maxSteps: 20,
+      prunedScreenText: 'STATE:nav=cart_review',
+      task_state: 'CURRENT_PHASE=VERIFY_CART_CONTENTS',
+    },
+    {
+      env: fullEnv,
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async (url) => {
+        calledUrl = url;
+        return jsonResponse(200, {
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Verified', action: 'done' }) }] } }],
+        });
+      },
+    },
+  );
+  assert.equal(res.ok, true);
+  assert.ok(calledUrl.includes('generativelanguage.googleapis.com'));
+});

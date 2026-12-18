@@ -18,6 +18,7 @@ import com.mimore.app.intelligence.verification.ActionVerificationEngine
 import com.mimore.app.perception.ActionResult
 import com.mimore.app.perception.HardBlockGuard
 import com.mimore.app.perception.PerceptionState
+import com.mimore.app.perception.PerceptionUnavailableReason
 import com.mimore.app.perception.PiiRedactor
 import com.mimore.app.perception.PrunedScreen
 import com.mimore.app.perception.PrunedUiNode
@@ -224,6 +225,7 @@ class AgentOrchestrator @Inject constructor(
                         )
                         val opened = tier0Gateway.openWebsite(goalContract.websiteUrl)
                         lastActionSummary = opened.detail
+                        tracker.recordExternalNavigation(0, "open_url:${goalContract.websiteUrl}", goalContract.websiteUrl, opened.success, opened.detail)
                         taskLogSink.recordStep(taskId, 0, initialScreen?.packageName.orEmpty(), "Opened website",
                             "Direct web navigation", "open_url", opened.detail, "Tier0-Web")
                     }
@@ -246,6 +248,7 @@ class AgentOrchestrator @Inject constructor(
                             )
                             val launched = tier0Gateway.launchApp(pkg)
                             lastActionSummary = launched.detail
+                            tracker.recordExternalNavigation(0, "open_app:$pkg", pkg, launched.success, launched.detail)
                             tempContext = tempContext.copy(
                                 currentPackage = pkg,
                                 completedSteps = tempContext.completedSteps + "Opened $appLabel",
@@ -255,7 +258,7 @@ class AgentOrchestrator @Inject constructor(
                             if (launched.success) {
                                 if (stepSettleMs > 0L) delay(stepSettleMs)
                                 if (fastPathEngine.isSimpleOpenGoal(goal)) {
-                                    when (val postLaunch = perceptionGateway.captureScreen()) {
+                                    when (val postLaunch = perceptionGateway.captureScreenSettled()) {
                                         is PerceptionState.Ready -> {
                                             val fastComplete = fastPathEngine.evaluatePostLaunchCompletion(goal, pkg, postLaunch.screen)
                                             if (fastComplete is FastPathDecision.CompleteImmediately) {
@@ -291,7 +294,7 @@ class AgentOrchestrator @Inject constructor(
                 if (!currentCoroutineContext().isActive) break
 
                 // 1. OBSERVE LIVE SCREEN (always fresh so nodeIds & bounds never go stale after app animations/loads)
-                var screen = when (val perception = perceptionGateway.captureScreen()) {
+                var screen = when (val perception = perceptionGateway.captureScreenSettled()) {
                     is PerceptionState.Blocked -> {
                         val blocked = AgentRuntimeState.PausedBlocked(perception.packageName, perception.message)
                         updateState(blocked)
@@ -309,7 +312,7 @@ class AgentOrchestrator @Inject constructor(
                         return
                     }
                     PerceptionState.Unavailable -> {
-                        val msg = "Accessibility service is off. Turn on Mimore OS Agent in Settings."
+                        val msg = buildUnavailableMessage()
                         updateState(AgentRuntimeState.Failed(msg))
                         taskLogSink.finishTask(taskId, "FAILED", msg)
                         return
@@ -603,7 +606,7 @@ class AgentOrchestrator @Inject constructor(
                 // A planner's DONE is a claim, not proof. Refresh the screen and ask
                 // a separate verifier pass to confirm the requested outcome from evidence.
                 if (decision.actionType == AgentActionType.DONE && latestModelRequest != null) {
-                    screen = when (val latest = perceptionGateway.captureScreen()) {
+                    screen = when (val latest = perceptionGateway.captureScreenSettled()) {
                         is PerceptionState.Ready -> latest.screen
                         is PerceptionState.Blocked -> {
                             updateState(AgentRuntimeState.PausedBlocked(latest.packageName, latest.message))
@@ -611,7 +614,7 @@ class AgentOrchestrator @Inject constructor(
                             return
                         }
                         PerceptionState.Unavailable -> {
-                            val message = "Could not refresh the screen to verify task completion."
+                            val message = buildUnavailableMessage(fallback = "Could not refresh the screen to verify task completion.")
                             updateState(AgentRuntimeState.Failed(message))
                             taskLogSink.finishTask(taskId, "COMPLETION_UNVERIFIED", message)
                             return
@@ -792,12 +795,24 @@ class AgentOrchestrator @Inject constructor(
                     ),
                 )
 
-                val (succeeded, outcomeDetail) = executeDecision(
+                val execution = executeDecision(
                     decision = decision,
                     currentPackage = screen.packageName,
                     expectedScreenHash = screen.screenHash,
                     stepSettleMs = stepSettleMs,
                 )
+                if (execution.isStaleTarget) {
+                    val staleStop = tracker.recordStaleReobserve()
+                    if (staleStop is LoopDecision.GracefulStop) {
+                        updateState(AgentRuntimeState.Failed(staleStop.reason))
+                        taskLogSink.finishTask(taskId, "STOPPED_STALE_SCREEN", staleStop.reason)
+                        return
+                    }
+                    lastActionSummary = "Screen updated during planning; re-observing"
+                    continue
+                }
+                val succeeded = execution.succeeded
+                val outcomeDetail = execution.detail
                 if (succeeded && goalContract.isCartTask &&
                     decision.actionType == AgentActionType.TAP &&
                     targetNode?.semanticRole == UiSemanticRole.ADD_TO_CART.wireValue
@@ -1003,7 +1018,7 @@ class AgentOrchestrator @Inject constructor(
         currentPackage: String,
         expectedScreenHash: String,
         stepSettleMs: Long,
-    ): Pair<Boolean, String> {
+    ): ExecutionOutcome {
         return when (decision.actionType) {
             AgentActionType.TAP -> {
                 val id = decision.nodeId
@@ -1013,13 +1028,12 @@ class AgentOrchestrator @Inject constructor(
                         actionGateway.tapNormalizedCoordinates(decision.xPct, decision.yPct, expectedScreenHash)
                     else -> ActionResult.Failed("Missing node_id or coordinates for tap")
                 }
-                (result is ActionResult.Success) to result.describe()
+                result.toOutcome()
             }
             AgentActionType.TYPE -> {
-                val id = decision.nodeId ?: return false to "Missing node_id for type"
+                val id = decision.nodeId ?: return ExecutionOutcome(false, "Missing node_id for type")
                 val text = decision.text.orEmpty()
-                val result = actionGateway.typeText(id, text, submit = decision.submit, expectedScreenHash = expectedScreenHash)
-                (result is ActionResult.Success) to result.describe()
+                actionGateway.typeText(id, text, submit = decision.submit, expectedScreenHash = expectedScreenHash).toOutcome()
             }
             AgentActionType.SCROLL -> {
                 val dir = if (decision.direction.equals("up", ignoreCase = true)) {
@@ -1027,42 +1041,63 @@ class AgentOrchestrator @Inject constructor(
                 } else {
                     ScrollDirection.DOWN
                 }
-                val result = actionGateway.scroll(dir, decision.nodeId, expectedScreenHash)
-                (result is ActionResult.Success) to result.describe()
+                actionGateway.scroll(dir, decision.nodeId, expectedScreenHash).toOutcome()
             }
-            AgentActionType.BACK -> {
-                val r = actionGateway.back()
-                (r is ActionResult.Success) to r.describe()
-            }
-            AgentActionType.HOME -> {
-                val r = actionGateway.home()
-                (r is ActionResult.Success) to r.describe()
-            }
+            AgentActionType.BACK -> actionGateway.back().toOutcome()
+            AgentActionType.HOME -> actionGateway.home().toOutcome()
             AgentActionType.WAIT -> {
                 if (stepSettleMs > 0L) delay(stepSettleMs * 2)
-                true to "Waited for UI update"
+                ExecutionOutcome(true, "Waited for UI update")
             }
             AgentActionType.OPEN_APP -> {
                 val target = decision.text.orEmpty()
                 val outcome = tier0Gateway.launchApp(target)
                 if (outcome.success && stepSettleMs > 0L) delay(stepSettleMs)
-                outcome.success to outcome.detail
+                ExecutionOutcome(outcome.success, outcome.detail)
             }
             AgentActionType.OPEN_SETTINGS -> {
                 val target = decision.text.orEmpty()
                 val outcome = tier0Gateway.openSettings(target)
                 if (outcome.success && stepSettleMs > 0L) delay(stepSettleMs)
-                outcome.success to outcome.detail
+                ExecutionOutcome(outcome.success, outcome.detail)
             }
             AgentActionType.SHARE_FILE -> {
                 val keywordOrPath = decision.text.orEmpty()
                 val outcome = tier0Gateway.shareLocalFile(keywordOrPath, currentPackage, null)
-                outcome.success to outcome.detail
+                ExecutionOutcome(outcome.success, outcome.detail)
             }
-            AgentActionType.ASK_USER -> true to (decision.text ?: "Waiting for user")
-            AgentActionType.DONE -> true to decision.thought
+            AgentActionType.ASK_USER -> ExecutionOutcome(true, decision.text ?: "Waiting for user")
+            AgentActionType.DONE -> ExecutionOutcome(true, decision.thought)
         }
     }
+
+    private fun ActionResult.toOutcome(): ExecutionOutcome = when (this) {
+        is ActionResult.Success -> ExecutionOutcome(true, detail)
+        is ActionResult.Blocked -> ExecutionOutcome(false, reason)
+        is ActionResult.Failed -> ExecutionOutcome(false, reason, isStaleTarget = isStaleTarget)
+    }
+
+    private fun buildUnavailableMessage(fallback: String? = null): String {
+        return when (perceptionGateway.unavailableReason()) {
+            PerceptionUnavailableReason.NO_ACTIVE_WINDOW ->
+                fallback ?: "No active app window detected after transition. Return to the app and try again."
+            PerceptionUnavailableReason.SERVICE_DISCONNECTED,
+            PerceptionUnavailableReason.NONE,
+            -> {
+                if (tier0Gateway.isAccessibilitySettingEnabled()) {
+                    "Accessibility service is enabled in Settings, but Android disconnected it. Open Accessibility settings and toggle Mimore OS Agent off and back on."
+                } else {
+                    fallback ?: "Accessibility service is off. Turn on Mimore OS Agent in Settings."
+                }
+            }
+        }
+    }
+
+    private data class ExecutionOutcome(
+        val succeeded: Boolean,
+        val detail: String,
+        val isStaleTarget: Boolean = false,
+    )
 
     private fun buildFallbackStepLabel(decision: AgentDecision, targetNode: PrunedUiNode?): String {
         return when (decision.actionType) {

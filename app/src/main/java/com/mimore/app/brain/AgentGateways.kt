@@ -2,6 +2,7 @@ package com.mimore.app.brain
 
 import com.mimore.app.perception.ActionResult
 import com.mimore.app.perception.PerceptionState
+import com.mimore.app.perception.PerceptionUnavailableReason
 import com.mimore.app.perception.ScrollDirection
 import kotlinx.coroutines.flow.MutableStateFlow
 import javax.inject.Inject
@@ -10,6 +11,21 @@ import javax.inject.Singleton
 interface ScreenPerceptionGateway {
     fun captureScreen(): PerceptionState
     suspend fun captureCompressedScreenshot(): ByteArray?
+    fun unavailableReason(): PerceptionUnavailableReason = PerceptionUnavailableReason.NONE
+
+    suspend fun captureScreenSettled(
+        maxAttempts: Int = 3,
+        retryDelayMs: Long = 160L,
+    ): PerceptionState {
+        var latest = captureScreen()
+        var attempt = 1
+        while (latest is PerceptionState.Unavailable && attempt < maxAttempts) {
+            kotlinx.coroutines.delay(retryDelayMs)
+            latest = captureScreen()
+            attempt++
+        }
+        return latest
+    }
 }
 
 interface UiActionGateway {
@@ -39,6 +55,7 @@ data class Tier0ActionOutcome(
  */
 interface Tier0Gateway {
     fun resolvePackageHint(goalOrAppName: String): String?
+    fun isAccessibilitySettingEnabled(): Boolean = false
     suspend fun launchApp(appNameOrPackage: String): Tier0ActionOutcome
     suspend fun openWebsite(url: String): Tier0ActionOutcome = Tier0ActionOutcome(false, "Website navigation is unavailable")
     suspend fun openSettings(target: String): Tier0ActionOutcome

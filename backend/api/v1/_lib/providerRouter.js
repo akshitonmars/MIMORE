@@ -485,11 +485,14 @@ export async function executeWithOrchestration(payload, opts = {}) {
       ? payload.screenshotBase64
       : null;
 
+  const rawTaskState = String(payload.task_state || payload.taskState || '');
   const needsMultimodal =
     Boolean(screenshot) ||
     Boolean(payload.requiresPlanning) ||
     Boolean(payload.isLoopRecovery) ||
     Boolean(payload.is_completion_check) ||
+    rawTaskState.includes('VERIFY_CART_CONTENTS') ||
+    rawTaskState.includes('VERIFY_PENDING_ADD') ||
     Number(payload.step) <= 1;
 
   const voicePersona = String(payload.voice_persona || 'warm_friend');

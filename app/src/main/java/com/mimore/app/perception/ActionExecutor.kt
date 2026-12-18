@@ -15,7 +15,7 @@ enum class ScrollDirection {
 sealed interface ActionResult {
     data class Success(val detail: String) : ActionResult
     data class Blocked(val reason: String) : ActionResult
-    data class Failed(val reason: String) : ActionResult
+    data class Failed(val reason: String, val isStaleTarget: Boolean = false) : ActionResult
 }
 
 @Singleton
@@ -25,15 +25,18 @@ class ActionExecutor @Inject constructor(
 ) : UiActionGateway {
     override suspend fun tap(nodeId: Int, expectedScreenHash: String?): ActionResult {
         checkBlocked()?.let { return it }
-        validateExpectedScreen(expectedScreenHash)?.let { return it }
+        val resolvedId = when (val check = validateAndResolveTarget(expectedScreenHash, nodeId)) {
+            is TargetResolution.Ready -> check.nodeId ?: nodeId
+            is TargetResolution.Abort -> return check.result
+        }
 
-        val target = accessibilityBridge.lastPrunedScreen?.nodeTargets?.get(nodeId)
-        val liveNode = accessibilityBridge.getLiveNode(nodeId)
+        val target = accessibilityBridge.lastPrunedScreen?.nodeTargets?.get(resolvedId)
+        val liveNode = accessibilityBridge.getLiveNode(resolvedId)
 
         if (liveNode != null) {
             val clicked = performClickOrAncestor(liveNode)
             if (clicked) {
-                return ActionResult.Success("Tapped node #$nodeId")
+                return ActionResult.Success("Tapped node #$resolvedId")
             }
         }
 
@@ -43,11 +46,11 @@ class ActionExecutor @Inject constructor(
                 target.bounds.centerY.toFloat(),
             )
             if (tapped) {
-                return ActionResult.Success("Gesture-tapped node #$nodeId")
+                return ActionResult.Success("Gesture-tapped node #$resolvedId")
             }
         }
 
-        return ActionResult.Failed("Node #$nodeId not found or could not be tapped")
+        return ActionResult.Failed("Node #$resolvedId not found or could not be tapped")
     }
 
     override suspend fun tapNormalizedCoordinates(
@@ -56,7 +59,10 @@ class ActionExecutor @Inject constructor(
         expectedScreenHash: String?,
     ): ActionResult {
         checkBlocked()?.let { return it }
-        validateExpectedScreen(expectedScreenHash)?.let { return it }
+        when (val check = validateAndResolveTarget(expectedScreenHash, null, allowCoordinateContinuity = true)) {
+            is TargetResolution.Ready -> Unit
+            is TargetResolution.Abort -> return check.result
+        }
         val (width, height) = accessibilityBridge.getScreenDimensions()
         val x = (xPct.coerceIn(0.02f, 0.98f) * width)
         val y = (yPct.coerceIn(0.02f, 0.98f) * height)
@@ -75,10 +81,13 @@ class ActionExecutor @Inject constructor(
         expectedScreenHash: String?,
     ): ActionResult {
         checkBlocked()?.let { return it }
-        validateExpectedScreen(expectedScreenHash)?.let { return it }
+        val resolvedId = when (val check = validateAndResolveTarget(expectedScreenHash, nodeId)) {
+            is TargetResolution.Ready -> check.nodeId ?: nodeId
+            is TargetResolution.Abort -> return check.result
+        }
 
-        val targetNode = accessibilityBridge.getLiveNode(nodeId)
-            ?: return ActionResult.Failed("Input target #$nodeId is no longer on the observed screen")
+        val targetNode = accessibilityBridge.getLiveNode(resolvedId)
+            ?: return ActionResult.Failed("Input target #$resolvedId is no longer on the observed screen")
 
         // A real editable descendant is acceptable only when it belongs to the selected target.
         // Otherwise open the selected search/container control and require a focused input.
@@ -107,7 +116,7 @@ class ActionExecutor @Inject constructor(
         }
         val setOk = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (!setOk) {
-            return ActionResult.Failed("Failed to type text into selected input #$nodeId")
+            return ActionResult.Failed("Failed to type text into selected input #$resolvedId")
         }
 
         if (submit) {
@@ -121,7 +130,7 @@ class ActionExecutor @Inject constructor(
         }
 
         return ActionResult.Success(
-            if (submit) "Typed into selected input and submitted" else "Typed into selected input #$nodeId",
+            if (submit) "Typed into selected input and submitted" else "Typed into selected input #$resolvedId",
         )
     }
 
@@ -131,9 +140,14 @@ class ActionExecutor @Inject constructor(
         expectedScreenHash: String?,
     ): ActionResult {
         checkBlocked()?.let { return it }
-        validateExpectedScreen(expectedScreenHash)?.let { return it }
+        val resolvedScrollId = when (
+            val check = validateAndResolveTarget(expectedScreenHash, nodeId, allowScrollDrift = true)
+        ) {
+            is TargetResolution.Ready -> check.nodeId
+            is TargetResolution.Abort -> return check.result
+        }
 
-        val scrollable = accessibilityBridge.findScrollableNode(nodeId)
+        val scrollable = accessibilityBridge.findScrollableNode(resolvedScrollId)
         if (scrollable != null) {
             val action = when (direction) {
                 ScrollDirection.DOWN -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
@@ -175,18 +189,46 @@ class ActionExecutor @Inject constructor(
         }
     }
 
-    private fun validateExpectedScreen(expectedScreenHash: String?): ActionResult? {
-        if (expectedScreenHash.isNullOrBlank()) return null
-        return when (val perception = accessibilityBridge.captureScreen()) {
+    private sealed interface TargetResolution {
+        data class Ready(val nodeId: Int?) : TargetResolution
+        data class Abort(val result: ActionResult) : TargetResolution
+    }
+
+    private suspend fun validateAndResolveTarget(
+        expectedScreenHash: String?,
+        plannedNodeId: Int?,
+        allowScrollDrift: Boolean = false,
+        allowCoordinateContinuity: Boolean = false,
+    ): TargetResolution {
+        if (expectedScreenHash.isNullOrBlank()) return TargetResolution.Ready(plannedNodeId)
+        val plannedScreen = accessibilityBridge.lastPrunedScreen
+        var perception = accessibilityBridge.captureScreen()
+        if (perception is PerceptionState.Unavailable) {
+            delay(140)
+            perception = accessibilityBridge.captureScreen()
+        }
+        return when (perception) {
             is PerceptionState.Ready -> {
-                if (perception.screen.screenHash == expectedScreenHash) {
-                    null
-                } else {
-                    ActionResult.Failed("Screen changed after planning; discarded the stale target")
+                when (
+                    val continuity = TargetContinuityResolver.verifyAndResolve(
+                        plannedScreen = plannedScreen,
+                        plannedNodeId = plannedNodeId,
+                        expectedScreenHash = expectedScreenHash,
+                        freshScreen = perception.screen,
+                        allowScrollDrift = allowScrollDrift,
+                        allowCoordinateContinuity = allowCoordinateContinuity,
+                    )
+                ) {
+                    is TargetContinuityResult.Matched -> TargetResolution.Ready(continuity.resolvedNodeId)
+                    is TargetContinuityResult.Drifted -> TargetResolution.Abort(
+                        ActionResult.Failed(continuity.reason, isStaleTarget = true),
+                    )
                 }
             }
-            is PerceptionState.Blocked -> ActionResult.Blocked(perception.message)
-            PerceptionState.Unavailable -> ActionResult.Failed("Could not refresh the screen before acting")
+            is PerceptionState.Blocked -> TargetResolution.Abort(ActionResult.Blocked(perception.message))
+            PerceptionState.Unavailable -> TargetResolution.Abort(
+                ActionResult.Failed("Could not refresh the active window before acting", isStaleTarget = true),
+            )
         }
     }
 
