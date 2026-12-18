@@ -97,6 +97,18 @@ class TaskGoalContractTest {
     }
 
     @Test
+    fun cartVerificationDoesNotCombineWordsFromSeparateLineItems() {
+        val goal = TaskGoalContract.parse("Add one type of bread to cart")
+        val progress = TaskProgressLedger(goal)
+        assertTrue(progress.recordVerifiedAdd("Harvest Gold Bread"))
+        val cart = screen(
+            state = ScreenNavigationState.CART_OR_REVIEW,
+            text = "Harvest Gold Biscuit Amul Milk Bread Bill Summary",
+        )
+        assertFalse(goal.cartContentsVerified(progress, cart))
+    }
+
+    @Test
     fun verifiedQuotaForcesCartButtonInsteadOfAnotherAdd() {
         val goal = TaskGoalContract.parse("Add two different types of bread to cart")
         val progress = TaskProgressLedger(goal)

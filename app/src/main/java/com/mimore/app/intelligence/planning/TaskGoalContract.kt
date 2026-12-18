@@ -68,10 +68,10 @@ data class TaskGoalContract(
     fun cartContentsVerified(progress: TaskProgressLedger, screen: PrunedScreen): Boolean {
         if (!isCartTask || !progress.quotaMet || screen.navigationState != ScreenNavigationState.CART_OR_REVIEW) return false
         if (progress.verifiedItems.size < targetItemCount) return false
-        val visibleTokens = normalizedItemTokens(screen.compactText)
+        val visible = normalizedItemText(screen.compactText)
         return progress.verifiedItems.take(targetItemCount).all { title ->
-            val titleTokens = normalizedItemTokens(title)
-            titleTokens.isNotEmpty() && titleTokens.all { it in visibleTokens }
+            val normalizedTitle = normalizedItemText(title.substringBefore("₹").substringBefore("$"))
+            normalizedTitle.isNotBlank() && visible.contains(normalizedTitle)
         }
     }
 
@@ -193,9 +193,9 @@ class TaskProgressLedger(private val contract: TaskGoalContract) {
     fun reconcilePendingFromCart(screen: PrunedScreen): Boolean {
         val title = pendingAdd ?: return false
         if (screen.navigationState != ScreenNavigationState.CART_OR_REVIEW) return false
-        val titleTokens = normalizedItemTokens(title)
-        val cartTokens = normalizedItemTokens(screen.compactText)
-        return titleTokens.isNotEmpty() && titleTokens.all { it in cartTokens } && confirmPendingAdd()
+        val normalizedTitle = normalizedItemText(title)
+        val visibleCart = normalizedItemText(screen.compactText)
+        return normalizedTitle.isNotBlank() && visibleCart.contains(normalizedTitle) && confirmPendingAdd()
     }
 
     fun recordVerifiedAdd(title: String): Boolean {
@@ -207,6 +207,9 @@ class TaskProgressLedger(private val contract: TaskGoalContract) {
         return true
     }
 }
+
+private fun normalizedItemText(value: String): String =
+    value.lowercase().replace(Regex("""[^a-z0-9]+"""), " ").trim()
 
 private fun normalizedItemTokens(value: String): Set<String> =
     Regex("""[a-z0-9]+""").findAll(value.lowercase())
