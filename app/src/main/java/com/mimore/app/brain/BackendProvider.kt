@@ -191,6 +191,7 @@ class BackendProvider @Inject constructor(
             languageStyle = request.languageStyle,
             inputMode = request.inputMode,
             intelligenceContext = request.intelligenceContext,
+            taskState = request.taskState,
             idempotencyKey = request.idempotencyKey,
             isCompletionCheck = request.isCompletionCheck,
         )
@@ -499,6 +500,8 @@ class BackendProvider @Inject constructor(
         val inputMode: String = "text",
         @SerialName("intelligence_context")
         val intelligenceContext: IntelligencePromptContext? = null,
+        @SerialName("task_state")
+        val taskState: String = "",
         @SerialName("idempotency_key")
         val idempotencyKey: String = "",
         @SerialName("is_completion_check")
