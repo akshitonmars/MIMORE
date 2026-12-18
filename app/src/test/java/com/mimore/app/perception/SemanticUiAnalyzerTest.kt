@@ -92,7 +92,7 @@ class SemanticUiAnalyzerTest {
         assertEquals(UiSemanticRole.CHECKOUT_CTA.wireValue, pruned.nodes[5].semanticRole)
         assertTrue(pruned.compactText.contains("role=search_trigger"))
         assertTrue(pruned.compactText.contains("role=cart_button"))
-        assertTrue(pruned.compactText.contains("role=add"))
+        assertFalse(pruned.compactText.contains("role=add"))
         assertTrue(pruned.compactText.contains("role=checkout_cta"))
     }
 
