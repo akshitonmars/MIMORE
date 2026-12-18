@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import {
   ProviderHealthRegistry,
   buildUserPrompt,
-  CORE_AGENT_SYSTEM_PROMPT,
   computeTaskMaxTokens,
   executeWithOrchestration,
   planIntentAndTier,
 } from '../api/v1/_lib/providerRouter.js';
+import { CORE_AGENT_SYSTEM_PROMPT } from '../api/v1/_lib/intelligencePromptBuilder.js';
 import { parseMultipartFormData } from '../api/v1/_lib/multipart.js';
 import {
   transcribeVoiceAudio,
