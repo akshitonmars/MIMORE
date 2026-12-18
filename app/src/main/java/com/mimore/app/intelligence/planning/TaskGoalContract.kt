@@ -39,9 +39,20 @@ data class TaskGoalContract(
         val visible = screen.compactText.lowercase()
         val normalizedHost = host.removePrefix("www.").lowercase()
         val hostStem = normalizedHost.substringBefore('.')
-        val domainEvidence = visible.contains(normalizedHost) ||
-            (hostStem.length >= 4 && Regex("""(?:https?://)?(?:www\.)?""" + Regex.escape(hostStem) + """\.[a-z]{2,}""").containsMatchIn(visible))
-        return domainEvidence
+        if (hostStem.length < 4) return false
+        val hostPattern = Regex(
+            """(?:https?://)?(?:www\.)?""" + Regex.escape(hostStem) + """\.[a-z]{2,}(?:\.[a-z]{2,})?(?:/|\b)""",
+            RegexOption.IGNORE_CASE,
+        )
+        val addressBarText = screen.nodes.filter { node ->
+            val metadata = "${node.resId.orEmpty()} ${node.desc.orEmpty()} ${node.hint.orEmpty()}".lowercase()
+            node.semanticRole == UiSemanticRole.ADDRESS_INPUT.wireValue ||
+                listOf("url_bar", "address_bar", "omnibox", "urlbar").any { metadata.contains(it) }
+        }.joinToString(" ") { "${it.text.orEmpty()} ${it.desc.orEmpty()} ${it.hint.orEmpty()}" }
+        val addressEvidence = hostPattern.containsMatchIn(addressBarText)
+        val pageIdentityEvidence = screen.navigationState == ScreenNavigationState.WEBVIEW_OR_CUSTOM &&
+            hostPattern.containsMatchIn(visible)
+        return addressEvidence || pageIdentityEvidence
     }
 
     fun isDestinationSatisfied(screen: PrunedScreen, targetPackage: String? = null): Boolean {
