@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   ProviderHealthRegistry,
   buildUserPrompt,
+  CORE_AGENT_SYSTEM_PROMPT,
   computeTaskMaxTokens,
   executeWithOrchestration,
   planIntentAndTier,
@@ -734,5 +735,5 @@ test('durable task state survives history truncation and preserves navigation/ca
   assert.ok(prompt.includes('TASK_STATE (durable; preserve across steps):'));
   assert.ok(prompt.includes('ITEM_QUOTA=bread: 2/2'));
   assert.ok(prompt.includes('PROHIBITED_ACTIONS=ADD_TO_CART'));
-  assert.ok(prompt.includes('once the verified quota is met, never add another item'));
+  assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('once the verified quota is met, never add another item'));
 });
