@@ -62,8 +62,7 @@ class ExecutionStateTracker {
         val act = decision.actionType
         if (act == AgentActionType.DONE ||
             act == AgentActionType.ASK_USER ||
-            act == AgentActionType.WAIT ||
-            act == AgentActionType.SCROLL
+            act == AgentActionType.WAIT
         ) {
             return LoopDecision.Proceed
         }
@@ -78,7 +77,7 @@ class ExecutionStateTracker {
                     "Stopped gracefully: ${act.name.lowercase()} kept targeting an unresponsive element.",
                 )
             } else {
-                val fallback = if (screen.nodes.any { it.scrollable }) {
+                val fallback = if (act != AgentActionType.SCROLL && screen.nodes.any { it.scrollable }) {
                     AgentDecision(
                         shortLabel = "Scrolled to reveal controls",
                         thought = "Action $sig stalled earlier; scrolling to reveal fresh controls",
@@ -88,7 +87,7 @@ class ExecutionStateTracker {
                 } else {
                     AgentDecision(
                         shortLabel = "Navigated back",
-                        thought = "Action $sig stalled earlier; stepping back",
+                        thought = "Action $sig stalled earlier; changing navigation state",
                         action = "back",
                     )
                 }
@@ -104,7 +103,14 @@ class ExecutionStateTracker {
                     "Stopped gracefully: screen state did not change after repeated attempts.",
                 )
             } else {
-                LoopDecision.ForceRecovery("Repeated stalled action $sig", null)
+                LoopDecision.ForceRecovery(
+                    "Repeated stalled action $sig; changing navigation state",
+                    AgentDecision(
+                        shortLabel = "Navigated back",
+                        thought = "The previous action produced no screen change; navigate back instead of repeating it",
+                        action = "back",
+                    ),
+                )
             }
         }
 
