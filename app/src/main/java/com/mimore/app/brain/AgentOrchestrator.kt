@@ -7,6 +7,11 @@ import com.mimore.app.intelligence.learning.LearningEngine
 import com.mimore.app.intelligence.learning.RecordedExecutionTrace
 import com.mimore.app.intelligence.memory.MemoryStore
 import com.mimore.app.intelligence.memory.TemporaryTaskContext
+import com.mimore.app.intelligence.planning.ActionPreconditionGuard
+import com.mimore.app.intelligence.planning.TaskGoalContract
+import com.mimore.app.intelligence.planning.TaskIntentKind
+import com.mimore.app.intelligence.planning.TaskProgressLedger
+import com.mimore.app.perception.UiSemanticRole
 import com.mimore.app.intelligence.profiling.PipelineProfiler
 import com.mimore.app.intelligence.retrieval.IntelligenceRetriever
 import com.mimore.app.intelligence.verification.ActionVerificationEngine
@@ -151,6 +156,8 @@ class AgentOrchestrator @Inject constructor(
     ) {
         val taskId = taskLogSink.startTask(goal)
         val tracker = ExecutionStateTracker()
+        val goalContract = TaskGoalContract.parse(goal)
+        val taskProgress = TaskProgressLedger(goalContract)
         val traces = mutableListOf<RecordedExecutionTrace>()
         val usedMemoryIds = linkedSetOf<Long>()
         hudGateway.showHud()
@@ -170,7 +177,7 @@ class AgentOrchestrator @Inject constructor(
         ) ?: TemporaryTaskContext(
             taskId = taskId,
             goal = piiRedactor.redactText(goal),
-            targetPackage = tier0Gateway.resolvePackageHint(goal),
+            targetPackage = if (goalContract.kind == TaskIntentKind.NAVIGATE_WEBSITE) null else tier0Gateway.resolvePackageHint(goal),
         )
 
         // Schedule non-blocking maintenance & directive ingestion off critical path
@@ -187,55 +194,93 @@ class AgentOrchestrator @Inject constructor(
 
         try {
             if (resumeContext == null) {
-                tempContext.targetPackage?.let { pkg ->
-                    val appLabel = shortAppLabel(pkg)
-                    updateState(
-                        AgentRuntimeState.Running(
-                            taskId = taskId,
-                            goal = goal,
-                            step = 1,
-                            maxSteps = maxSteps,
-                            statusLabel = "Opening $appLabel",
-                            lastThought = "Launching $appLabel via Tier 0 shortcut",
-                            currentApp = appLabel,
-                        ),
-                    )
-                    val launched = tier0Gateway.launchApp(pkg)
-                    lastActionSummary = launched.detail
-                    tempContext = tempContext.copy(
-                        currentPackage = pkg,
-                        completedSteps = tempContext.completedSteps + "Opened $appLabel",
-                        updatedAtMs = System.currentTimeMillis(),
-                    )
-                    taskLogSink.recordStep(taskId, 0, pkg, "Opened $appLabel", "Tier 0 app launch", "open_app", launched.detail, "Tier0")
-                    if (launched.success) {
-                        if (stepSettleMs > 0L) delay(stepSettleMs)
-                        // Fast path: if goal was purely opening this app and launch succeeded cleanly, finish with 0 LLM calls!
-                        if (fastPathEngine.isSimpleOpenGoal(goal)) {
-                            when (val postLaunch = perceptionGateway.captureScreen()) {
-                                is PerceptionState.Ready -> {
-                                    val fastComplete = fastPathEngine.evaluatePostLaunchCompletion(goal, pkg, postLaunch.screen)
-                                    if (fastComplete is FastPathDecision.CompleteImmediately) {
-                                        profiler?.recordFastPathHit()
-                                        lastInterruptedContext = null
-                                        updateState(
-                                            AgentRuntimeState.Completed(
-                                                taskId = taskId,
-                                                goal = goal,
-                                                summary = fastComplete.summary,
-                                                spokenSummary = fastComplete.spokenSummary,
-                                            ),
-                                        )
-                                        taskLogSink.finishTask(taskId, "COMPLETED", fastComplete.summary)
-                                        return
+                val initialScreen = (perceptionGateway.captureScreen() as? PerceptionState.Ready)?.screen
+                if (initialScreen != null && goalContract.isDestinationSatisfied(initialScreen, tempContext.targetPackage)) {
+                    val label = goalContract.destinationLabel.ifBlank { shortAppLabel(initialScreen.packageName) }
+                    val summary = "Already at $label."
+                    profiler?.recordFastPathHit()
+                    updateState(AgentRuntimeState.Completed(taskId, goal, summary, summary))
+                    taskLogSink.finishTask(taskId, "COMPLETED", summary)
+                    return
+                }
+
+                if (goalContract.websiteUrl != null) {
+                    val alreadyAtSiteBehindDialog = initialScreen?.let {
+                        goalContract.isDestinationVisible(it, tempContext.targetPackage)
+                    } == true
+                    if (alreadyAtSiteBehindDialog) {
+                        lastActionSummary = "Requested website is already open; handle the visible overlay first"
+                    } else {
+                        updateState(
+                            AgentRuntimeState.Running(
+                                taskId = taskId,
+                                goal = goal,
+                                step = 1,
+                                maxSteps = maxSteps,
+                                statusLabel = "Opening website",
+                                lastThought = "Navigating directly to the requested website",
+                                currentApp = "Browser",
+                            ),
+                        )
+                        val opened = tier0Gateway.openWebsite(goalContract.websiteUrl)
+                        lastActionSummary = opened.detail
+                        taskLogSink.recordStep(taskId, 0, initialScreen?.packageName.orEmpty(), "Opened website",
+                            "Direct web navigation", "open_url", opened.detail, "Tier0-Web")
+                    }
+                } else {
+                    tempContext.targetPackage?.let { pkg ->
+                        if (initialScreen?.packageName.equals(pkg, ignoreCase = true)) {
+                            lastActionSummary = "Requested app was already foregrounded"
+                        } else {
+                            val appLabel = shortAppLabel(pkg)
+                            updateState(
+                                AgentRuntimeState.Running(
+                                    taskId = taskId,
+                                    goal = goal,
+                                    step = 1,
+                                    maxSteps = maxSteps,
+                                    statusLabel = "Opening $appLabel",
+                                    lastThought = "Launching $appLabel via Tier 0 shortcut",
+                                    currentApp = appLabel,
+                                ),
+                            )
+                            val launched = tier0Gateway.launchApp(pkg)
+                            lastActionSummary = launched.detail
+                            tempContext = tempContext.copy(
+                                currentPackage = pkg,
+                                completedSteps = tempContext.completedSteps + "Opened $appLabel",
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                            taskLogSink.recordStep(taskId, 0, pkg, "Opened $appLabel", "Tier 0 app launch", "open_app", launched.detail, "Tier0")
+                            if (launched.success) {
+                                if (stepSettleMs > 0L) delay(stepSettleMs)
+                                if (fastPathEngine.isSimpleOpenGoal(goal)) {
+                                    when (val postLaunch = perceptionGateway.captureScreen()) {
+                                        is PerceptionState.Ready -> {
+                                            val fastComplete = fastPathEngine.evaluatePostLaunchCompletion(goal, pkg, postLaunch.screen)
+                                            if (fastComplete is FastPathDecision.CompleteImmediately) {
+                                                profiler?.recordFastPathHit()
+                                                lastInterruptedContext = null
+                                                updateState(
+                                                    AgentRuntimeState.Completed(
+                                                        taskId = taskId,
+                                                        goal = goal,
+                                                        summary = fastComplete.summary,
+                                                        spokenSummary = fastComplete.spokenSummary,
+                                                    ),
+                                                )
+                                                taskLogSink.finishTask(taskId, "COMPLETED", fastComplete.summary)
+                                                return
+                                            }
+                                        }
+                                        is PerceptionState.Blocked -> {
+                                            updateState(AgentRuntimeState.PausedBlocked(postLaunch.packageName, postLaunch.message))
+                                            taskLogSink.finishTask(taskId, "PAUSED_BLOCKED", postLaunch.message)
+                                            return
+                                        }
+                                        PerceptionState.Unavailable -> Unit
                                     }
                                 }
-                                is PerceptionState.Blocked -> {
-                                    updateState(AgentRuntimeState.PausedBlocked(postLaunch.packageName, postLaunch.message))
-                                    taskLogSink.finishTask(taskId, "PAUSED_BLOCKED", postLaunch.message)
-                                    return
-                                }
-                                PerceptionState.Unavailable -> Unit
                             }
                         }
                     }
@@ -303,6 +348,13 @@ class AgentOrchestrator @Inject constructor(
                         verification = verification,
                     )
                     lastActionSummary = "${prev.decision.actionType.name}: ${verification.summary}"
+                    if (goalContract.isCartTask &&
+                        prev.targetNode?.semanticRole == UiSemanticRole.ADD_TO_CART.wireValue &&
+                        verification.succeededAndVerified
+                    ) {
+                        val productTitle = ActionPreconditionGuard.relatedProductTitle(prev.preScreen, prev.targetNode)
+                        taskProgress.recordVerifiedAdd(productTitle)
+                    }
                     tempContext = tempContext.copy(
                         currentPackage = screen.packageName,
                         currentNavigationState = screen.navigationState.wireValue,
@@ -353,6 +405,15 @@ class AgentOrchestrator @Inject constructor(
                     currentNavigationState = screen.navigationState.wireValue,
                     updatedAtMs = System.currentTimeMillis(),
                 )
+
+                if (goalContract.isDestinationSatisfied(screen, tempContext.targetPackage)) {
+                    val destination = goalContract.destinationLabel.ifBlank { shortAppLabel(screen.packageName) }
+                    val summary = "Opened $destination."
+                    lastInterruptedContext = null
+                    updateState(AgentRuntimeState.Completed(taskId, goal, summary, summary))
+                    taskLogSink.finishTask(taskId, "COMPLETED", summary)
+                    return
+                }
 
                 val activeAppLabel = shortAppLabel(screen.packageName)
 
@@ -503,6 +564,7 @@ class AgentOrchestrator @Inject constructor(
                         languageStyle = prefs.voiceLanguageStyle.wireValue,
                         inputMode = inputMode,
                         intelligenceContext = retrievalBundle.promptContext,
+                        taskState = goalContract.renderTaskState(taskProgress, screen),
                         idempotencyKey = "$taskId-s$step-${screen.screenHash}",
                     )
                     latestModelRequest = request
@@ -589,6 +651,13 @@ class AgentOrchestrator @Inject constructor(
                         verifier.decision
                     }
                 }
+
+                decision = ActionPreconditionGuard.enforce(
+                    contract = goalContract,
+                    progress = taskProgress,
+                    screen = screen,
+                    decision = decision,
+                )
 
                 lastDecision = decision
 
