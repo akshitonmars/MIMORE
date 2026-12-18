@@ -23,6 +23,7 @@ data class ModelRequest(
     val languageStyle: String = "english",
     val inputMode: String = "text",
     val intelligenceContext: IntelligencePromptContext? = null,
+    val taskState: String = "",
     val idempotencyKey: String = "",
     val isCompletionCheck: Boolean = false,
 ) {
