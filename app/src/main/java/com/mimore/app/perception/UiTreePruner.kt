@@ -212,12 +212,12 @@ class UiTreePruner @Inject constructor(
 
     private fun formatCompactLine(node: PrunedUiNode, flags: String, role: UiSemanticRole): String {
         val roleTag = when (role) {
+            UiSemanticRole.ADD_TO_CART -> "|role=add"
             UiSemanticRole.SEARCH_INPUT,
             UiSemanticRole.SEARCH_TRIGGER,
             UiSemanticRole.LOCATION_SELECTOR,
             UiSemanticRole.ADDRESS_INPUT,
             UiSemanticRole.CART_BUTTON,
-            UiSemanticRole.ADD_TO_CART,
             UiSemanticRole.CHECKOUT_CTA,
             UiSemanticRole.SEND_ACTION,
             UiSemanticRole.ATTACHMENT_BUTTON,
