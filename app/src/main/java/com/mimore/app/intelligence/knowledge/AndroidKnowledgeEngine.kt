@@ -1,6 +1,8 @@
 package com.mimore.app.intelligence.knowledge
 
 import android.os.Build
+import com.mimore.app.intelligence.knowledge.android.AndroidKnowledgeRecord
+import com.mimore.app.intelligence.knowledge.android.AndroidKnowledgeRepository
 import com.mimore.app.perception.PrunedScreen
 import com.mimore.app.perception.ScreenDialogKind
 import com.mimore.app.perception.ScreenNavigationState
@@ -13,7 +15,46 @@ import javax.inject.Singleton
  * patterns relevant to the current screen state, goal, SDK version, and OEM.
  */
 @Singleton
-class AndroidKnowledgeEngine @Inject constructor() {
+class AndroidKnowledgeEngine @Inject constructor(
+    private val repository: AndroidKnowledgeRepository,
+) {
+    constructor() : this(AndroidKnowledgeRepository())
+
+    fun listKnowledgeRecords(): List<AndroidKnowledgeRecord> = repository.listRecords()
+
+    fun registerKnowledgeRecord(record: AndroidKnowledgeRecord) {
+        repository.registerOrUpdate(record)
+    }
+
+    fun recordOutcome(recordId: String, succeeded: Boolean) {
+        repository.updateConfidence(recordId, succeeded)
+    }
+
+    fun retrieveStructuredGuidance(
+        goal: String,
+        screen: PrunedScreen?,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        isImeVisible: Boolean = false,
+        milestone: String = "",
+        previousAction: String = "",
+        isLoopRecovery: Boolean = false,
+    ): List<String> {
+        val repoRecords = repository.retrieveRelevant(
+            goal = goal,
+            screen = screen,
+            sdkInt = sdkInt,
+            manufacturer = manufacturer,
+            isImeVisible = isImeVisible,
+            milestone = milestone,
+            previousAction = previousAction,
+            isLoopRecovery = isLoopRecovery,
+        )
+        if (repoRecords.isNotEmpty()) {
+            return repoRecords.map { it.formatCompact() }.take(3)
+        }
+        return retrieveOsGuidance(goal, screen, sdkInt, manufacturer, isImeVisible)
+    }
 
     fun retrieveOsGuidance(
         goal: String,

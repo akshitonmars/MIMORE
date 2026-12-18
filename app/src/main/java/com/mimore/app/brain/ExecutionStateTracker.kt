@@ -1,5 +1,6 @@
 package com.mimore.app.brain
 
+import com.mimore.app.intelligence.planning.LoopDetectionEngine
 import com.mimore.app.intelligence.verification.ActionVerificationResult
 import com.mimore.app.intelligence.verification.VerificationStatus
 import com.mimore.app.perception.PrunedScreen
@@ -14,7 +15,9 @@ sealed interface LoopDecision {
  * Tracks execution history and stops true infinite loops without falsely
  * blocking valid scrolling, typing, or multi-step page navigation.
  */
-class ExecutionStateTracker {
+class ExecutionStateTracker(
+    private val loopDetector: LoopDetectionEngine = LoopDetectionEngine(),
+) {
 
     private val blockedActionsByScreen = LinkedHashMap<String, MutableSet<String>>()
     private val dismissedPromoFingerprints = HashSet<String>()
@@ -80,6 +83,7 @@ class ExecutionStateTracker {
     }
 
     fun onScreenObserved(screen: PrunedScreen) {
+        loopDetector.recordObservedScreen(screen)
         val prevHash = lastScreenHash
 
         if (prevHash != null && screen.screenHash == prevHash) {
@@ -95,7 +99,11 @@ class ExecutionStateTracker {
         lastStructuralFingerprint = screen.structuralFingerprint
     }
 
-    fun evaluateProposedAction(screen: PrunedScreen, decision: AgentDecision): LoopDecision {
+    fun evaluateProposedAction(
+        screen: PrunedScreen,
+        decision: AgentDecision,
+        goal: String = "",
+    ): LoopDecision {
         val act = decision.actionType
         if (act == AgentActionType.DONE ||
             act == AgentActionType.ASK_USER ||
@@ -105,6 +113,7 @@ class ExecutionStateTracker {
         }
 
         val sig = buildActionSignature(decision)
+        loopDetector.evaluateLoop(screen, decision, sig, goal)?.let { return it }
         val blockedSet = blockedActionsByScreen[screen.screenHash]
 
         if (act == AgentActionType.OPEN_APP || act == AgentActionType.OPEN_SETTINGS) {
@@ -186,6 +195,10 @@ class ExecutionStateTracker {
         val sig = buildActionSignature(decision)
         lastActionSignature = sig
         consecutiveStaleReobserveCount = 0
+        loopDetector.recordExecutedSignature(screen.screenHash, sig)
+        if (decision.actionType == AgentActionType.TYPE && !decision.text.isNullOrBlank() && verification.succeededAndVerified) {
+            loopDetector.recordSubmittedSearch(screen.packageName, decision.text)
+        }
 
         recentSteps.addLast("Step $step [${screen.packageName.substringAfterLast('.')}]: $sig -> ${verification.summary}")
         while (recentSteps.size > MAX_HISTORY_ENTRIES) {

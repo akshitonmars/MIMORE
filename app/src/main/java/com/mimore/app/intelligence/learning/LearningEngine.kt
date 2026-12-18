@@ -8,6 +8,7 @@ import com.mimore.app.data.db.MemoryCategory
 import com.mimore.app.data.db.MemorySource
 import com.mimore.app.data.db.MemoryWorkflowPayload
 import com.mimore.app.data.db.SemanticWorkflowStep
+import com.mimore.app.intelligence.knowledge.AndroidKnowledgeEngine
 import com.mimore.app.intelligence.memory.MemoryProposal
 import com.mimore.app.intelligence.memory.MemoryStore
 import com.mimore.app.intelligence.verification.ActionVerificationResult
@@ -46,7 +47,12 @@ data class LearningOutcome(
 class LearningEngine @Inject constructor(
     private val memoryStore: MemoryStore,
     private val piiRedactor: PiiRedactor,
+    private val androidKnowledgeEngine: AndroidKnowledgeEngine,
 ) {
+    constructor(
+        memoryStore: MemoryStore,
+        piiRedactor: PiiRedactor,
+    ) : this(memoryStore, piiRedactor, AndroidKnowledgeEngine())
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 
     fun looksLikeExplicitDirective(rawGoal: String): Boolean {
@@ -207,6 +213,32 @@ class LearningEngine @Inject constructor(
             if (wfId != null) {
                 storedIds += wfId
                 if (hasSideEffect) pendingApprovals++
+            }
+
+            // Reinforce verified Android knowledge patterns and distill reusable APP interface pattern
+            val rolesObserved = verifiedSteps.map { it.semanticRole }.toSet()
+            if (rolesObserved.contains("search_trigger") || rolesObserved.contains("search_input")) {
+                androidKnowledgeEngine?.recordOutcome("ui.components.two_stage_search", succeeded = true)
+                androidKnowledgeEngine?.recordOutcome("app.search.results_vs_prompt", succeeded = true)
+            }
+            if (rolesObserved.contains("add_to_cart") || rolesObserved.contains("cart_button")) {
+                androidKnowledgeEngine?.recordOutcome("app.commerce.cart_and_checkout", succeeded = true)
+            }
+            if (verifiedSteps.size >= 3 && primaryPkg != "*" && rolesObserved.any { it != "screen" && it != "unknown" }) {
+                val appPatternId = memoryStore.proposeOrReinforce(
+                    MemoryProposal(
+                        category = MemoryCategory.APP,
+                        scopePackage = primaryPkg,
+                        title = "${primaryPkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }} verified UI roles",
+                        content = "Observed verified controls: ${rolesObserved.filter { it != "screen" && it != "unknown" }.joinToString(", ")}",
+                        source = MemorySource.TASK_VERIFIED,
+                        confidence = 0.74f,
+                        relevanceScore = 0.76f,
+                        expiresAtMs = System.currentTimeMillis() + FOURTEEN_DAYS_MS * 2,
+                        requiresUserApproval = false,
+                    ),
+                )
+                if (appPatternId != null) storedIds += appPatternId
             }
         }
 

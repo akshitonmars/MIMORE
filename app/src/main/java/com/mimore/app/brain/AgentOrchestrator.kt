@@ -543,6 +543,8 @@ class AgentOrchestrator @Inject constructor(
                         step = step,
                         previousPackage = previousPackage,
                         isLoopRecovery = tracker.isInStallOrLoop,
+                        milestone = screen.navigationState.wireValue,
+                        previousAction = lastActionSummary,
                     )
                     usedMemoryIds += retrievalBundle.usedMemoryIds
                     previousPackage = screen.packageName
@@ -669,7 +671,7 @@ class AgentOrchestrator @Inject constructor(
                 lastDecision = decision
 
                 // Loop-prevention safeguard before execution
-                when (val loopEval = tracker.evaluateProposedAction(screen, decision)) {
+                when (val loopEval = tracker.evaluateProposedAction(screen, decision, safeGoal)) {
                     is LoopDecision.GracefulStop -> {
                         learningScope.launch {
                             runCatching {

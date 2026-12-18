@@ -82,6 +82,8 @@ class IntelligenceRetriever @Inject constructor(
         step: Int = 1,
         previousPackage: String? = null,
         isLoopRecovery: Boolean = false,
+        milestone: String = "",
+        previousAction: String = "",
     ): RetrievalBundle {
         val startNs = System.nanoTime()
         val fgPkg = screen?.packageName?.takeIf { it.isNotBlank() }
@@ -90,16 +92,19 @@ class IntelligenceRetriever @Inject constructor(
             previousPackage != null && previousPackage == fgPkg &&
             (screen == null || screen.dialogKind == com.mimore.app.perception.ScreenDialogKind.NONE)
 
-        // Reuse OS hints only when entering a screen/dialog or recovering; omit redundant static prose on unchanged step>1.
-        val osHints = if (samePackageContinuation) {
+        // Independently retrieve compact Android OS knowledge when entering screen, recovering, or advancing milestone.
+        val osHints = if (samePackageContinuation && milestone.isBlank() && previousAction.isBlank()) {
             emptyList()
         } else {
-            androidKnowledgeEngine.retrieveOsGuidance(
+            androidKnowledgeEngine.retrieveStructuredGuidance(
                 goal = goal,
                 screen = screen,
                 sdkInt = sdkInt,
                 manufacturer = manufacturer,
                 isImeVisible = deviceContext?.isImeVisible == true,
+                milestone = milestone,
+                previousAction = previousAction,
+                isLoopRecovery = isLoopRecovery,
             )
         }
 
