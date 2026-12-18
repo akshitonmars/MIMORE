@@ -237,7 +237,7 @@ class ZeptoShoppingRegressionTest {
 
         val finalState = orchestrator.state.value
         assertTrue("Expected Completed, got $finalState", finalState is AgentRuntimeState.Completed)
-        // 5 step captures + 1 fresh capture for independent completion verification
-        assertEquals(6, captureCount)
+        // Initial observe-first capture + 5 step captures + 1 fresh completion-verifier capture.
+        assertEquals(7, captureCount)
     }
 }
