@@ -94,6 +94,38 @@ class TaskGoalContractTest {
     }
 
     @Test
+    fun blocksNativeAppLaunchWhenTheGoalExplicitlyRequestsAWebsite() {
+        val goal = TaskGoalContract.parse("Open the Amazon website")
+        val screen = screen(
+            state = ScreenNavigationState.HOME_FEED,
+            text = "Chrome new tab",
+        )
+        val guarded = ActionPreconditionGuard.enforce(
+            goal,
+            TaskProgressLedger(goal),
+            screen,
+            AgentDecision(action = "open_app", text = "in.amazon.mShop.android.shopping"),
+        )
+        assertEquals("ask_user", guarded.action)
+    }
+
+    @Test
+    fun blocksOpeningAnotherBrowserTabForSingleDestinationGoal() {
+        val goal = TaskGoalContract.parse("Open Amazon website")
+        val screen = screen(
+            state = ScreenNavigationState.WEBVIEW_OR_CUSTOM,
+            nodes = listOf(node(1, "New tab", UiSemanticRole.UNKNOWN, clickable = true)),
+        )
+        val guarded = ActionPreconditionGuard.enforce(
+            goal,
+            TaskProgressLedger(goal),
+            screen,
+            AgentDecision(action = "tap", nodeId = 1),
+        )
+        assertEquals("ask_user", guarded.action)
+    }
+
+    @Test
     fun checkoutIsNotAllowedWhenOnlyCartInspectionWasRequested() {
         val goal = TaskGoalContract.parse("Add bread to cart")
         val progress = TaskProgressLedger(goal)
