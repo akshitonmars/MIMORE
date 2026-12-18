@@ -31,6 +31,17 @@ class TaskGoalContractTest {
     }
 
     @Test
+    fun doesNotTreatASearchResultMentioningTheDomainAsAnAlreadyOpenWebsite() {
+        val goal = TaskGoalContract.parse("Open Amazon website")
+        val screen = screen(
+            packageName = "com.android.chrome",
+            state = ScreenNavigationState.SEARCH_RESULTS,
+            text = "Search results for shopping amazon.in",
+        )
+        assertFalse(goal.isDestinationSatisfied(screen))
+    }
+
+    @Test
     fun parsesTwoDistinctTypesOfBreadAsExactQuota() {
         val goal = TaskGoalContract.parse("Add any two different kinds of bread to the cart")
         assertEquals(TaskIntentKind.ACQUIRE_ITEMS_TO_CART, goal.kind)
