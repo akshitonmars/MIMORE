@@ -102,6 +102,23 @@ class IntentExecutor @Inject constructor(
         }.getOrDefault(false)
     }
 
+    fun openWebsite(uriString: String): Boolean {
+        val browserSelector = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
+        val browserPackage = runCatching {
+            context.packageManager.resolveActivity(browserSelector, 0)?.activityInfo?.packageName
+                ?: context.packageManager.queryIntentActivities(browserSelector, 0).firstOrNull()?.activityInfo?.packageName
+        }.getOrNull()
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            browserPackage?.takeIf { it.isNotBlank() }?.let(::setPackage)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     fun openDeepLink(uriString: String, targetPackage: String? = null): Boolean {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
