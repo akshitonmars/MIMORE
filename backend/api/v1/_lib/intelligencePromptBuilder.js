@@ -24,7 +24,7 @@ Output ONLY valid JSON:
   "captured_items": [{ "title": "Reusable insight", "content": "Details", "category": "comparison | fact | file | workflow | preference", "source_app": "App" }]
 }
 RULES:
-1. Interpret live semantic roles ([...|role=...]); never blindly replay stale layouts if screen changed.
+1. Interpret live semantic roles ([...|role=...]); `role=add` means ADD_TO_CART, while `role=cart_button` means open/view the cart. Never blindly replay stale layouts if screen changed.
 2. Never repeat BLOCKED_ACTIONS or zero-change actions.
 3. For two-stage search bars, tap role=search_trigger first; only "type" once editable=true / role=search_input appears.
 4. Prioritize RETRIEVED_MEMORY corrections and approved workflows.
