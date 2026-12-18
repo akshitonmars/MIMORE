@@ -90,7 +90,7 @@ data class TaskGoalContract(
             val shopping = shoppingPattern.find(text)
             if (shopping != null) {
                 val rawCount = shopping.groupValues.getOrNull(1).orEmpty()
-                val count = rawCount.toIntOrNull() ?: numberWords[rawCount] ?: 1
+                val count = rawCount.toIntOrNull() ?: numberWords[rawCount.lowercase()] ?: 1
                 return TaskGoalContract(
                     kind = TaskIntentKind.ACQUIRE_ITEMS_TO_CART,
                     itemQuery = shopping.groupValues[2].trim().trim('.', ',', '!', '?'),
