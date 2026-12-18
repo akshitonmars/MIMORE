@@ -156,7 +156,7 @@ class AgentOrchestrator @Inject constructor(
     ) {
         val taskId = taskLogSink.startTask(goal)
         val tracker = ExecutionStateTracker()
-        val goalContract = TaskGoalContract.parse(goal)
+        val goalContract = TaskGoalContract.parse(piiRedactor.redactText(goal))
         val taskProgress = TaskProgressLedger(goalContract)
         val traces = mutableListOf<RecordedExecutionTrace>()
         val usedMemoryIds = linkedSetOf<Long>()
