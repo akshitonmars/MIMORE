@@ -10,6 +10,26 @@ class SemanticUiAnalyzerTest {
     private val pruner = UiTreePruner(PiiRedactor(), analyzer)
 
     @Test
+    fun `classifies a compact Add control as add-to-cart rather than cart navigation`() {
+        val screen = pruner.prune(
+            RawUiNode(
+                packageName = "com.example.shop",
+                className = "android.widget.FrameLayout",
+                children = listOf(
+                    RawUiNode(
+                        packageName = "com.example.shop",
+                        className = "android.widget.Button",
+                        text = "Add",
+                        isClickable = true,
+                        bounds = NodeBounds(100, 900, 500, 1000),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(UiSemanticRole.ADD_TO_CART.wireValue, screen.nodes.single().semanticRole)
+    }
+
+    @Test
     fun `distinguishes search trigger vs search input and location selector vs cart vs checkout in ecommerce`() {
         val tree = RawUiNode(
             packageName = "in.amazon.mShop.android.shopping",
@@ -41,6 +61,13 @@ class SemanticUiAnalyzerTest {
                 RawUiNode(
                     packageName = "in.amazon.mShop.android.shopping",
                     className = "android.widget.Button",
+                    text = "View Cart",
+                    isClickable = true,
+                    bounds = NodeBounds(40, 1320, 500, 1390),
+                ),
+                RawUiNode(
+                    packageName = "in.amazon.mShop.android.shopping",
+                    className = "android.widget.Button",
                     text = "Add to Cart",
                     isClickable = true,
                     bounds = NodeBounds(40, 1400, 500, 1500),
@@ -61,8 +88,11 @@ class SemanticUiAnalyzerTest {
         assertEquals(UiSemanticRole.SEARCH_TRIGGER.wireValue, pruned.nodes[1].semanticRole)
         assertEquals(UiSemanticRole.FILTER_SORT_CONTROL.wireValue, pruned.nodes[2].semanticRole)
         assertEquals(UiSemanticRole.CART_BUTTON.wireValue, pruned.nodes[3].semanticRole)
-        assertEquals(UiSemanticRole.CHECKOUT_CTA.wireValue, pruned.nodes[4].semanticRole)
+        assertEquals(UiSemanticRole.ADD_TO_CART.wireValue, pruned.nodes[4].semanticRole)
+        assertEquals(UiSemanticRole.CHECKOUT_CTA.wireValue, pruned.nodes[5].semanticRole)
         assertTrue(pruned.compactText.contains("role=search_trigger"))
+        assertTrue(pruned.compactText.contains("role=cart_button"))
+        assertTrue(pruned.compactText.contains("role=add_to_cart"))
         assertTrue(pruned.compactText.contains("role=checkout_cta"))
     }
 
