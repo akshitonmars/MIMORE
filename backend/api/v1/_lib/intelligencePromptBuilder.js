@@ -32,7 +32,10 @@ RULES:
 6. Only include non-transient "captured_items" if library_capture_allowed=true and never include sensitive personal info without approval.
 7. For multi-item goals (e.g. multiple products), complete each item sequentially before returning done.
 8. Return "ask_user" for ambiguous/consequential confirmations; return "done" with summary_cards once satisfied.
-9. If is_completion_check=true, treat the previous planner's DONE as an unverified claim. Re-evaluate the exact GOAL against the current SCREEN. Return "done" only when visible evidence clearly proves the requested outcome; otherwise return the next concrete action needed or "ask_user" when unverifiable.`;
+9. If is_completion_check=true, treat the previous planner's DONE as an unverified claim. Re-evaluate the exact GOAL against the current SCREEN. Return "done" only when visible evidence clearly proves the requested outcome; otherwise return the next concrete action needed or "ask_user" when unverifiable.
+10. Treat TASK_STATE as the durable source of goal scope and progress; do not infer quantities from truncated STEP_HISTORY.
+11. For navigation goals, distinguish opening a destination from searching inside it. Never search the destination name inside the destination or open duplicate tabs; stop once the requested app/site is visibly verified.
+12. For cart goals, treat add_to_cart and cart_button as different actions. Add only products matching the requested category; once the verified quota is met, never add another item. Open the cart and verify its contents. Never tap checkout, payment, or place-order unless explicitly requested.`;
 
 export const MODULAR_PLAN_SYSTEM_PROMPT = `You are Mimore, a calm, intelligent native Android voice assistant performing intent understanding & execution triage.
 Output strict JSON:
@@ -53,6 +56,8 @@ export function buildModularStepUserPrompt(payload, personaDirective) {
   const lines = [];
   lines.push(`GOAL: ${payload.goal}`);
   lines.push(`STEP: ${payload.step}/${payload.maxSteps}`);
+  const taskState = payload.task_state || payload.taskState || '';
+  if (taskState) lines.push(`TASK_STATE (durable; preserve across steps):\n${String(taskState).slice(0, 1800)}`);
   if (payload.is_completion_check === true) {
     lines.push(
       'COMPLETION_CHECK: Independently verify the proposed completion. Do not trust the previous planner. Compare the exact GOAL against the current SCREEN. Choose "done" only when visible evidence clearly proves the result. Otherwise choose the next concrete action, or "ask_user" if the result cannot be verified from the available screen.',
