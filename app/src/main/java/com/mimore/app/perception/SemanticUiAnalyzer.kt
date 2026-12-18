@@ -58,6 +58,13 @@ class SemanticUiAnalyzer @Inject constructor() {
             return UiSemanticRole.SEARCH_TRIGGER
         }
 
+        // Product mutation and cart navigation are different semantic actions.
+        val exactAddControl = text == "add" || desc == "add" || text == "+ add" ||
+            resId.contains("add_to_cart") || resId.contains("cart_add")
+        if (isInteractive && (containsAny(combined, ADD_TO_CART_KEYWORDS) || exactAddControl)) {
+            return UiSemanticRole.ADD_TO_CART
+        }
+
         // 3. Checkout vs Cart (distinguish final checkout/pay from opening cart)
         if (isInteractive && containsAny(combined, CHECKOUT_KEYWORDS)) {
             return UiSemanticRole.CHECKOUT_CTA
@@ -173,10 +180,10 @@ class SemanticUiAnalyzer @Inject constructor() {
                 ScreenNavigationState.SEARCH_PROMPT
             roles.contains(UiSemanticRole.FILTER_SORT_CONTROL) || (allText.contains("results") && (roles.contains(UiSemanticRole.SEARCH_TRIGGER) || roles.contains(UiSemanticRole.SEARCH_INPUT))) ->
                 ScreenNavigationState.SEARCH_RESULTS
-            roles.contains(UiSemanticRole.CART_BUTTON) && (allText.contains("add to cart") || allText.contains("buy now") || allText.contains("directions")) ->
-                ScreenNavigationState.DETAIL_VIEW
-            allText.contains("cart") && (allText.contains("subtotal") || allText.contains("checkout") || allText.contains("proceed")) ->
+            containsAny(allText, CART_REVIEW_KEYWORDS) || (allText.contains("cart") && (allText.contains("checkout") || allText.contains("proceed"))) ->
                 ScreenNavigationState.CART_OR_REVIEW
+            roles.contains(UiSemanticRole.ADD_TO_CART) || allText.contains("buy now") ->
+                ScreenNavigationState.DETAIL_VIEW
             nodes.any { it.cls.contains("WebView", ignoreCase = true) } ->
                 ScreenNavigationState.WEBVIEW_OR_CUSTOM
             roles.contains(UiSemanticRole.NAV_TAB) ->
@@ -222,7 +229,9 @@ class SemanticUiAnalyzer @Inject constructor() {
         private val SEARCH_KEYWORDS = listOf("search", "find ", "look up", "what are you looking", "query", "et_search", "search_bar", "search_src_text")
         private val ADDRESS_KEYWORDS = listOf("address", "street", "house no", "flat", "pincode", "postal", "landmark", "deliver to input", "apartment")
         private val LOCATION_KEYWORDS = listOf("deliver to", "location", "pincode", "select address", "set location", "detect location", "delivery_location")
-        private val CART_KEYWORDS = listOf("view cart", "my cart", "go to cart", "add to cart", "add to bag", "view bag", "my bag", "basket", "cart_icon")
+        private val ADD_TO_CART_KEYWORDS = listOf("add to cart", "add to bag", "add item to cart", "add item")
+        private val CART_KEYWORDS = listOf("view cart", "my cart", "go to cart", "view bag", "my bag", "basket", "cart_icon", "cart button")
+        private val CART_REVIEW_KEYWORDS = listOf("bill summary", "to pay", "items in cart", "cart items", "cart (", "subtotal", "delivery charges", "proceed to pay")
         private val CHECKOUT_KEYWORDS = listOf("checkout", "proceed to buy", "proceed to pay", "place order", "pay now", "buy now", "complete order")
         private val ATTACHMENT_KEYWORDS = listOf("attach", "paperclip", "clip", "add_attachment", "attach_btn", "plus_btn")
         private val FILE_PICKER_KEYWORDS = listOf("document", "browse other docs", "files", "pdf", "choose file", "pick document")
