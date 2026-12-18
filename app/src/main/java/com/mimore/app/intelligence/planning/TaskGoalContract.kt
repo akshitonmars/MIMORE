@@ -206,12 +206,19 @@ object ActionPreconditionGuard {
         }
         if (progress.quotaMet) {
             if (screen.navigationState == ScreenNavigationState.CART_OR_REVIEW) {
-                return if (decision.actionType == AgentActionType.DONE) decision else AgentDecision(
-                    shortLabel = "Stopped in cart for verification",
-                    thought = "The requested quota is satisfied and the cart is open. Do not change cart contents or proceed to checkout.",
-                    action = "ask_user",
-                    text = "The requested products are in the cart view. I stopped without making further changes.",
-                )
+                return when (decision.actionType) {
+                    AgentActionType.DONE,
+                    AgentActionType.SCROLL,
+                    AgentActionType.WAIT,
+                    AgentActionType.ASK_USER,
+                    -> decision
+                    else -> AgentDecision(
+                        shortLabel = "Cart is read-only",
+                        thought = "The requested item quota is satisfied. Cart inspection may continue, but cart contents must not be changed.",
+                        action = "ask_user",
+                        text = "The requested cart items are visible. I stopped to avoid changing the cart contents.",
+                    )
+                }
             }
             val cart = screen.nodes.firstOrNull {
                 it.enabled && it.clickable && it.semanticRole == UiSemanticRole.CART_BUTTON.wireValue
