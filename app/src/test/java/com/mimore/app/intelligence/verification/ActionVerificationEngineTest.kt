@@ -28,7 +28,7 @@ class ActionVerificationEngineTest {
         ))
         val target = pre.nodes.first { it.nodeId == 2 }
         val decision = AgentDecision(action = "tap", nodeId = 2)
-        val expectation = engine.buildExpectation(decision, target, pre)
+        val expectation = engine.buildExpectation(decision, target, pre, isCartTask = true)
         val result = engine.verify(pre, decision, expectation, true, "Tapped Add", post)
 
         assertFalse(expectation.expectedProductTitle.isNullOrBlank())
@@ -50,7 +50,7 @@ class ActionVerificationEngineTest {
         ))
         val decision = AgentDecision(action = "tap", nodeId = 2)
         val target = pre.nodes.first { it.nodeId == 2 }
-        val expectation = engine.buildExpectation(decision, target, pre)
+        val expectation = engine.buildExpectation(decision, target, pre, isCartTask = true)
         val result = engine.verify(pre, decision, expectation, true, "Tapped Add", post)
 
         assertEquals(VerificationStatus.VERIFIED, result.status)
@@ -66,7 +66,7 @@ class ActionVerificationEngineTest {
         val post = screen("after", emptyList(), "Amul Milk Bread Added to cart")
         val decision = AgentDecision(action = "tap", nodeId = 2)
         val target = pre.nodes.first { it.nodeId == 2 }
-        val result = engine.verify(pre, decision, engine.buildExpectation(decision, target, pre), true, "Tapped Add", post)
+        val result = engine.verify(pre, decision, engine.buildExpectation(decision, target, pre, isCartTask = true), true, "Tapped Add", post)
 
         assertEquals(VerificationStatus.VERIFIED, result.status)
         assertTrue(result.summary.contains("requested product and add confirmation"))

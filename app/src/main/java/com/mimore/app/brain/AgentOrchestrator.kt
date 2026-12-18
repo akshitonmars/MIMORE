@@ -773,7 +773,12 @@ class AgentOrchestrator @Inject constructor(
                     alreadyTypedSearch = true
                 }
 
-                val expectation = verificationEngine.buildExpectation(decision, targetNode, screen)
+                val expectation = verificationEngine.buildExpectation(
+                    decision = decision,
+                    targetNode = targetNode,
+                    preScreen = screen,
+                    isCartTask = goalContract.isCartTask,
+                )
                 updateState(
                     AgentRuntimeState.Running(
                         taskId = taskId,

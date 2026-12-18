@@ -53,6 +53,7 @@ class ActionVerificationEngine @Inject constructor() {
         decision: AgentDecision,
         targetNode: PrunedUiNode?,
         preScreen: PrunedScreen,
+        isCartTask: Boolean = false,
     ): ExpectedTransition {
         val modelExpectation = decision.expectedOutcome.trim()
         return when (decision.actionType) {
@@ -89,7 +90,7 @@ class ActionVerificationEngine @Inject constructor() {
             AgentActionType.TAP -> {
                 val role = targetNode?.semanticRole ?: UiSemanticRole.UNKNOWN.wireValue
                 val isSearchTrigger = role == UiSemanticRole.SEARCH_TRIGGER.wireValue
-                val isAddToCart = role == UiSemanticRole.ADD_TO_CART.wireValue
+                val isAddToCart = isCartTask && role == UiSemanticRole.ADD_TO_CART.wireValue
                 val isDismiss = role == UiSemanticRole.DIALOG_DISMISS.wireValue || preScreen.dialogKind != ScreenDialogKind.NONE
                 ExpectedTransition(
                     description = modelExpectation.ifBlank {
