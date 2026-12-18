@@ -105,6 +105,22 @@ class TaskGoalContractTest {
     }
 
     @Test
+    fun allowsReadOnlyScrollingInsideCartAfterQuotaIsMet() {
+        val goal = TaskGoalContract.parse("Add two types of bread to cart")
+        val progress = TaskProgressLedger(goal)
+        assertTrue(progress.recordVerifiedAdd("Amul Milk Bread"))
+        assertTrue(progress.recordVerifiedAdd("Harvest Gold Bread"))
+        val screen = screen(
+            state = ScreenNavigationState.CART_OR_REVIEW,
+            nodes = emptyList(),
+        )
+        val guarded = ActionPreconditionGuard.enforce(
+            goal, progress, screen, AgentDecision(action = "scroll", direction = "down")
+        )
+        assertEquals("scroll", guarded.action)
+    }
+
+    @Test
     fun blocksNativeAppLaunchWhenTheGoalExplicitlyRequestsAWebsite() {
         val goal = TaskGoalContract.parse("Open the Amazon website")
         val screen = screen(
