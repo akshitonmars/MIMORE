@@ -134,9 +134,7 @@ class ExecutionStateTracker {
 
         if (!succeeded) {
             consecutiveFailureCount++
-            if (decision.actionType != AgentActionType.SCROLL) {
-                blockAction(screen.screenHash, sig)
-            }
+            blockAction(screen.screenHash, sig)
             if (consecutiveFailureCount >= MAX_CONSECUTIVE_FAILURES) {
                 return LoopDecision.GracefulStop(
                     "Stopped gracefully after $consecutiveFailureCount consecutive action failures ($outcomeDetail).",
