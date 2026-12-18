@@ -217,6 +217,7 @@ class UiTreePruner @Inject constructor(
             UiSemanticRole.LOCATION_SELECTOR,
             UiSemanticRole.ADDRESS_INPUT,
             UiSemanticRole.CART_BUTTON,
+            UiSemanticRole.ADD_TO_CART,
             UiSemanticRole.CHECKOUT_CTA,
             UiSemanticRole.SEND_ACTION,
             UiSemanticRole.ATTACHMENT_BUTTON,
