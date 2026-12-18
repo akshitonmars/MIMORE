@@ -51,6 +51,52 @@ class TaskGoalContractTest {
     }
 
     @Test
+    fun requiresAllMeaningfulQueryTokensToMatchProductTitle() {
+        val goal = TaskGoalContract.parse("Add two different types of milk bread to cart")
+        val progress = TaskProgressLedger(goal)
+        assertTrue(progress.recordVerifiedAdd("Amul Milk Bread"))
+        assertFalse(progress.recordVerifiedAdd("Sweet Bun"))
+        assertFalse(progress.recordVerifiedAdd("Milk Bun"))
+    }
+
+    @Test
+    fun pendingAddForcesCartInspectionInsteadOfAddingAnotherProduct() {
+        val goal = TaskGoalContract.parse("Add two different types of bread to cart")
+        val progress = TaskProgressLedger(goal)
+        assertTrue(progress.markPendingAdd("Amul Milk Bread"))
+        val screen = screen(
+            state = ScreenNavigationState.SEARCH_RESULTS,
+            nodes = listOf(
+                node(1, "Sweet Bun", UiSemanticRole.TEXT_LABEL),
+                node(2, "Add", UiSemanticRole.ADD_TO_CART, clickable = true),
+                node(3, "View Cart", UiSemanticRole.CART_BUTTON, clickable = true),
+            ),
+        )
+        val guarded = ActionPreconditionGuard.enforce(
+            goal, progress, screen, AgentDecision(action = "tap", nodeId = 2)
+        )
+        assertEquals("tap", guarded.action)
+        assertEquals(3, guarded.nodeId)
+    }
+
+    @Test
+    fun pendingAddIsConfirmedOnlyWhenItsTitleIsVisibleInCart() {
+        val goal = TaskGoalContract.parse("Add two different types of bread to cart")
+        val progress = TaskProgressLedger(goal)
+        assertTrue(progress.markPendingAdd("Amul Milk Bread"))
+        assertFalse(progress.reconcilePendingFromCart(screen(
+            state = ScreenNavigationState.SEARCH_RESULTS,
+            text = "Amul Milk Bread View Cart",
+        )))
+        assertTrue(progress.reconcilePendingFromCart(screen(
+            state = ScreenNavigationState.CART_OR_REVIEW,
+            text = "Amul Milk Bread Bill Summary To Pay",
+        )))
+        assertEquals(listOf("Amul Milk Bread"), progress.verifiedItems)
+        assertEquals(null, progress.pendingItemTitle)
+    }
+
+    @Test
     fun verifiedQuotaForcesCartButtonInsteadOfAnotherAdd() {
         val goal = TaskGoalContract.parse("Add two different types of bread to cart")
         val progress = TaskProgressLedger(goal)

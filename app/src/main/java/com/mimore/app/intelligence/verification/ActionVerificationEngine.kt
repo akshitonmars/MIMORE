@@ -2,6 +2,7 @@ package com.mimore.app.intelligence.verification
 
 import com.mimore.app.brain.AgentActionType
 import com.mimore.app.brain.AgentDecision
+import com.mimore.app.intelligence.planning.ActionPreconditionGuard
 import com.mimore.app.perception.PrunedScreen
 import com.mimore.app.perception.PrunedUiNode
 import com.mimore.app.perception.ScreenDialogKind
@@ -25,6 +26,9 @@ data class ExpectedTransition(
     val expectTextPresent: String? = null,
     val expectDialogDismissed: Boolean = false,
     val expectSearchInput: Boolean = false,
+    val expectCartMutation: Boolean = false,
+    val expectedProductTitle: String? = null,
+    val cartCountBefore: Int? = null,
 )
 
 data class ActionVerificationResult(
@@ -85,6 +89,7 @@ class ActionVerificationEngine @Inject constructor() {
             AgentActionType.TAP -> {
                 val role = targetNode?.semanticRole ?: UiSemanticRole.UNKNOWN.wireValue
                 val isSearchTrigger = role == UiSemanticRole.SEARCH_TRIGGER.wireValue
+                val isAddToCart = role == UiSemanticRole.ADD_TO_CART.wireValue
                 val isDismiss = role == UiSemanticRole.DIALOG_DISMISS.wireValue || preScreen.dialogKind != ScreenDialogKind.NONE
                 ExpectedTransition(
                     description = modelExpectation.ifBlank {
@@ -97,6 +102,11 @@ class ActionVerificationEngine @Inject constructor() {
                     expectScreenChange = true,
                     expectDialogDismissed = isDismiss,
                     expectSearchInput = isSearchTrigger,
+                    expectCartMutation = isAddToCart,
+                    expectedProductTitle = if (isAddToCart && targetNode != null) {
+                        ActionPreconditionGuard.relatedProductTitle(preScreen, targetNode)
+                    } else null,
+                    cartCountBefore = if (isAddToCart) extractCartCount(preScreen) else null,
                 )
             }
 
@@ -162,6 +172,29 @@ class ActionVerificationEngine @Inject constructor() {
                 status = VerificationStatus.UNEXPECTED_STATE,
                 summary = "$executionDetail triggered unexpected ${postScreen.dialogKind.wireValue} dialog",
                 recoveryHint = "Handle or dismiss the ${postScreen.dialogKind.wireValue} dialog before continuing.",
+                observedPackageChanged = packageChanged,
+                observedScreenChanged = screenChanged,
+            )
+        }
+
+        if (expectation.expectCartMutation) {
+            val evidence = cartMutationEvidence(
+                postScreen = postScreen,
+                expectedProductTitle = expectation.expectedProductTitle,
+                cartCountBefore = expectation.cartCountBefore,
+            )
+            if (evidence != null) {
+                return ActionVerificationResult(
+                    status = VerificationStatus.VERIFIED,
+                    summary = "Verified cart mutation: $evidence",
+                    observedPackageChanged = packageChanged,
+                    observedScreenChanged = screenChanged,
+                )
+            }
+            return ActionVerificationResult(
+                status = VerificationStatus.PARTIAL,
+                summary = "Add control responded, but the cart mutation is not independently visible",
+                recoveryHint = "Inspect the cart counter, quantity stepper, or cart line item before attempting another add.",
                 observedPackageChanged = packageChanged,
                 observedScreenChanged = screenChanged,
             )
@@ -268,4 +301,102 @@ class ActionVerificationEngine @Inject constructor() {
             observedScreenChanged = screenChanged,
         )
     }
+    private fun cartMutationEvidence(
+        postScreen: PrunedScreen,
+        expectedProductTitle: String?,
+        cartCountBefore: Int?,
+    ): String? {
+        val cartCountAfter = extractCartCount(postScreen)
+        if (cartCountBefore != null && cartCountAfter != null && cartCountAfter > cartCountBefore) {
+            return "cart count increased from $cartCountBefore to $cartCountAfter"
+        }
+
+        val visibleText = buildString {
+            append(postScreen.compactText).append(' ')
+            postScreen.nodes.forEach { node ->
+                append(node.text.orEmpty()).append(' ')
+                append(node.desc.orEmpty()).append(' ')
+                append(node.hint.orEmpty()).append(' ')
+            }
+        }.lowercase()
+        val title = expectedProductTitle?.trim().orEmpty()
+        if (title.isBlank()) return null
+        val titleTokens = productTokens(title)
+        val visibleTokens = productTokens(visibleText)
+        val titleVisible = titleTokens.isNotEmpty() && titleTokens.all { it in visibleTokens }
+        if (!titleVisible) return null
+
+        val addedConfirmation = listOf(
+            "added to cart", "added to bag", "added to basket", "item added",
+        ).any { visibleText.contains(it) }
+        if (addedConfirmation) return "requested product and add confirmation are visible"
+
+        if (postScreen.navigationState == ScreenNavigationState.CART_OR_REVIEW) {
+            return "requested product is visible in the cart"
+        }
+        if (extractQuantityStepper(postScreen, title)) {
+            return "quantity stepper is visible beside the requested product"
+        }
+        return null
+    }
+
+    private fun extractCartCount(screen: PrunedScreen): Int? {
+        val values = buildList {
+            add(screen.compactText)
+            screen.nodes.forEach { node ->
+                add("${node.text.orEmpty()} ${node.desc.orEmpty()} ${node.hint.orEmpty()}")
+                val metadata = "${node.resId.orEmpty()} ${node.desc.orEmpty()}".lowercase()
+                val digits = node.text.orEmpty().trim()
+                if (metadata.contains("cart") && digits.matches(Regex("""\d{1,3}"""))) {
+                    add("cart ($digits)")
+                }
+            }
+        }
+        val patterns = listOf(
+            Regex("""(?:cart|bag|basket)\s*[\(\[]\s*(\d{1,3})\s*[\)\]]""", RegexOption.IGNORE_CASE),
+            Regex("""(?:cart|bag|basket)\s*[:\-]?\s*(\d{1,3})\b""", RegexOption.IGNORE_CASE),
+            Regex("""(\d{1,3})\s+(?:items?|products?)\s+(?:in|inside)\s+(?:the\s+)?(?:cart|bag|basket)\b""", RegexOption.IGNORE_CASE),
+        )
+        for (value in values) {
+            for (pattern in patterns) {
+                pattern.find(value)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun extractQuantityStepper(screen: PrunedScreen, title: String): Boolean {
+        val titleTokens = productTokens(title)
+        if (titleTokens.isEmpty()) return false
+        val index = screen.nodes.indexOfFirst { node ->
+            val tokens = productTokens("${node.text.orEmpty()} ${node.desc.orEmpty()}")
+            titleTokens.all { it in tokens }
+        }
+        if (index < 0) return false
+        val nearby = screen.nodes.subList(
+            (index - 3).coerceAtLeast(0),
+            (index + 7).coerceAtMost(screen.nodes.size),
+        )
+        val labels = nearby.map {
+            "${it.text.orEmpty()} ${it.desc.orEmpty()} ${it.resId.orEmpty()}".trim().lowercase()
+        }
+        val hasPlus = labels.any {
+            it.trim() == "+" || it.contains("increase quantity") || it.contains("quantity_plus")
+        }
+        val hasMinus = labels.any {
+            it.trim() == "-" || it.trim() == "−" || it.contains("decrease quantity") || it.contains("quantity_minus")
+        }
+        val hasCount = labels.any { it.trim().matches(Regex("""[1-9]\d{0,2}""")) }
+        return hasPlus && hasMinus && hasCount
+    }
+
+    private fun productTokens(value: String): Set<String> =
+        Regex("""[a-z0-9]+""").findAll(value.lowercase())
+            .map { it.value }
+            .filter { it.length >= 3 && !it.first().isDigit() }
+            .map { token ->
+                if (token.length > 4 && token.endsWith("s") && !token.endsWith("ss")) token.dropLast(1) else token
+            }
+            .toSet()
+
 }

@@ -25,6 +25,12 @@ data class TaskGoalContract(
     val isCartTask: Boolean
         get() = kind == TaskIntentKind.ACQUIRE_ITEMS_TO_CART && targetItemCount > 0
 
+    fun matchesRequestedItemTitle(title: String): Boolean {
+        val requestedTokens = normalizedItemTokens(itemQuery)
+        val actualTokens = normalizedItemTokens(title)
+        return requestedTokens.isEmpty() || requestedTokens.all { it in actualTokens }
+    }
+
     fun isDestinationVisible(screen: PrunedScreen, targetPackage: String? = null): Boolean {
         if (!isNavigationGoal || screen.isLoading) return false
         if (kind == TaskIntentKind.NAVIGATE_APP) {
@@ -62,11 +68,10 @@ data class TaskGoalContract(
     fun cartContentsVerified(progress: TaskProgressLedger, screen: PrunedScreen): Boolean {
         if (!isCartTask || !progress.quotaMet || screen.navigationState != ScreenNavigationState.CART_OR_REVIEW) return false
         if (progress.verifiedItems.size < targetItemCount) return false
-        val visible = screen.compactText.lowercase()
+        val visibleTokens = normalizedItemTokens(screen.compactText)
         return progress.verifiedItems.take(targetItemCount).all { title ->
-            val normalizedTitle = title.substringBefore("₹").substringBefore("$").trim()
-                .lowercase().replace(Regex("""[^a-z0-9]+"""), " ").trim()
-            normalizedTitle.isNotBlank() && visible.contains(normalizedTitle)
+            val titleTokens = normalizedItemTokens(title)
+            titleTokens.isNotEmpty() && titleTokens.all { it in visibleTokens }
         }
     }
 
@@ -80,6 +85,7 @@ data class TaskGoalContract(
                     "\nOBSERVED_DESTINATION=$observed\nRULE=This is website navigation, not an in-site search. Do not search the destination name or open duplicate tabs."
             TaskIntentKind.ACQUIRE_ITEMS_TO_CART -> {
                 val phase = when {
+                    progress.pendingItemTitle != null -> "VERIFY_PENDING_ADD"
                     progress.quotaMet && screen.navigationState == ScreenNavigationState.CART_OR_REVIEW -> "VERIFY_CART_CONTENTS"
                     progress.quotaMet -> "OPEN_CART"
                     else -> "SELECT_AND_ADD_ITEMS"
@@ -89,8 +95,9 @@ data class TaskGoalContract(
                     "CURRENT_PHASE=$phase",
                     "ITEM_QUOTA=$itemQuery: " + progress.verifiedItems.size + "/$targetItemCount",
                     "VERIFIED_ITEMS=" + progress.verifiedItems.joinToString(" | ").ifBlank { "none" },
+                    "PENDING_ADD_VERIFICATION=" + (progress.pendingItemTitle ?: "none"),
                     "DISTINCT_VARIANTS_REQUIRED=$distinctVariantsRequired",
-                    "PROHIBITED_ACTIONS=" + if (progress.quotaMet) "ADD_TO_CART, checkout, payment, place_order" else "add products outside $itemQuery",
+                    "PROHIBITED_ACTIONS=" + if (progress.quotaMet || progress.pendingItemTitle != null) "ADD_TO_CART, checkout, payment, place_order" else "add products outside $itemQuery",
                     "OBSERVED_SCREEN=$observed",
                     "RULE=Preserve the original category and exact quantity. Once quota is met, never add another item; open the cart and verify its contents. Do not checkout or pay unless explicitly requested.",
                 ).joinToString("\n")
@@ -158,20 +165,57 @@ data class TaskGoalContract(
 
 class TaskProgressLedger(private val contract: TaskGoalContract) {
     private val items = mutableListOf<String>()
+    private var pendingAdd: String? = null
+
     val verifiedItems: List<String> get() = items.toList()
     val quotaMet: Boolean get() = contract.isCartTask && items.size >= contract.targetItemCount
+    val pendingItemTitle: String? get() = pendingAdd
+
+    fun markPendingAdd(title: String): Boolean {
+        val cleanTitle = title.trim()
+        if (!contract.isCartTask || quotaMet || pendingAdd != null || cleanTitle.isBlank()) return false
+        if (!contract.matchesRequestedItemTitle(cleanTitle)) return false
+        if (contract.distinctVariantsRequired && items.any { it.equals(cleanTitle, ignoreCase = true) }) return false
+        pendingAdd = cleanTitle
+        return true
+    }
+
+    fun confirmPendingAdd(): Boolean {
+        val title = pendingAdd ?: return false
+        pendingAdd = null
+        return recordVerifiedAdd(title)
+    }
+
+    fun clearPendingAdd() {
+        pendingAdd = null
+    }
+
+    fun reconcilePendingFromCart(screen: PrunedScreen): Boolean {
+        val title = pendingAdd ?: return false
+        if (screen.navigationState != ScreenNavigationState.CART_OR_REVIEW) return false
+        val titleTokens = normalizedItemTokens(title)
+        val cartTokens = normalizedItemTokens(screen.compactText)
+        return titleTokens.isNotEmpty() && titleTokens.all { it in cartTokens } && confirmPendingAdd()
+    }
 
     fun recordVerifiedAdd(title: String): Boolean {
         val cleanTitle = title.trim()
         if (!contract.isCartTask || quotaMet || cleanTitle.isBlank()) return false
-        val normalized = cleanTitle.lowercase()
-        val tokens = contract.itemQuery.lowercase().split(Regex("""[^a-z0-9]+""")).filter { it.length >= 3 }
-        if (tokens.isNotEmpty() && tokens.none { normalized.contains(it) }) return false
+        if (!contract.matchesRequestedItemTitle(cleanTitle)) return false
         if (contract.distinctVariantsRequired && items.any { it.equals(cleanTitle, ignoreCase = true) }) return false
         items += cleanTitle
         return true
     }
 }
+
+private fun normalizedItemTokens(value: String): Set<String> =
+    Regex("""[a-z0-9]+""").findAll(value.lowercase())
+        .map { it.value }
+        .filter { it.length >= 3 && !it.first().isDigit() }
+        .map { token ->
+            if (token.length > 4 && token.endsWith("s") && !token.endsWith("ss")) token.dropLast(1) else token
+        }
+        .toSet()
 
 object ActionPreconditionGuard {
     fun enforce(contract: TaskGoalContract, progress: TaskProgressLedger, screen: PrunedScreen, decision: AgentDecision): AgentDecision {
@@ -215,6 +259,44 @@ object ActionPreconditionGuard {
             return AgentDecision(shortLabel = "Stopped before checkout", thought = "Checkout was not requested.",
                 action = "ask_user", text = "Do you want to proceed to checkout?")
         }
+
+        progress.pendingItemTitle?.let { pendingTitle ->
+            if (screen.navigationState != ScreenNavigationState.CART_OR_REVIEW) {
+                val cart = screen.nodes.firstOrNull {
+                    it.enabled && it.clickable && it.semanticRole == UiSemanticRole.CART_BUTTON.wireValue
+                }
+                if (cart != null) return AgentDecision(
+                    shortLabel = "Verify pending cart add",
+                    thought = "The previous product add is not verified. Open the cart before attempting another add.",
+                    expectedOutcome = "Cart contains $pendingTitle",
+                    action = "tap",
+                    nodeId = cart.nodeId,
+                )
+                if (screen.nodes.any { it.scrollable }) return AgentDecision(
+                    shortLabel = "Find cart to verify pending add",
+                    thought = "Do not add another product while the previous add is unverified.",
+                    action = "scroll",
+                    direction = "up",
+                )
+                return AgentDecision(
+                    shortLabel = "Cart add unverified",
+                    thought = "Do not add another product until the previous add is verified.",
+                    action = "ask_user",
+                    text = "I couldn't verify whether $pendingTitle was added. Please check the cart before I continue.",
+                )
+            }
+            return when (decision.actionType) {
+                AgentActionType.SCROLL, AgentActionType.WAIT, AgentActionType.ASK_USER -> decision
+                else -> AgentDecision(
+                    shortLabel = "Cart add unverified",
+                    thought = "The cart is open, but the pending product still needs line-item verification.",
+                    action = if (screen.nodes.any { it.scrollable }) "scroll" else "ask_user",
+                    direction = "down",
+                    text = "I couldn't verify whether $pendingTitle was added. Please check the cart contents.",
+                )
+            }
+        }
+
         if (progress.quotaMet) {
             if (screen.navigationState == ScreenNavigationState.CART_OR_REVIEW) {
                 return when (decision.actionType) {
@@ -276,7 +358,6 @@ object ActionPreconditionGuard {
 
         if (decision.actionType == AgentActionType.TAP && role == UiSemanticRole.ADD_TO_CART.wireValue) {
             val title = relatedProductTitle(screen, node!!)
-            val tokens = contract.itemQuery.lowercase().split(Regex("""[^a-z0-9]+""")).filter { it.length >= 3 }
             if (title.isBlank()) {
                 return AgentDecision(
                     shortLabel = "Product title not verified",
@@ -285,7 +366,7 @@ object ActionPreconditionGuard {
                     text = "I cannot identify the product associated with this Add button, so I stopped before adding it.",
                 )
             }
-            if (tokens.isNotEmpty() && tokens.none { title.lowercase().contains(it) }) {
+            if (!contract.matchesRequestedItemTitle(title)) {
                 return AgentDecision(
                     shortLabel = "Skipped unrelated product",
                     thought = "The product title does not match the requested category.",

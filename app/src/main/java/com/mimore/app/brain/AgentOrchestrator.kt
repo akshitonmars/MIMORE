@@ -349,11 +349,14 @@ class AgentOrchestrator @Inject constructor(
                     )
                     lastActionSummary = "${prev.decision.actionType.name}: ${verification.summary}"
                     if (goalContract.isCartTask &&
-                        prev.targetNode?.semanticRole == UiSemanticRole.ADD_TO_CART.wireValue &&
-                        verification.succeededAndVerified
+                        prev.targetNode?.semanticRole == UiSemanticRole.ADD_TO_CART.wireValue
                     ) {
-                        val productTitle = ActionPreconditionGuard.relatedProductTitle(prev.preScreen, prev.targetNode)
-                        taskProgress.recordVerifiedAdd(productTitle)
+                        when {
+                            verification.succeededAndVerified -> taskProgress.confirmPendingAdd()
+                            verification.status == com.mimore.app.intelligence.verification.VerificationStatus.FAILED_NO_CHANGE ||
+                                verification.status == com.mimore.app.intelligence.verification.VerificationStatus.UNEXPECTED_STATE ->
+                                taskProgress.clearPendingAdd()
+                        }
                     }
                     tempContext = tempContext.copy(
                         currentPackage = screen.packageName,
@@ -398,6 +401,7 @@ class AgentOrchestrator @Inject constructor(
                     }
                 }
 
+                taskProgress.reconcilePendingFromCart(screen)
                 lastScreen = screen
                 tracker.onScreenObserved(screen)
                 tempContext = tempContext.copy(
@@ -789,6 +793,14 @@ class AgentOrchestrator @Inject constructor(
                     expectedScreenHash = screen.screenHash,
                     stepSettleMs = stepSettleMs,
                 )
+                if (succeeded && goalContract.isCartTask &&
+                    decision.actionType == AgentActionType.TAP &&
+                    targetNode?.semanticRole == UiSemanticRole.ADD_TO_CART.wireValue
+                ) {
+                    taskProgress.markPendingAdd(
+                        ActionPreconditionGuard.relatedProductTitle(screen, targetNode),
+                    )
+                }
                 val stepLabel = decision.shortLabel.trim().ifEmpty {
                     buildFallbackStepLabel(decision, targetNode)
                 }
