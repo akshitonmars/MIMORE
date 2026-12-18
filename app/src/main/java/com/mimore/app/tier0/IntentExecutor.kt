@@ -111,7 +111,7 @@ class IntentExecutor @Inject constructor(
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            browserPackage?.takeIf { it.isNotBlank() }?.let(::setPackage)
+            browserPackage?.takeIf { it.isNotBlank() }?.let { setPackage(it) }
         }
         return runCatching {
             context.startActivity(intent)
