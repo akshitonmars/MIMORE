@@ -28,6 +28,10 @@ class IntentExecutor @Inject constructor(
     )
 
     fun resolvePackageFromText(goalOrAppName: String): String? {
+        val lowerGoal = goalOrAppName.trim().lowercase()
+        if (listOf(" website", " web site", " homepage", " home page").any { lowerGoal.contains(it) } ||
+            Regex("""https?://|\bwww\.[a-z0-9-]+\.[a-z]{2,}""").containsMatchIn(lowerGoal)
+        ) return null
         val textLower = goalOrAppName.trim().lowercase()
         if (textLower.isEmpty()) return null
 
