@@ -327,7 +327,7 @@ class SecurePreferences @Inject constructor(
         val storedUrl = prefs.getString(KEY_BACKEND_URL, "")?.trim().orEmpty()
         val effectiveUrl = storedUrl.ifEmpty { BuildConfig.MIMORE_BACKEND_URL.trim() }
         val storedSupabaseUrl = prefs.getString(KEY_NEON_AUTH_URL, "")?.trim().orEmpty()
-        val storedSupabaseAnon = prefs.getString(KEY_SUPABASE_ANON_KEY, "")?.trim().orEmpty()
+        val storedSupabaseAnon = ""
         val storedGoogleClientId = prefs.getString(KEY_GOOGLE_WEB_CLIENT_ID, "")?.trim().orEmpty()
         val hasVoiceprint = !prefs.getString(KEY_VOICEPRINT_VECTOR, null).isNullOrBlank()
         val migratedV2 = prefs.getBoolean(KEY_VOICE_V2_DEFAULT_APPLIED, false)
@@ -380,7 +380,7 @@ class SecurePreferences @Inject constructor(
             authCreatedAt = prefs.getString(KEY_AUTH_CREATED_AT, "") ?: "",
             localModeAccepted = prefs.getBoolean(KEY_LOCAL_MODE_ACCEPTED, false),
             neonAuthUrl = storedSupabaseUrl.ifEmpty { BuildConfig.NEON_AUTH_URL.trim() },
-            supabaseAnonKey = storedSupabaseAnon.ifEmpty { BuildConfig.SUPABASE_ANON_KEY.trim() },
+            supabaseAnonKey = "",
             googleWebClientId = storedGoogleClientId.ifEmpty { BuildConfig.GOOGLE_WEB_CLIENT_ID.trim() },
             proWaitlistJoined = prefs.getBoolean(KEY_PRO_WAITLIST_JOINED, false),
             proWaitlistStatus = prefs.getString(KEY_PRO_WAITLIST_STATUS, "") ?: "",
