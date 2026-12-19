@@ -103,7 +103,7 @@ fun SettingsScreen(
     var clientTokenInput by remember(preferences.clientAccessToken) { mutableStateOf(preferences.clientAccessToken) }
     var revealToken by remember { mutableStateOf(false) }
 
-    var sbUrlInput by remember(preferences.supabaseUrl) { mutableStateOf(preferences.supabaseUrl) }
+    var sbUrlInput by remember(preferences.neonAuthUrl) { mutableStateOf(preferences.neonAuthUrl) }
     var sbAnonInput by remember(preferences.supabaseAnonKey) { mutableStateOf(preferences.supabaseAnonKey) }
     var googleClientInput by remember(preferences.googleWebClientId) { mutableStateOf(preferences.googleWebClientId) }
 
@@ -532,7 +532,7 @@ fun SettingsScreen(
                                     if (h.providers.openrouter) add("OpenRouter")
                                 }.joinToString(", ")
                                 Text(
-                                    text = "Providers: ${engines.ifEmpty { "None" }} · Auth backend: ${if (h.supabaseAuthReady) "Ready" else "Missing env vars"}",
+                                    text = "Providers: ${engines.ifEmpty { "None" }} · Neon Auth: ${if (h.neonAuthReady) "Ready" else "Missing env vars"}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = p.secondaryText,
                                 )
@@ -543,9 +543,9 @@ fun SettingsScreen(
                     }
                     MimoreGroupDivider()
                     MimoreSettingsRow(
-                        title = "Account backend",
-                        trailing = if (preferences.hasSupabaseConfig) "Configured" else "Not set",
-                        trailingTone = if (preferences.hasSupabaseConfig) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.WARNING,
+                        title = "Neon Auth",
+                        trailing = if (preferences.hasNeonAuthConfig) "Configured" else "Not set",
+                        trailingTone = if (preferences.hasNeonAuthConfig) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.WARNING,
                         onClick = { showSupabaseSection = !showSupabaseSection },
                     )
                     AnimatedVisibility(visible = showSupabaseSection) {
@@ -556,8 +556,8 @@ fun SettingsScreen(
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            MimoreTextField(value = sbUrlInput, onValueChange = { sbUrlInput = it }, label = "Supabase URL", placeholder = "https://xxxx.supabase.co")
-                            MimoreTextField(value = sbAnonInput, onValueChange = { sbAnonInput = it }, label = "Anon key", placeholder = "eyJ...")
+                            MimoreTextField(value = sbUrlInput, onValueChange = { sbUrlInput = it }, label = "Neon Auth URL", placeholder = "https://...neonauth.../neondb/auth")
+                            MimoreTextField(value = sbAnonInput, onValueChange = { sbAnonInput = it }, label = "Neon Auth client key", placeholder = "No public client key required")
                             MimoreTextField(value = googleClientInput, onValueChange = { googleClientInput = it }, label = "Google Web Client ID (optional)", placeholder = "xxxx.apps.googleusercontent.com")
                             MimorePrimaryButton(
                                 text = "Save config",
