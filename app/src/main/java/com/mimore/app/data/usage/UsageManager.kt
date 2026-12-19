@@ -1,7 +1,7 @@
 package com.mimore.app.data.usage
 
 import com.mimore.app.data.auth.ServerReservationResult
-import com.mimore.app.data.auth.SupabaseAuthClient
+import com.mimore.app.data.auth.NeonAuthClient
 import com.mimore.app.data.db.LocalUsageEventDao
 import com.mimore.app.data.db.LocalUsageEventEntity
 import kotlinx.coroutines.flow.Flow
@@ -23,7 +23,7 @@ import javax.inject.Singleton
 @Singleton
 class UsageManager @Inject constructor(
     private val usageDao: LocalUsageEventDao,
-    private val authClient: SupabaseAuthClient,
+    private val authClient: NeonAuthClient,
 ) {
     private val _serverSnapshot = MutableStateFlow<UsageSnapshot?>(null)
     val serverSnapshot: StateFlow<UsageSnapshot?> = _serverSnapshot.asStateFlow()
