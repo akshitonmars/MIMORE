@@ -692,7 +692,7 @@ class SupabaseAuthClient @Inject constructor(
     )
 
     @Serializable
-    private data class SupabaseUserDto(
+    private data class LegacySupabaseUserDto(
         val id: String = "",
         val email: String? = null,
         @SerialName("created_at") val createdAt: String? = null,
