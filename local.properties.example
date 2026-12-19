@@ -1,4 +1,4 @@
-# Copy to local.properties (gitignored). Never store API keys or keystore passwords in git.
+# Copy to local.properties (gitignored). Never store database credentials, API keys or keystore passwords in git.
 # sdk.dir=/path/to/Android/sdk
 # mimore.backend.url=https://your-mimore-backend.vercel.app
 # MIMORE_KEYSTORE_FILE=/path/to/mimore-release.jks
@@ -6,7 +6,6 @@
 # MIMORE_KEY_ALIAS=mimore
 # MIMORE_KEY_PASSWORD=your-key-password
 
-# Optional Supabase & Google Auth public client config (never store service_role keys here)
-# supabase.url=https://YOUR_PROJECT.supabase.co
-# supabase.anon.key=YOUR_PUBLIC_ANON_KEY
+# Public Neon Auth base URL only; never put the Neon database connection string in Android.
+# neon.auth.url=https://YOUR_ENDPOINT.neonauth.REGION.aws.neon.tech/neondb/auth
 # google.web.client.id=YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com
