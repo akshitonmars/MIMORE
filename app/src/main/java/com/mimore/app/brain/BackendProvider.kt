@@ -35,10 +35,10 @@ data class VoiceProvidersCapability(
 data class BackendHealthResponse(
     val ok: Boolean = false,
     val version: String = "",
-    @SerialName("supabase_auth_ready")
-    val supabaseAuthReady: Boolean = false,
-    @SerialName("supabase_admin_ready")
-    val supabaseAdminReady: Boolean = false,
+    @SerialName("neon_auth_ready")
+    val neonAuthReady: Boolean = false,
+    @SerialName("neon_database_ready")
+    val neonDatabaseReady: Boolean = false,
     @SerialName("google_auth_ready")
     val googleAuthReady: Boolean = false,
     @SerialName("waitlist_ready")
