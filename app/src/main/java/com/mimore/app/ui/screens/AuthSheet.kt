@@ -147,7 +147,7 @@ fun AuthFormContent(
     onContinueLocal: (() -> Unit)? = null,
 ) {
     val p = MimoreTheme.palette
-    val configured = preferences.hasSupabaseConfig
+    val configured = preferences.hasNeonAuthConfig
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
