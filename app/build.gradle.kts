@@ -39,7 +39,7 @@ android {
         val backendUrl = resolveConfigValue("mimore.backend.url", "MIMORE_BACKEND_URL")
             .ifEmpty { "https://backend-xi-three-47.vercel.app" }
         val neonAuthUrl = resolveConfigValue("neon.auth.url", "NEON_AUTH_URL")
-        val supabaseAnonKey = ""
+            .ifEmpty { "https://ep-ancient-tooth-bice6f5g.neonauth.c-5.ap-southeast-1.aws.neon.tech/neondb/auth" }
         val googleWebClientId = resolveConfigValue("google.web.client.id", "GOOGLE_WEB_CLIENT_ID")
 
         buildConfigField(
@@ -51,11 +51,6 @@ android {
             "String",
             "NEON_AUTH_URL",
             "\"$neonAuthUrl\"",
-        )
-        buildConfigField(
-            "String",
-            "SUPABASE_ANON_KEY",
-            "\"$supabaseAnonKey\"",
         )
         buildConfigField(
             "String",
