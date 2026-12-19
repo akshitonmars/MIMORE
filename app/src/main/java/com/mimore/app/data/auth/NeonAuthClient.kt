@@ -684,23 +684,6 @@ class NeonAuthClient @Inject constructor(
     }
 
     @Serializable
-    private data class LegacyNeonTokenResponse(
-        @SerialName("access_token") val accessToken: String? = null,
-        @SerialName("refresh_token") val refreshToken: String? = null,
-        @SerialName("expires_in") val expiresIn: Long = 3600L,
-        val user: LegacyNeonUserDto? = null,
-    )
-
-    @Serializable
-    private data class LegacySupabaseUserDto(
-        val id: String = "",
-        val email: String? = null,
-        @SerialName("created_at") val createdAt: String? = null,
-        @SerialName("user_metadata") val userMetadata: JsonObject? = null,
-        @SerialName("app_metadata") val appMetadata: JsonObject? = null,
-    )
-
-    @Serializable
     private data class AccountMeResponse(
         val ok: Boolean = false,
         val user: AccountUserDto? = null,
