@@ -1,43 +1,27 @@
 package com.mimore.app.ui.screens
 
-import android.Manifest
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -52,16 +36,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.mimore.app.BuildConfig
 import com.mimore.app.data.db.VipRuleEntity
 import com.mimore.app.data.prefs.AppPreferencesState
+import com.mimore.app.data.prefs.VoiceLanguageStyle
+import com.mimore.app.data.usage.UsageSnapshot
 import com.mimore.app.ui.MimorePermissionsSnapshot
-import com.mimore.app.ui.OemRestrictedHint
-import com.mimore.app.ui.components.ChevronRightIcon
-import com.mimore.app.ui.theme.MimoreColors
+import com.mimore.app.ui.components.MimoreBadgeTone
+import com.mimore.app.ui.components.MimoreConfirmDialog
+import com.mimore.app.ui.components.MimoreGroupDivider
+import com.mimore.app.ui.components.MimorePrimaryButton
+import com.mimore.app.ui.components.MimoreSecondaryButton
+import com.mimore.app.ui.components.MimoreSettingsGroup
+import com.mimore.app.ui.components.MimoreSettingsRow
+import com.mimore.app.ui.components.MimoreSettingsToggleRow
+import com.mimore.app.ui.components.MimoreSpacing
+import com.mimore.app.ui.components.MimoreSubpageHeader
+import com.mimore.app.ui.components.MimoreTextField
+import com.mimore.app.ui.theme.MimoreTheme
+import com.mimore.app.ui.theme.ThemeMode
 import com.mimore.app.ui.viewmodel.BackendHealthUi
 import kotlin.math.roundToInt
 
@@ -71,52 +70,85 @@ fun SettingsScreen(
     preferences: AppPreferencesState,
     backendHealth: BackendHealthUi,
     permissions: MimorePermissionsSnapshot,
-    oemHint: OemRestrictedHint,
+    usageSnapshot: UsageSnapshot,
     vipRules: List<VipRuleEntity>,
+    onBack: () -> Unit,
+    onSelectTheme: (ThemeMode) -> Unit,
     onUpdatePreferences: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
+    onUpdateSupabaseConfig: (url: String, anonKey: String, googleClientId: String) -> Unit,
     onCheckBackendHealth: () -> Unit,
-    onRequestAccessibility: () -> Unit,
-    onOpenAppInfo: () -> Unit,
-    onOpenOverlay: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenAuth: () -> Unit,
+    onSignOut: () -> Unit,
+    onOpenUsage: () -> Unit,
+    onOpenPro: () -> Unit,
+    onOpenPrivacy: () -> Unit,
+    onOpenVoiceSettings: () -> Unit,
     onOpenNotificationListener: () -> Unit,
-    onPickSafFolder: () -> Unit,
-    onRefreshPermissions: () -> Unit,
     onAddVipRule: (String, String, String, String, Boolean) -> Unit,
     onToggleVipEnabled: (VipRuleEntity) -> Unit,
     onToggleVipAutoSend: (VipRuleEntity) -> Unit,
     onDeleteVipRule: (Long) -> Unit,
-    onOpenVoiceSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val p = MimoreTheme.palette
+    var showServerSection by remember { mutableStateOf(false) }
+    var showSupabaseSection by remember { mutableStateOf(false) }
+    var showVipSheet by remember { mutableStateOf(false) }
+    var showAddVip by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showAboutNote by remember { mutableStateOf<String?>(null) }
+
     var backendUrlInput by remember(preferences.backendBaseUrl) { mutableStateOf(preferences.backendBaseUrl) }
     var clientTokenInput by remember(preferences.clientAccessToken) { mutableStateOf(preferences.clientAccessToken) }
     var revealToken by remember { mutableStateOf(false) }
 
-    var showServerSection by remember { mutableStateOf(false) }
-    var showVipSheet by remember { mutableStateOf(false) }
-    var showAddVip by remember { mutableStateOf(false) }
+    var sbUrlInput by remember(preferences.supabaseUrl) { mutableStateOf(preferences.supabaseUrl) }
+    var sbAnonInput by remember(preferences.supabaseAnonKey) { mutableStateOf(preferences.supabaseAnonKey) }
+    var googleClientInput by remember(preferences.googleWebClientId) { mutableStateOf(preferences.googleWebClientId) }
+
     var vipSender by remember { mutableStateOf("") }
     var vipTrigger by remember { mutableStateOf("") }
     var vipReply by remember { mutableStateOf("Okay, finding it") }
     var vipFileKeyword by remember { mutableStateOf("") }
     var vipAutoSend by remember { mutableStateOf(false) }
 
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) {
-        onRefreshPermissions()
+    if (showSignOutConfirm) {
+        MimoreConfirmDialog(
+            title = "Sign out?",
+            message = "Your local Library and task history stay on this device.",
+            confirmLabel = "Sign out",
+            onConfirm = {
+                showSignOutConfirm = false
+                onSignOut()
+            },
+            onDismiss = { showSignOutConfirm = false },
+        )
+    }
+
+    if (showAboutNote != null) {
+        MimoreConfirmDialog(
+            title = "About Mimore",
+            message = showAboutNote.orEmpty(),
+            confirmLabel = "Close",
+            dismissLabel = "",
+            onConfirm = { showAboutNote = null },
+            onDismiss = { showAboutNote = null },
+        )
     }
 
     if (showVipSheet) {
         ModalBottomSheet(
             onDismissRequest = { showVipSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MimoreColors.SurfaceCard,
+            containerColor = p.background,
+            contentColor = p.primaryText,
+            shape = RoundedCornerShape(topStart = MimoreSpacing.sheetRadius, topEnd = MimoreSpacing.sheetRadius),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                    .padding(horizontal = MimoreSpacing.screenMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
@@ -124,50 +156,26 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Text("VIP contacts", style = MaterialTheme.typography.headlineMedium, color = p.primaryText)
                     Text(
-                        text = "VIP Contacts",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MimoreColors.InkPrimary,
-                    )
-                    Text(
-                        text = if (showAddVip) "Cancel" else "+ Add",
+                        text = if (showAddVip) "Cancel" else "Add",
                         style = MaterialTheme.typography.labelLarge,
-                        color = MimoreColors.InkPrimary,
-                        modifier = Modifier.clickable { showAddVip = !showAddVip },
+                        color = p.primaryText,
+                        modifier = Modifier
+                            .clickable { showAddVip = !showAddVip }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
                     )
                 }
 
                 AnimatedVisibility(visible = showAddVip) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = vipSender,
-                            onValueChange = { vipSender = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Sender name (e.g., Mom)") },
-                            singleLine = true,
-                        )
-                        OutlinedTextField(
-                            value = vipTrigger,
-                            onValueChange = { vipTrigger = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Trigger keyword (e.g., ticket)") },
-                            singleLine = true,
-                        )
-                        OutlinedTextField(
-                            value = vipReply,
-                            onValueChange = { vipReply = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Quiet reply") },
-                            singleLine = true,
-                        )
-                        OutlinedTextField(
-                            value = vipFileKeyword,
-                            onValueChange = { vipFileKeyword = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("PDF keyword (optional)") },
-                            singleLine = true,
-                        )
-                        Button(
+                        MimoreTextField(value = vipSender, onValueChange = { vipSender = it }, placeholder = "Sender name (e.g., Mom)")
+                        MimoreTextField(value = vipTrigger, onValueChange = { vipTrigger = it }, placeholder = "Trigger keyword (e.g., ticket)")
+                        MimoreTextField(value = vipReply, onValueChange = { vipReply = it }, placeholder = "Quick reply")
+                        MimoreTextField(value = vipFileKeyword, onValueChange = { vipFileKeyword = it }, placeholder = "PDF keyword (optional)")
+                        MimorePrimaryButton(
+                            text = "Save rule",
+                            enabled = vipSender.isNotBlank() && vipTrigger.isNotBlank(),
                             onClick = {
                                 onAddVipRule(vipSender, vipTrigger, vipReply, vipFileKeyword, vipAutoSend)
                                 vipSender = ""
@@ -176,505 +184,423 @@ fun SettingsScreen(
                                 vipAutoSend = false
                                 showAddVip = false
                             },
-                            enabled = vipSender.isNotBlank() && vipTrigger.isNotBlank(),
                             modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MimoreColors.InkPrimary,
-                                contentColor = MimoreColors.SurfaceCard,
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text("Save contact rule", style = MaterialTheme.typography.labelLarge)
-                        }
+                        )
                     }
                 }
 
                 if (vipRules.isEmpty()) {
-                    Text(
-                        text = "No VIP contacts configured yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MimoreColors.InkSecondary,
-                    )
+                    Text("No VIP contacts added yet.", style = MaterialTheme.typography.bodyMedium, color = p.secondaryText)
                 } else {
-                    vipRules.forEach { rule ->
-                        Surface(
-                            color = MimoreColors.SurfaceWell,
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${rule.senderPattern} — \"${rule.triggerKeyword}\"",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MimoreColors.InkPrimary,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        Text(
-                                            text = if (rule.autoSendWhenUnlocked) "Auto-send" else "Ask first",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MimoreColors.InkSecondary,
-                                            modifier = Modifier.clickable { onToggleVipAutoSend(rule) },
-                                        )
-                                        Text(
-                                            text = "Remove",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MimoreColors.InkMuted,
-                                            modifier = Modifier.clickable { onDeleteVipRule(rule.id) },
-                                        )
+                    Surface(color = p.surface, shape = RoundedCornerShape(MimoreSpacing.cardRadius)) {
+                        Column {
+                            vipRules.forEachIndexed { idx, rule ->
+                                if (idx > 0) MimoreGroupDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("${rule.senderPattern} · \"${rule.triggerKeyword}\"", style = MaterialTheme.typography.titleSmall, color = p.primaryText)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Text(
+                                                text = if (rule.autoSendWhenUnlocked) "Auto-send" else "Ask first",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = p.secondaryText,
+                                                modifier = Modifier.clickable { onToggleVipAutoSend(rule) },
+                                            )
+                                            Text(
+                                                text = "Remove",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = p.mutedText,
+                                                modifier = Modifier.clickable { onDeleteVipRule(rule.id) },
+                                            )
+                                        }
                                     }
+                                    Switch(
+                                        checked = rule.enabled,
+                                        onCheckedChange = { onToggleVipEnabled(rule) },
+                                        colors = SwitchDefaults.colors(checkedThumbColor = p.onAccent, checkedTrackColor = p.accent),
+                                    )
                                 }
-                                Switch(
-                                    checked = rule.enabled,
-                                    onCheckedChange = { onToggleVipEnabled(rule) },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = MimoreColors.SurfaceCard,
-                                        checkedTrackColor = MimoreColors.InkPrimary,
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(p.background)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        MimoreSubpageHeader(title = "Settings", onBack = onBack)
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = MimoreSpacing.screenMargin),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            // Appearance
+            item {
+                MimoreSettingsGroup(header = "Appearance") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(8.dp)
+                            .background(p.secondaryBackground, RoundedCornerShape(MimoreSpacing.fieldRadius))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        ThemeMode.entries.forEach { mode ->
+                            val selected = preferences.themeMode == mode
+                            Surface(
+                                color = if (selected) p.surface else Color.Transparent,
+                                shape = RoundedCornerShape(MimoreSpacing.chipRadius),
+                                shadowElevation = if (selected && !p.isDark) 1.dp else 0.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onSelectTheme(mode) },
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
+                                    color = if (selected) p.primaryText else p.secondaryText,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 9.dp),
+                                    maxLines = 1,
                                 )
                             }
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(20.dp))
             }
-        }
-    }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        item {
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.displaySmall,
-                color = MimoreColors.InkPrimary,
-            )
-        }
+            // Account
+            item {
+                MimoreSettingsGroup(header = "Account") {
+                    MimoreSettingsRow(
+                        title = "Profile",
+                        subtitle = if (preferences.isSignedIn) preferences.profileEmail else "Local profile",
+                        trailing = preferences.effectiveDisplayName,
+                        onClick = onOpenProfile,
+                    )
+                    MimoreGroupDivider()
+                    if (preferences.isSignedIn) {
+                        MimoreSettingsRow(
+                            title = "Sign out",
+                            danger = true,
+                            onClick = { showSignOutConfirm = true },
+                        )
+                    } else {
+                        MimoreSettingsRow(
+                            title = "Sign in",
+                            subtitle = "Email or Google",
+                            onClick = onOpenAuth,
+                        )
+                    }
+                }
+            }
 
-        // 1. PERMISSIONS (clean single-line rows)
-        item {
-            SettingsGroup(header = "PERMISSIONS") {
-                CleanNavRow(
-                    title = "Accessibility",
-                    trailing = when {
-                        permissions.accessibilityNeedsRebind -> "Reconnect"
-                        permissions.accessibilityEnabled -> "Active"
-                        else -> "Set up"
-                    },
-                    trailingActive = permissions.accessibilityEnabled && !permissions.accessibilityNeedsRebind,
-                    onClick = onRequestAccessibility,
-                )
-                if (permissions.accessibilityNeedsRebind) {
-                    GroupDivider()
-                    CleanNavRow(
-                        title = "Toggle Accessibility Off & On",
-                        trailing = "Fix",
-                        trailingActive = false,
-                        onClick = onRequestAccessibility,
+            // Plan & usage
+            item {
+                MimoreSettingsGroup(header = "Plan & usage") {
+                    MimoreSettingsRow(
+                        title = "Usage",
+                        subtitle = "${usageSnapshot.dailyUsed} of ${usageSnapshot.dailyLimit} today · ${usageSnapshot.hourlyUsed} of ${usageSnapshot.hourlyLimit} this hour",
+                        trailing = "Free",
+                        onClick = onOpenUsage,
                     )
-                }
-                if (!permissions.accessibilityEnabled) {
-                    GroupDivider()
-                    CleanNavRow(
-                        title = "Unlock restricted settings (${oemHint.manufacturerLabel})",
-                        trailing = "App Info",
-                        trailingActive = false,
-                        onClick = onOpenAppInfo,
-                    )
-                }
-                GroupDivider()
-                CleanNavRow(
-                    title = "Floating HUD",
-                    trailing = if (permissions.overlayEnabled) "Active" else "Set up",
-                    trailingActive = permissions.overlayEnabled,
-                    onClick = onOpenOverlay,
-                )
-                GroupDivider()
-                CleanNavRow(
-                    title = "Notifications",
-                    trailing = if (permissions.notificationListenerEnabled) "Active" else "Set up",
-                    trailingActive = permissions.notificationListenerEnabled,
-                    onClick = onOpenNotificationListener,
-                )
-                GroupDivider()
-                CleanNavRow(
-                    title = "Downloads Folder",
-                    trailing = if (permissions.filesAccessEnabled) "Selected" else "Choose",
-                    trailingActive = permissions.filesAccessEnabled,
-                    onClick = onPickSafFolder,
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    GroupDivider()
-                    CleanNavRow(
-                        title = "Alerts",
-                        trailing = if (permissions.postNotificationsEnabled) "Active" else "Allow",
-                        trailingActive = permissions.postNotificationsEnabled,
-                        onClick = { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                    MimoreGroupDivider()
+                    MimoreSettingsRow(
+                        title = "Mimore Pro",
+                        subtitle = if (preferences.proWaitlistJoined) "On the waitlist" else "Higher limits coming soon",
+                        trailing = if (preferences.proWaitlistJoined) "Joined" else "Waitlist",
+                        trailingTone = if (preferences.proWaitlistJoined) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
+                        onClick = onOpenPro,
                     )
                 }
             }
-        }
 
-        // 1.5 VOICE & SHORTCUTS
-        item {
-            val wakeSummary = buildString {
-                append(preferences.voiceProfile.label)
-                if (preferences.wakeWordMode.wireValue != "off") {
-                    append(" · Hey Mimore")
-                } else if (permissions.defaultAssistantHeld) {
-                    append(" · Shortcut on")
-                }
-                if (preferences.hasVoiceprint && preferences.voiceMatchEnabled) {
-                    append(" · Voice Match")
+            // Notifications
+            item {
+                MimoreSettingsGroup(header = "Notifications") {
+                    MimoreSettingsToggleRow(
+                        title = "Task alerts",
+                        subtitle = "Completion and status notifications.",
+                        checked = preferences.notificationsEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdatePreferences { it.copy(notificationsEnabled = enabled) }
+                        },
+                    )
+                    MimoreGroupDivider()
+                    MimoreSettingsRow(
+                        title = "Notification access",
+                        trailing = if (permissions.notificationListenerEnabled) "On" else "Set up",
+                        trailingTone = if (permissions.notificationListenerEnabled) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
+                        onClick = onOpenNotificationListener,
+                    )
+                    MimoreGroupDivider()
+                    MimoreSettingsRow(
+                        title = "VIP contacts",
+                        trailing = "${vipRules.count { it.enabled }} active",
+                        onClick = { showVipSheet = true },
+                    )
                 }
             }
-            SettingsGroup(header = "VOICE & ASSISTANT") {
-                CleanNavRow(
-                    title = "Voice & Personalities",
-                    trailing = wakeSummary,
-                    trailingActive = permissions.defaultAssistantHeld || preferences.hasVoiceprint || preferences.wakeWordMode.wireValue != "off",
-                    onClick = onOpenVoiceSettings,
-                )
-            }
-        }
 
-        // 2. SAFETY & CONTROLS
-        item {
-            SettingsGroup(header = "SAFETY & CONTROLS") {
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+            // Assistant
+            item {
+                MimoreSettingsGroup(header = "Assistant") {
+                    MimoreSettingsRow(
+                        title = "Voice & shortcuts",
+                        trailing = preferences.voiceProfile.label,
+                        onClick = onOpenVoiceSettings,
+                    )
+                    MimoreGroupDivider()
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Max steps per task",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = p.primaryText,
+                            )
+                            Text(
+                                "${preferences.maxStepsCap} / 20",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.secondaryText,
+                            )
+                        }
+                        Slider(
+                            value = preferences.maxStepsCap.toFloat(),
+                            onValueChange = { v ->
+                                onUpdatePreferences { it.copy(maxStepsCap = v.roundToInt().coerceIn(5, 20)) }
+                            },
+                            valueRange = 5f..20f,
+                            thumb = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .background(p.primaryText, CircleShape),
+                                )
+                            },
+                            track = { sliderState ->
+                                SliderDefaults.Track(
+                                    sliderState = sliderState,
+                                    modifier = Modifier.height(4.dp),
+                                    thumbTrackGapSize = 0.dp,
+                                    drawStopIndicator = null,
+                                    colors = SliderDefaults.colors(
+                                        activeTrackColor = p.primaryText,
+                                        inactiveTrackColor = p.secondaryBackground,
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                    MimoreGroupDivider()
+                    MimoreSettingsToggleRow(
+                        title = "Confirm sensitive taps",
+                        subtitle = "Pause before sending, ordering, or deleting.",
+                        checked = preferences.strictLevel3Confirm,
+                        onCheckedChange = { checked ->
+                            onUpdatePreferences { it.copy(strictLevel3Confirm = checked) }
+                        },
+                    )
+                    MimoreGroupDivider()
+                    MimoreSettingsRow(
+                        title = "Privacy & permissions",
+                        onClick = onOpenPrivacy,
+                    )
+                }
+            }
+
+            // App & developer backend
+            item {
+                MimoreSettingsGroup(header = "App") {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Max steps per task",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MimoreColors.InkPrimary,
+                            "Language",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = p.primaryText,
                         )
-                        Text(
-                            text = "${preferences.maxStepsCap}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MimoreColors.InkSecondary,
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            VoiceLanguageStyle.entries.forEach { style ->
+                                val selected = preferences.voiceLanguageStyle == style
+                                Surface(
+                                    color = if (selected) p.accent else p.secondaryBackground,
+                                    shape = RoundedCornerShape(MimoreSpacing.chipRadius),
+                                    modifier = Modifier.clickable {
+                                        onUpdatePreferences { it.copy(voiceLanguageStyle = style) }
+                                    },
+                                ) {
+                                    Text(
+                                        text = when (style) {
+                                            VoiceLanguageStyle.ENGLISH -> "EN"
+                                            VoiceLanguageStyle.HINDI -> "HI"
+                                            VoiceLanguageStyle.HINGLISH -> "Hinglish"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) p.onAccent else p.secondaryText,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
-                    Slider(
-                        value = preferences.maxStepsCap.toFloat(),
-                        onValueChange = { v ->
-                            onUpdatePreferences { it.copy(maxStepsCap = v.roundToInt().coerceIn(5, 20)) }
+                    MimoreGroupDivider()
+                    MimoreSettingsRow(
+                        title = "Server",
+                        trailing = when (backendHealth) {
+                            is BackendHealthUi.Connected -> "Connected"
+                            BackendHealthUi.Checking -> "Checking"
+                            is BackendHealthUi.Error -> "Offline"
+                            BackendHealthUi.Idle -> "Default"
                         },
-                        valueRange = 5f..20f,
-                        thumb = {
-                            Box(
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .background(MimoreColors.InkPrimary, CircleShape),
-                            )
-                        },
-                        track = { sliderState ->
-                            SliderDefaults.Track(
-                                sliderState = sliderState,
-                                modifier = Modifier.height(4.dp),
-                                thumbTrackGapSize = 0.dp,
-                                drawStopIndicator = null,
-                                colors = SliderDefaults.colors(
-                                    activeTrackColor = MimoreColors.InkPrimary,
-                                    inactiveTrackColor = MimoreColors.SurfaceWell,
-                                ),
-                            )
-                        },
+                        trailingTone = if (backendHealth is BackendHealthUi.Connected) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
+                        onClick = { showServerSection = !showServerSection },
                     )
-                }
-
-                GroupDivider()
-                CompactToggleRow(
-                    title = "Confirm sensitive taps",
-                    checked = preferences.strictLevel3Confirm,
-                    onCheckedChange = { checked ->
-                        onUpdatePreferences { it.copy(strictLevel3Confirm = checked) }
-                    },
-                )
-
-                GroupDivider()
-                CompactToggleRow(
-                    title = "Save useful info to Library",
-                    checked = preferences.allowLibraryCapture,
-                    onCheckedChange = { checked ->
-                        onUpdatePreferences { it.copy(allowLibraryCapture = checked) }
-                    },
-                )
-
-                GroupDivider()
-                CleanNavRow(
-                    title = "VIP Contacts",
-                    trailing = "${vipRules.count { it.enabled }} active",
-                    trailingActive = false,
-                    onClick = { showVipSheet = true },
-                )
-
-                GroupDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Protected apps (Banking & UPI)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MimoreColors.InkPrimary,
-                    )
-                    Text(
-                        text = "Blocked",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MimoreColors.StatusGreen,
-                    )
-                }
-            }
-        }
-
-        // 3. SERVER & ENGINE (tucked cleanly at very bottom)
-        item {
-            SettingsGroup(header = "ENGINE") {
-                CleanNavRow(
-                    title = "Server & Engine",
-                    trailing = when (backendHealth) {
-                        is BackendHealthUi.Connected -> "Connected"
-                        BackendHealthUi.Checking -> "Checking"
-                        is BackendHealthUi.Error -> "Offline"
-                        BackendHealthUi.Idle -> "Managed"
-                    },
-                    trailingActive = backendHealth is BackendHealthUi.Connected,
-                    onClick = { showServerSection = !showServerSection },
-                )
-
-                AnimatedVisibility(
-                    visible = showServerSection,
-                    enter = expandVertically(animationSpec = tween(220)) + fadeIn(tween(200)),
-                    exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(tween(150)),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MimoreColors.SurfaceWell)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = backendUrlInput,
-                            onValueChange = { backendUrlInput = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Server URL") },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MimoreColors.InkPrimary,
-                                unfocusedBorderColor = MimoreColors.CardBorder,
-                            ),
-                        )
-                        OutlinedTextField(
-                            value = clientTokenInput,
-                            onValueChange = { clientTokenInput = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Client access token (optional)") },
-                            singleLine = true,
-                            visualTransformation = if (revealToken) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                Text(
-                                    text = if (revealToken) "Hide" else "Show",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MimoreColors.InkSecondary,
-                                    modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .clickable { revealToken = !revealToken },
-                                )
-                            },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MimoreColors.InkPrimary,
-                                unfocusedBorderColor = MimoreColors.CardBorder,
-                            ),
-                        )
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    onUpdatePreferences {
-                                        it.copy(
-                                            backendBaseUrl = backendUrlInput,
-                                            clientAccessToken = clientTokenInput,
-                                        )
-                                    }
-                                    onCheckBackendHealth()
+                    AnimatedVisibility(visible = showServerSection) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(p.secondaryBackground)
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            MimoreTextField(value = backendUrlInput, onValueChange = { backendUrlInput = it }, label = "Server URL", placeholder = "https://...")
+                            MimoreTextField(
+                                value = clientTokenInput,
+                                onValueChange = { clientTokenInput = it },
+                                label = "Access token (optional)",
+                                placeholder = "Shared secret",
+                                visualTransformation = if (revealToken) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailing = {
+                                    Text(
+                                        text = if (revealToken) "Hide" else "Show",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = p.primaryText,
+                                        modifier = Modifier.clickable { revealToken = !revealToken },
+                                    )
                                 },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MimoreColors.InkPrimary,
-                                    contentColor = MimoreColors.SurfaceCard,
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                            ) {
-                                Text("Save", style = MaterialTheme.typography.labelLarge)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MimorePrimaryButton(
+                                    text = "Save",
+                                    onClick = {
+                                        onUpdatePreferences { it.copy(backendBaseUrl = backendUrlInput, clientAccessToken = clientTokenInput) }
+                                        onCheckBackendHealth()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                MimoreSecondaryButton(text = "Check", onClick = onCheckBackendHealth)
                             }
-                            OutlinedButton(
-                                onClick = onCheckBackendHealth,
-                                border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = MimoreColors.SurfaceCard,
-                                    contentColor = MimoreColors.InkPrimary,
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                            ) {
-                                Text("Ping", style = MaterialTheme.typography.labelLarge)
+                            if (backendHealth is BackendHealthUi.Connected) {
+                                val h = backendHealth.health
+                                val engines = buildList {
+                                    if (h.providers.gemini) add("Gemini")
+                                    if (h.providers.groq) add("Groq")
+                                    if (h.providers.cloudflare) add("Cloudflare")
+                                    if (h.providers.nvidia) add("NIM")
+                                    if (h.providers.openrouter) add("OpenRouter")
+                                }.joinToString(", ")
+                                Text(
+                                    text = "Providers: ${engines.ifEmpty { "None" }} · Auth backend: ${if (h.supabaseAuthReady) "Ready" else "Missing env vars"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = p.secondaryText,
+                                )
+                            } else if (backendHealth is BackendHealthUi.Error) {
+                                Text(backendHealth.message, style = MaterialTheme.typography.bodySmall, color = p.danger)
                             }
                         }
-
-                        if (backendHealth is BackendHealthUi.Connected) {
-                            val p = backendHealth.health.providers
-                            val activeList = buildList {
-                                if (p.gemini) add("Gemini")
-                                if (p.groq) add("Groq")
-                                if (p.cloudflare) add("Cloudflare")
-                                if (p.nvidia) add("NIM")
-                                if (p.openrouter) add("OpenRouter")
-                            }.joinToString(", ")
-                            Text(
-                                text = "Active engines: ${activeList.ifEmpty { "None" }}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MimoreColors.InkSecondary,
+                    }
+                    MimoreGroupDivider()
+                    MimoreSettingsRow(
+                        title = "Account backend",
+                        trailing = if (preferences.hasSupabaseConfig) "Configured" else "Not set",
+                        trailingTone = if (preferences.hasSupabaseConfig) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.WARNING,
+                        onClick = { showSupabaseSection = !showSupabaseSection },
+                    )
+                    AnimatedVisibility(visible = showSupabaseSection) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(p.secondaryBackground)
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            MimoreTextField(value = sbUrlInput, onValueChange = { sbUrlInput = it }, label = "Supabase URL", placeholder = "https://xxxx.supabase.co")
+                            MimoreTextField(value = sbAnonInput, onValueChange = { sbAnonInput = it }, label = "Anon key", placeholder = "eyJ...")
+                            MimoreTextField(value = googleClientInput, onValueChange = { googleClientInput = it }, label = "Google Web Client ID (optional)", placeholder = "xxxx.apps.googleusercontent.com")
+                            MimorePrimaryButton(
+                                text = "Save config",
+                                onClick = {
+                                    onUpdateSupabaseConfig(sbUrlInput, sbAnonInput, googleClientInput)
+                                    showSupabaseSection = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                        } else if (backendHealth is BackendHealthUi.Error) {
                             Text(
-                                text = backendHealth.message,
+                                text = "Stored encrypted on-device. Never enter a service_role key.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MimoreColors.InkSecondary,
+                                color = p.mutedText,
                             )
                         }
                     }
                 }
             }
-        }
 
-        item { Spacer(modifier = Modifier.height(104.dp)) }
-    }
-}
-
-@Composable
-private fun SettingsGroup(
-    header: String,
-    content: @Composable () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = header,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            color = MimoreColors.InkMuted,
-            modifier = Modifier.padding(start = 4.dp),
-        )
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
-            color = MimoreColors.SurfaceCard,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(0.8.dp, MimoreColors.CardBorder),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                content()
+            // About
+            item {
+                MimoreSettingsGroup(header = "About") {
+                    MimoreSettingsRow(
+                        title = "Feedback & support",
+                        onClick = {
+                            showAboutNote = "No support URL is configured in this build yet. Share feedback directly with the Mimore team or repository."
+                        },
+                    )
+                    MimoreGroupDivider()
+                    MimoreSettingsRow(
+                        title = "Privacy policy & terms",
+                        onClick = {
+                            showAboutNote = "Hosted legal pages are not linked in this build yet. Review live permissions and delete stored data anytime in the Privacy tab."
+                        },
+                    )
+                    MimoreGroupDivider()
+                    MimoreSettingsRow(
+                        title = "Version",
+                        trailing = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        onClick = {},
+                    )
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun GroupDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 16.dp),
-        thickness = 0.8.dp,
-        color = MimoreColors.Hairline,
-    )
-}
-
-@Composable
-private fun CleanNavRow(
-    title: String,
-    trailing: String,
-    trailingActive: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MimoreColors.InkPrimary,
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 10.dp),
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = trailing,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (trailingActive) MimoreColors.StatusGreen else MimoreColors.InkSecondary,
-            )
-            ChevronRightIcon(tint = MimoreColors.InkMuted, size = 14.dp)
-        }
-    }
-}
-
-@Composable
-private fun CompactToggleRow(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MimoreColors.InkPrimary,
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 10.dp),
-        )
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MimoreColors.SurfaceCard,
-                checkedTrackColor = MimoreColors.InkPrimary,
-                uncheckedThumbColor = MimoreColors.InkSecondary,
-                uncheckedTrackColor = MimoreColors.SurfaceWell,
-            ),
-        )
     }
 }

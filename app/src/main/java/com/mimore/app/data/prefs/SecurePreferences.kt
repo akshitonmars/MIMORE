@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.mimore.app.BuildConfig
+import com.mimore.app.ui.theme.ThemeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -170,14 +171,39 @@ data class AppPreferencesState(
     val hasVoiceprint: Boolean = false,
     val voiceOnboardingCompleted: Boolean = false,
     val appOnboardingCompleted: Boolean = false,
+    // Redesign: Theme, Profile, Auth, Pro Waitlist & Notifications
+    val themeMode: ThemeMode = ThemeMode.WARM_DARK,
+    val notificationsEnabled: Boolean = true,
+    val proBannerDismissed: Boolean = false,
+    val profileDisplayName: String = "",
+    val profileUsername: String = "",
+    val profileEmail: String = "",
+    val profilePhotoUri: String = "",
+    val authUserId: String = "",
+    val authProvider: String = "",
+    val authCreatedAt: String = "",
+    val localModeAccepted: Boolean = false,
+    val supabaseUrl: String = BuildConfig.SUPABASE_URL,
+    val supabaseAnonKey: String = BuildConfig.SUPABASE_ANON_KEY,
+    val googleWebClientId: String = BuildConfig.GOOGLE_WEB_CLIENT_ID,
+    val proWaitlistJoined: Boolean = false,
+    val proWaitlistStatus: String = "",
+    val proWaitlistJoinedAt: String = "",
 ) {
     val hasBackendUrl: Boolean get() = backendBaseUrl.isNotBlank()
+    val hasSupabaseConfig: Boolean get() = supabaseUrl.isNotBlank() && supabaseAnonKey.isNotBlank()
+    val isSignedIn: Boolean get() = authUserId.isNotBlank()
+    val effectiveDisplayName: String
+        get() = profileDisplayName.ifBlank {
+            profileEmail.substringBefore('@').replaceFirstChar { it.uppercase() }.ifBlank { "Mimore User" }
+        }
 }
 
 interface BackendConfigSource {
     val configFlow: StateFlow<AppPreferencesState>
     fun currentConfig(): AppPreferencesState
     fun updateConfig(transform: (AppPreferencesState) -> AppPreferencesState)
+    fun getBearerAuthToken(): String = ""
 }
 
 @Singleton
@@ -236,9 +262,73 @@ class SecurePreferences @Inject constructor(
         updateConfig { it.copy(hasVoiceprint = false) }
     }
 
+    override fun getBearerAuthToken(): String = getAuthAccessToken()
+
+    fun getAuthAccessToken(): String = prefs.getString(KEY_AUTH_ACCESS_TOKEN, "") ?: ""
+    fun getAuthRefreshToken(): String = prefs.getString(KEY_AUTH_REFRESH_TOKEN, "") ?: ""
+    fun getAuthExpiresAtMs(): Long = prefs.getLong(KEY_AUTH_EXPIRES_AT_MS, 0L)
+    fun getPkceCodeVerifier(): String = prefs.getString(KEY_AUTH_PKCE_VERIFIER, "") ?: ""
+
+    fun savePkceCodeVerifier(verifier: String) {
+        prefs.edit().putString(KEY_AUTH_PKCE_VERIFIER, verifier).apply()
+    }
+
+    fun saveAuthSession(
+        accessToken: String,
+        refreshToken: String,
+        expiresAtMs: Long,
+        userId: String,
+        email: String,
+        provider: String,
+        createdAt: String = "",
+        displayName: String? = null,
+        avatarUrl: String? = null,
+    ) {
+        prefs.edit()
+            .putString(KEY_AUTH_ACCESS_TOKEN, accessToken)
+            .putString(KEY_AUTH_REFRESH_TOKEN, refreshToken)
+            .putLong(KEY_AUTH_EXPIRES_AT_MS, expiresAtMs)
+            .remove(KEY_AUTH_PKCE_VERIFIER)
+            .apply()
+        updateConfig { current ->
+            current.copy(
+                authUserId = userId,
+                profileEmail = email.ifBlank { current.profileEmail },
+                authProvider = provider.ifBlank { current.authProvider },
+                authCreatedAt = createdAt.ifBlank { current.authCreatedAt },
+                profileDisplayName = displayName?.takeIf { it.isNotBlank() } ?: current.profileDisplayName,
+                profilePhotoUri = avatarUrl?.takeIf { it.isNotBlank() } ?: current.profilePhotoUri,
+                localModeAccepted = false,
+            )
+        }
+    }
+
+    fun clearAuthSession() {
+        prefs.edit()
+            .remove(KEY_AUTH_ACCESS_TOKEN)
+            .remove(KEY_AUTH_REFRESH_TOKEN)
+            .remove(KEY_AUTH_EXPIRES_AT_MS)
+            .remove(KEY_AUTH_PKCE_VERIFIER)
+            .apply()
+        updateConfig {
+            it.copy(
+                authUserId = "",
+                authProvider = "",
+                authCreatedAt = "",
+                profileEmail = "",
+                proWaitlistJoined = false,
+                proWaitlistStatus = "",
+                proWaitlistJoinedAt = "",
+            )
+        }
+    }
+
     private fun readConfig(): AppPreferencesState {
         val storedUrl = prefs.getString(KEY_BACKEND_URL, "")?.trim().orEmpty()
         val effectiveUrl = storedUrl.ifEmpty { BuildConfig.MIMORE_BACKEND_URL.trim() }
+        val storedSupabaseUrl = prefs.getString(KEY_SUPABASE_URL, "")?.trim().orEmpty()
+        val storedSupabaseAnon = prefs.getString(KEY_SUPABASE_ANON_KEY, "")?.trim().orEmpty()
+        val storedGoogleClientId = prefs.getString(KEY_GOOGLE_WEB_CLIENT_ID, "")?.trim().orEmpty()
         val hasVoiceprint = !prefs.getString(KEY_VOICEPRINT_VECTOR, null).isNullOrBlank()
         val migratedV2 = prefs.getBoolean(KEY_VOICE_V2_DEFAULT_APPLIED, false)
         val cloudTts = if (!migratedV2) {
@@ -278,6 +368,23 @@ class SecurePreferences @Inject constructor(
             hasVoiceprint = hasVoiceprint,
             voiceOnboardingCompleted = prefs.getBoolean(KEY_VOICE_ONBOARDING_DONE, false),
             appOnboardingCompleted = prefs.getBoolean(KEY_APP_ONBOARDING_DONE, false),
+            themeMode = ThemeMode.fromWire(prefs.getString(KEY_THEME_MODE, ThemeMode.WARM_DARK.wireValue)),
+            notificationsEnabled = prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true),
+            proBannerDismissed = prefs.getBoolean(KEY_PRO_BANNER_DISMISSED, false),
+            profileDisplayName = prefs.getString(KEY_PROFILE_DISPLAY_NAME, "") ?: "",
+            profileUsername = prefs.getString(KEY_PROFILE_USERNAME, "") ?: "",
+            profileEmail = prefs.getString(KEY_PROFILE_EMAIL, "") ?: "",
+            profilePhotoUri = prefs.getString(KEY_PROFILE_PHOTO_URI, "") ?: "",
+            authUserId = prefs.getString(KEY_AUTH_USER_ID, "") ?: "",
+            authProvider = prefs.getString(KEY_AUTH_PROVIDER, "") ?: "",
+            authCreatedAt = prefs.getString(KEY_AUTH_CREATED_AT, "") ?: "",
+            localModeAccepted = prefs.getBoolean(KEY_LOCAL_MODE_ACCEPTED, false),
+            supabaseUrl = storedSupabaseUrl.ifEmpty { BuildConfig.SUPABASE_URL.trim() },
+            supabaseAnonKey = storedSupabaseAnon.ifEmpty { BuildConfig.SUPABASE_ANON_KEY.trim() },
+            googleWebClientId = storedGoogleClientId.ifEmpty { BuildConfig.GOOGLE_WEB_CLIENT_ID.trim() },
+            proWaitlistJoined = prefs.getBoolean(KEY_PRO_WAITLIST_JOINED, false),
+            proWaitlistStatus = prefs.getString(KEY_PRO_WAITLIST_STATUS, "") ?: "",
+            proWaitlistJoinedAt = prefs.getString(KEY_PRO_WAITLIST_JOINED_AT, "") ?: "",
         )
     }
 
@@ -309,6 +416,23 @@ class SecurePreferences @Inject constructor(
             .putBoolean(KEY_PROXIMITY_POCKET_GUARD, config.proximityPocketGuard)
             .putBoolean(KEY_VOICE_ONBOARDING_DONE, config.voiceOnboardingCompleted)
             .putBoolean(KEY_APP_ONBOARDING_DONE, config.appOnboardingCompleted)
+            .putString(KEY_THEME_MODE, config.themeMode.wireValue)
+            .putBoolean(KEY_NOTIFICATIONS_ENABLED, config.notificationsEnabled)
+            .putBoolean(KEY_PRO_BANNER_DISMISSED, config.proBannerDismissed)
+            .putString(KEY_PROFILE_DISPLAY_NAME, config.profileDisplayName.trim())
+            .putString(KEY_PROFILE_USERNAME, config.profileUsername.trim())
+            .putString(KEY_PROFILE_EMAIL, config.profileEmail.trim())
+            .putString(KEY_PROFILE_PHOTO_URI, config.profilePhotoUri.trim())
+            .putString(KEY_AUTH_USER_ID, config.authUserId.trim())
+            .putString(KEY_AUTH_PROVIDER, config.authProvider.trim())
+            .putString(KEY_AUTH_CREATED_AT, config.authCreatedAt.trim())
+            .putBoolean(KEY_LOCAL_MODE_ACCEPTED, config.localModeAccepted)
+            .putString(KEY_SUPABASE_URL, config.supabaseUrl.trim().trimEnd('/'))
+            .putString(KEY_SUPABASE_ANON_KEY, config.supabaseAnonKey.trim())
+            .putString(KEY_GOOGLE_WEB_CLIENT_ID, config.googleWebClientId.trim())
+            .putBoolean(KEY_PRO_WAITLIST_JOINED, config.proWaitlistJoined)
+            .putString(KEY_PRO_WAITLIST_STATUS, config.proWaitlistStatus.trim())
+            .putString(KEY_PRO_WAITLIST_JOINED_AT, config.proWaitlistJoinedAt.trim())
             .apply()
     }
 
@@ -342,5 +466,26 @@ class SecurePreferences @Inject constructor(
         private const val KEY_VOICEPRINT_VECTOR = "voiceprint_embedding_vec"
         private const val KEY_VOICE_ONBOARDING_DONE = "voice_onboarding_completed"
         private const val KEY_APP_ONBOARDING_DONE = "app_onboarding_completed"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
+        private const val KEY_PRO_BANNER_DISMISSED = "pro_banner_dismissed"
+        private const val KEY_PROFILE_DISPLAY_NAME = "profile_display_name"
+        private const val KEY_PROFILE_USERNAME = "profile_username"
+        private const val KEY_PROFILE_EMAIL = "profile_email"
+        private const val KEY_PROFILE_PHOTO_URI = "profile_photo_uri"
+        private const val KEY_AUTH_USER_ID = "auth_user_id"
+        private const val KEY_AUTH_PROVIDER = "auth_provider"
+        private const val KEY_AUTH_CREATED_AT = "auth_created_at"
+        private const val KEY_AUTH_ACCESS_TOKEN = "auth_access_token"
+        private const val KEY_AUTH_REFRESH_TOKEN = "auth_refresh_token"
+        private const val KEY_AUTH_EXPIRES_AT_MS = "auth_expires_at_ms"
+        private const val KEY_AUTH_PKCE_VERIFIER = "auth_pkce_verifier"
+        private const val KEY_LOCAL_MODE_ACCEPTED = "local_mode_accepted"
+        private const val KEY_SUPABASE_URL = "supabase_url"
+        private const val KEY_SUPABASE_ANON_KEY = "supabase_anon_key"
+        private const val KEY_GOOGLE_WEB_CLIENT_ID = "google_web_client_id"
+        private const val KEY_PRO_WAITLIST_JOINED = "pro_waitlist_joined"
+        private const val KEY_PRO_WAITLIST_STATUS = "pro_waitlist_status"
+        private const val KEY_PRO_WAITLIST_JOINED_AT = "pro_waitlist_joined_at"
     }
 }

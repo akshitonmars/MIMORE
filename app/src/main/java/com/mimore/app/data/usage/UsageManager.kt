@@ -1,0 +1,153 @@
+package com.mimore.app.data.usage
+
+import com.mimore.app.data.auth.ServerReservationResult
+import com.mimore.app.data.auth.SupabaseAuthClient
+import com.mimore.app.data.db.LocalUsageEventDao
+import com.mimore.app.data.db.LocalUsageEventEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import java.time.ZoneId
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Coordinates Free-plan usage enforcement:
+ * - Prefers atomic backend reservation via Supabase when signed in.
+ * - Falls back cleanly to Room local_usage_events so offline/local usage stays accurate.
+ * - Guarantees idempotency (duplicate taps never double-charge) and never bills retries.
+ */
+@Singleton
+class UsageManager @Inject constructor(
+    private val usageDao: LocalUsageEventDao,
+    private val authClient: SupabaseAuthClient,
+) {
+    private val _serverSnapshot = MutableStateFlow<UsageSnapshot?>(null)
+    val serverSnapshot: StateFlow<UsageSnapshot?> = _serverSnapshot.asStateFlow()
+
+    val recentEvents: Flow<List<LocalUsageEventEntity>> = usageDao.observeRecent(200)
+
+    val localSnapshot: Flow<UsageSnapshot> = recentEvents.map { events ->
+        UsagePolicy.evaluate(events = events, nowMs = System.currentTimeMillis(), zoneId = ZoneId.systemDefault())
+    }
+
+    @Volatile
+    private var activeClientRequestId: String? = null
+
+    suspend fun refreshFromServer() {
+        if (!authClient.isSignedIn) {
+            _serverSnapshot.value = null
+            return
+        }
+        val res = authClient.fetchServerUsageSnapshot()
+        if (res.isSuccess) {
+            _serverSnapshot.value = res.getOrNull()
+        }
+    }
+
+    suspend fun reserveTaskSlot(
+        goal: String,
+        maxSteps: Int,
+        explicitRequestId: String? = null,
+    ): ReservationOutcome {
+        val requestId = explicitRequestId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val nowMs = System.currentTimeMillis()
+        val zoneId = ZoneId.systemDefault()
+        val sinceMs = nowMs - 32L * 24L * 60L * 60L * 1000L
+        val localEvents = usageDao.listSince(sinceMs)
+
+        // Check backend atomically first when authenticated with Supabase.
+        if (authClient.isSignedIn) {
+            when (val serverRes = authClient.reserveTaskSlotOnServer(requestId, goal, maxSteps)) {
+                is ServerReservationResult.Blocked -> {
+                    val snap = UsagePolicy.evaluate(localEvents, nowMs, zoneId, syncedWithServer = true).copy(
+                        limitReason = serverRes.reason,
+                        nextEligibleAtMs = serverRes.nextEligibleAtMs,
+                        dailyResetAtMs = serverRes.resetAtMs,
+                    )
+                    _serverSnapshot.value = snap
+                    return ReservationOutcome.Blocked(
+                        reason = serverRes.reason,
+                        message = serverRes.message,
+                        nextEligibleAtMs = serverRes.nextEligibleAtMs,
+                        resetAtMs = serverRes.resetAtMs,
+                        snapshot = snap,
+                    )
+                }
+                is ServerReservationResult.Allowed -> {
+                    if (!serverRes.duplicate) {
+                        recordLocalStart(requestId, goal, nowMs, zoneId, serverRes.maxSteps)
+                    }
+                    activeClientRequestId = requestId
+                    refreshFromServer()
+                    val snap = _serverSnapshot.value
+                        ?: UsagePolicy.evaluate(usageDao.listSince(sinceMs), nowMs, zoneId, syncedWithServer = true)
+                    return ReservationOutcome.Allowed(
+                        clientRequestId = requestId,
+                        duplicate = serverRes.duplicate,
+                        maxSteps = serverRes.maxSteps,
+                        serverBacked = true,
+                        snapshot = snap,
+                    )
+                }
+                is ServerReservationResult.Unavailable -> {
+                    // Fall through to local Room enforcement so limits remain honest offline.
+                }
+            }
+        }
+
+        return when (val localOutcome = UsagePolicy.checkLocalReservation(localEvents, requestId, nowMs, zoneId)) {
+            is ReservationOutcome.Blocked -> localOutcome
+            is ReservationOutcome.Allowed -> {
+                if (!localOutcome.duplicate) {
+                    recordLocalStart(requestId, goal, nowMs, zoneId, localOutcome.maxSteps)
+                }
+                activeClientRequestId = requestId
+                val updated = UsagePolicy.evaluate(usageDao.listSince(sinceMs), nowMs, zoneId, syncedWithServer = false)
+                localOutcome.copy(snapshot = updated)
+            }
+        }
+    }
+
+    suspend fun recordActiveTaskOutcome(status: String, stepsUsed: Int) {
+        val requestId = activeClientRequestId ?: return
+        val finishedAt = if (status == "running") null else System.currentTimeMillis()
+        usageDao.updateOutcome(requestId, status, stepsUsed.coerceAtLeast(0), finishedAt)
+        if (authClient.isSignedIn) {
+            authClient.reportTaskCompletionToServer(requestId, status, stepsUsed)
+            refreshFromServer()
+        }
+        if (status != "running") {
+            activeClientRequestId = null
+        }
+    }
+
+    suspend fun clearLocalUsage() {
+        usageDao.clearAll()
+        activeClientRequestId = null
+    }
+
+    private suspend fun recordLocalStart(
+        requestId: String,
+        goal: String,
+        nowMs: Long,
+        zoneId: ZoneId,
+        maxSteps: Int,
+    ) {
+        usageDao.insertIgnore(
+            LocalUsageEventEntity(
+                clientRequestId = requestId,
+                goalPreview = goal.trim().take(120),
+                localDate = UsagePolicy.localDateString(nowMs, zoneId),
+                timezoneId = zoneId.id,
+                status = "running",
+                stepsUsed = 0,
+                maxSteps = maxSteps.coerceIn(1, UsagePolicy.FREE_LIMITS.maxStepsPerTask),
+                startedAtMs = nowMs,
+            ),
+        )
+    }
+}

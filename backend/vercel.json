@@ -11,6 +11,11 @@
     { "source": "/v1/agent/step", "destination": "/api/v1/agent-step" },
     { "source": "/v1/voice/transcribe", "destination": "/api/v1/voice/transcribe" },
     { "source": "/v1/voice/speak", "destination": "/api/v1/voice/speak" },
-    { "source": "/v1/voice/live-session", "destination": "/api/v1/voice/live-session" }
+    { "source": "/v1/voice/live-session", "destination": "/api/v1/voice/live-session" },
+    { "source": "/v1/account/me", "destination": "/api/v1/account/me" },
+    { "source": "/v1/usage", "destination": "/api/v1/usage/index" },
+    { "source": "/v1/usage/reserve", "destination": "/api/v1/usage/reserve" },
+    { "source": "/v1/usage/complete", "destination": "/api/v1/usage/complete" },
+    { "source": "/v1/waitlist/pro", "destination": "/api/v1/waitlist/pro" }
   ]
 }

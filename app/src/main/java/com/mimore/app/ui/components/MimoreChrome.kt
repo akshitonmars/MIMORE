@@ -10,38 +10,31 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -50,164 +43,100 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.R
-import com.mimore.app.ui.theme.FigtreeFontFamily
 import com.mimore.app.ui.theme.MimoreColors
+import com.mimore.app.ui.theme.MimoreTheme
 import kotlin.math.PI
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
-enum class MimoreTab(val label: String) {
-    COMMAND("Command"),
-    LIBRARY("Library"),
-    ACTIONS("Actions"),
-    SETTINGS("Settings"),
+/**
+ * Primary workspace tabs with explicit labels so navigation is immediately legible.
+ */
+enum class MimoreTab(val label: String, val contentDescription: String) {
+    COMMANDS("Commands", "Commands"),
+    LIBRARY("Library", "Library"),
+    PRIVACY("Privacy", "Privacy"),
 }
 
 @Composable
 fun MimorePorcupineMark(
-    size: Dp = 26.dp,
+    size: Dp = 24.dp,
+    tint: Color? = MimoreTheme.palette.primaryText,
     modifier: Modifier = Modifier,
 ) {
     Image(
         painter = painterResource(id = R.drawable.ic_mimore_mark),
         contentDescription = "Mimore",
+        colorFilter = tint?.let { ColorFilter.tint(it) },
         modifier = modifier.size(size),
     )
 }
 
-private data class PaperGrainSpeck(
-    val xFrac: Float,
-    val yFrac: Float,
-    val radiusDp: Float,
-    val alpha: Float,
-)
-
 /**
- * Tactile warm-paper texture backdrop with deterministic mineral paper grain
- * and soft breathing ambient warmth so the app feels organic and lively.
+ * Flat solid neutral canvas matching Graphite Dark (#111113) and Paper Light (#F5F5F3).
  */
 @Composable
 fun MimorePaperBackdrop(
     modifier: Modifier = Modifier,
-    animated: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") animated: Boolean = true,
 ) {
-    val specks = remember {
-        List(140) { i ->
-            val seedA = ((i * 73856093) xor (i * 19349663)) and 0x7FFFFFFF
-            val seedB = ((i * 83492791) xor (i * 297121507)) and 0x7FFFFFFF
-            val x = (seedA % 1000) / 1000f
-            val y = (seedB % 1000) / 1000f
-            val r = 0.45f + ((seedA ushr 4) % 9) * 0.11f
-            val a = 0.018f + ((seedB ushr 5) % 8) * 0.004f
-            PaperGrainSpeck(x, y, r, a)
-        }
-    }
-
-    val drift = if (animated) {
-        val transition = rememberInfiniteTransition(label = "paper_glow")
-        val value by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 9000, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "paper_drift",
-        )
-        value
-    } else {
-        0.5f
-    }
-
-    Canvas(modifier = modifier.fillMaxSize()) {
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFFFAF8F4),
-                    MimoreColors.CanvasPaper,
-                    Color(0xFFEDE7DC),
-                ),
-            ),
-        )
-
-        // Soft drifting warm parchment highlights
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFFFFFFF).copy(alpha = 0.42f), Color.Transparent),
-                center = Offset(size.width * (0.22f + drift * 0.12f), size.height * (0.16f + drift * 0.06f)),
-                radius = size.width * 0.65f,
-            ),
-            center = Offset(size.width * (0.22f + drift * 0.12f), size.height * (0.16f + drift * 0.06f)),
-            radius = size.width * 0.65f,
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFE4DDD0).copy(alpha = 0.34f), Color.Transparent),
-                center = Offset(size.width * (0.82f - drift * 0.10f), size.height * (0.74f - drift * 0.08f)),
-                radius = size.width * 0.72f,
-            ),
-            center = Offset(size.width * (0.82f - drift * 0.10f), size.height * (0.74f - drift * 0.08f)),
-            radius = size.width * 0.72f,
-        )
-
-        // Fine archival paper grain & subtle fiber flecks
-        val ink = MimoreColors.InkPrimary
-        specks.forEach { s ->
-            drawCircle(
-                color = ink.copy(alpha = s.alpha),
-                radius = s.radiusDp.dp.toPx(),
-                center = Offset(s.xFrac * size.width, s.yFrac * size.height),
-            )
-        }
-    }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MimoreTheme.palette.background),
+    )
 }
 
-/**
- * Animated pulsing status indicator dot for live tasks & active badges.
- */
 @Composable
 fun MimorePulseDot(
     active: Boolean,
     color: Color = MimoreColors.StatusGreen,
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "pulse_dot")
-    val pulse by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "pulse_ring",
-    )
+    val reducedMotion = rememberReducedMotion()
+    val pulse = if (active && !reducedMotion) {
+        val transition = rememberInfiniteTransition(label = "pulse_dot")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1300, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "pulse_ring",
+        )
+        value
+    } else {
+        0f
+    }
+
     Box(
         modifier = modifier.size(12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        if (active) {
+        if (active && !reducedMotion) {
             Box(
                 modifier = Modifier
                     .size((6f + pulse * 6f).dp)
-                    .graphicsLayer { alpha = (1f - pulse) * 0.45f }
+                    .graphicsLayer { alpha = (1f - pulse) * 0.40f }
                     .background(color, CircleShape),
             )
         }
@@ -219,25 +148,28 @@ fun MimorePulseDot(
     }
 }
 
-/**
- * Animated 4-bar voice wave badge used on Voice Personality cards during live preview.
- */
 @Composable
 fun MimoreVoiceWaveBars(
     isPlaying: Boolean,
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "voice_wave")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "wave_phase",
-    )
+    val reducedMotion = rememberReducedMotion()
+    val phase = if (isPlaying && !reducedMotion) {
+        val transition = rememberInfiniteTransition(label = "voice_wave")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "wave_phase",
+        )
+        value
+    } else {
+        0f
+    }
 
     Row(
         modifier = modifier.height(16.dp),
@@ -247,7 +179,7 @@ fun MimoreVoiceWaveBars(
         val offsets = listOf(0f, 1.3f, 2.6f, 0.7f)
         val idleHeights = listOf(5f, 10f, 13f, 7f)
         offsets.forEachIndexed { idx, shift ->
-            val targetDp = if (isPlaying) {
+            val targetDp = if (isPlaying && !reducedMotion) {
                 val wave = (sin((phase + shift).toDouble()).toFloat() + 1f) * 0.5f
                 (4f + wave * 11f).dp
             } else {
@@ -264,18 +196,16 @@ fun MimoreVoiceWaveBars(
     }
 }
 
-/**
- * Adds crisp springy tactile scale feedback when pressed.
- */
 fun Modifier.springyPressScale(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.97f,
 ): Modifier = composed {
+    val reducedMotion = rememberReducedMotion()
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
+        targetValue = if (pressed && !reducedMotion) pressedScale else 1f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
+            dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMedium,
         ),
         label = "press_scale",
@@ -287,165 +217,87 @@ fun Modifier.springyPressScale(
 }
 
 /**
- * Floating pill dock supporting tap AND touch-gliding across tabs
- * with a continuously sliding indicator and animated vector icons.
+ * Grounded, full-width native bottom navigation bar with crisp icons and short labels.
+ * Replaces the floating pill dock and sparkle glyph.
  */
 @Composable
-fun MimoreFloatingPillDock(
-    pagerState: PagerState,
-    onSelectTab: (Int) -> Unit,
-    onGlideToTab: (Int) -> Unit,
+fun MimoreIconBottomNav(
+    activeTab: MimoreTab,
+    onSelectTab: (MimoreTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tabCount = MimoreTab.entries.size
-    var rowWidthPx by remember { mutableIntStateOf(0) }
-    var lastGlideIndex by remember { mutableIntStateOf(-1) }
-    var isGliding by remember { mutableStateOf(false) }
-    val density = LocalDensity.current
+    val p = MimoreTheme.palette
     val haptics = LocalHapticFeedback.current
 
-    val pagePosition = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-        .coerceIn(0f, (tabCount - 1).toFloat())
-
-    Box(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .background(p.dockSurface)
+            .navigationBarsPadding(),
     ) {
-        Surface(
-            color = MimoreColors.SurfaceCard,
-            shape = RoundedCornerShape(28.dp),
-            border = BorderStroke(0.8.dp, MimoreColors.DockBorder),
-            shadowElevation = if (isGliding) 8.dp else 4.dp,
-            modifier = Modifier.fillMaxWidth(),
+        HorizontalDivider(thickness = 0.6.dp, color = p.dockBorder)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(6.dp)
-                    .onSizeChanged { rowWidthPx = it.width }
-                    .pointerInput(tabCount) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { offset ->
-                                isGliding = true
-                                if (rowWidthPx > 0) {
-                                    val idx = ((offset.x / rowWidthPx) * tabCount)
-                                        .toInt()
-                                        .coerceIn(0, tabCount - 1)
-                                    lastGlideIndex = idx
-                                    onGlideToTab(idx)
-                                }
-                            },
-                            onDragEnd = {
-                                isGliding = false
-                                lastGlideIndex = -1
-                            },
-                            onDragCancel = {
-                                isGliding = false
-                                lastGlideIndex = -1
-                            },
-                            onHorizontalDrag = { change, _ ->
-                                change.consume()
-                                if (rowWidthPx > 0) {
-                                    val idx = ((change.position.x / rowWidthPx) * tabCount)
-                                        .toInt()
-                                        .coerceIn(0, tabCount - 1)
-                                    if (idx != lastGlideIndex) {
-                                        lastGlideIndex = idx
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onGlideToTab(idx)
-                                    }
-                                }
-                            },
-                        )
-                    },
-            ) {
-                // Continuous sliding indicator pill
-                if (rowWidthPx > 0) {
-                    val tabWidthPx = rowWidthPx.toFloat() / tabCount
-                    val tabWidthDp = with(density) { tabWidthPx.toDp() }
-                    val indicatorScale by animateFloatAsState(
-                        targetValue = if (isGliding) 1.04f else 1f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "pill_scale",
-                    )
+            MimoreTab.entries.forEach { tab ->
+                val isSelected = tab == activeTab
+                val fg by animateColorAsState(
+                    targetValue = if (isSelected) p.primaryText else p.mutedText,
+                    animationSpec = tween(160),
+                    label = "nav_fg",
+                )
+                val pillBg by animateColorAsState(
+                    targetValue = if (isSelected) p.accentSubtle else Color.Transparent,
+                    animationSpec = tween(160),
+                    label = "nav_pill",
+                )
+                val interaction = remember { MutableInteractionSource() }
 
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .semantics {
+                            contentDescription = tab.contentDescription
+                            selected = isSelected
+                        }
+                        .springyPressScale(interaction, pressedScale = 0.94f)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            role = Role.Tab,
+                        ) {
+                            if (!isSelected) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onSelectTab(tab)
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                ) {
                     Box(
                         modifier = Modifier
-                            .offset { IntOffset((pagePosition * tabWidthPx).roundToInt(), 0) }
-                            .width(tabWidthDp)
-                            .height(54.dp)
-                            .graphicsLayer {
-                                scaleX = indicatorScale
-                                scaleY = indicatorScale
-                            }
-                            .background(MimoreColors.SurfaceWell, RoundedCornerShape(22.dp)),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MimoreTab.entries.forEachIndexed { index, tab ->
-                        val selected = index == pagerState.currentPage
-                        val fgColor by animateColorAsState(
-                            targetValue = if (selected) MimoreColors.InkPrimary else MimoreColors.InkMuted,
-                            animationSpec = tween(durationMillis = 180),
-                            label = "dock_fg",
-                        )
-                        val iconScale by animateFloatAsState(
-                            targetValue = if (selected) 1.07f else 1.0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium,
-                            ),
-                            label = "icon_scale",
-                        )
-                        val selectionAnim by animateFloatAsState(
-                            targetValue = if (selected) 1f else 0f,
-                            animationSpec = tween(durationMillis = 200),
-                            label = "icon_morph",
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) { onSelectTab(index) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                DockVectorGlyph(
-                                    tab = tab,
-                                    tint = fgColor,
-                                    animProgress = selectionAnim,
-                                    modifier = Modifier.graphicsLayer {
-                                        scaleX = iconScale
-                                        scaleY = iconScale
-                                    },
-                                )
-                                Text(
-                                    text = tab.label,
-                                    fontFamily = FigtreeFontFamily,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    fontSize = 11.sp,
-                                    lineHeight = 14.sp,
-                                    color = fgColor,
-                                )
-                            }
-                        }
+                            .width(48.dp)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(pillBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        NavGlyph(tab = tab, tint = fg, active = isSelected)
                     }
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = fg,
+                        maxLines = 1,
+                    )
                 }
             }
         }
@@ -453,64 +305,100 @@ fun MimoreFloatingPillDock(
 }
 
 @Composable
-private fun DockVectorGlyph(
+private fun NavGlyph(
     tab: MimoreTab,
     tint: Color,
-    animProgress: Float,
-    modifier: Modifier = Modifier,
+    active: Boolean,
 ) {
-    Canvas(modifier = modifier.size(21.dp).clipToBounds()) {
-        val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val strokeWidthDp = if (active) 1.85.dp else 1.55.dp
+    Canvas(modifier = Modifier.size(19.dp).clipToBounds()) {
+        val stroke = Stroke(width = strokeWidthDp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         val w = size.width
         val h = size.height
         when (tab) {
-            MimoreTab.COMMAND -> {
+            MimoreTab.COMMANDS -> {
+                // Crisp command console frame (> _) — zero sparkle cliché
                 drawRoundRect(
                     color = tint,
-                    topLeft = Offset(w * 0.14f, h * 0.16f),
-                    size = Size(w * 0.72f, h * 0.68f),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                    topLeft = Offset(w * 0.12f, h * 0.16f),
+                    size = Size(w * 0.76f, h * 0.68f),
+                    cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx()),
                     style = stroke,
                 )
-                val nudge = animProgress * w * 0.04f
-                drawLine(tint, Offset(w * 0.28f + nudge, h * 0.40f), Offset(w * 0.42f + nudge, h * 0.50f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.42f + nudge, h * 0.50f), Offset(w * 0.28f + nudge, h * 0.60f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.52f, h * 0.60f), Offset(w * (0.66f + animProgress * 0.06f), h * 0.60f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.30f, h * 0.39f),
+                    end = Offset(w * 0.44f, h * 0.50f),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.44f, h * 0.50f),
+                    end = Offset(w * 0.30f, h * 0.61f),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.52f, h * 0.61f),
+                    end = Offset(w * 0.70f, h * 0.61f),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round,
+                )
             }
             MimoreTab.LIBRARY -> {
-                val lift = animProgress * h * 0.04f
+                // Archive tray icon
                 drawRoundRect(
                     color = tint,
-                    topLeft = Offset(w * 0.22f, h * 0.14f - lift),
-                    size = Size(w * 0.56f, h * 0.20f),
-                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                    topLeft = Offset(w * 0.18f, h * 0.16f),
+                    size = Size(w * 0.64f, h * 0.19f),
+                    cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
                     style = stroke,
                 )
                 drawRoundRect(
                     color = tint,
-                    topLeft = Offset(w * 0.14f, h * 0.40f),
-                    size = Size(w * 0.72f, h * 0.44f),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                    topLeft = Offset(w * 0.12f, h * 0.41f),
+                    size = Size(w * 0.76f, h * 0.43f),
+                    cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx()),
                     style = stroke,
                 )
-                drawLine(tint, Offset(w * 0.34f, h * 0.62f), Offset(w * (0.60f + animProgress * 0.08f), h * 0.62f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.36f, h * 0.62f),
+                    end = Offset(w * 0.64f, h * 0.62f),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round,
+                )
             }
-            MimoreTab.ACTIONS -> {
-                // Fractional shift strictly inside [0.20..0.80] bounds at all animation values
-                val shift = animProgress * 0.06f
-                drawLine(tint, Offset(w * 0.20f, h * 0.28f), Offset(w * (0.72f + shift), h * 0.28f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.20f, h * 0.50f), Offset(w * (0.58f + shift), h * 0.50f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.20f, h * 0.72f), Offset(w * (0.78f - shift * 0.5f), h * 0.72f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-            }
-            MimoreTab.SETTINGS -> {
-                val topKnob = w * (0.34f + animProgress * 0.30f)
-                val botKnob = w * (0.66f - animProgress * 0.30f)
-                drawLine(tint, Offset(w * 0.16f, h * 0.32f), Offset(w * 0.84f, h * 0.32f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawCircle(MimoreColors.SurfaceCard, radius = 3.dp.toPx(), center = Offset(topKnob, h * 0.32f))
-                drawCircle(tint, radius = 3.dp.toPx(), center = Offset(topKnob, h * 0.32f), style = stroke)
-                drawLine(tint, Offset(w * 0.16f, h * 0.68f), Offset(w * 0.84f, h * 0.68f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawCircle(MimoreColors.SurfaceCard, radius = 3.dp.toPx(), center = Offset(botKnob, h * 0.68f))
-                drawCircle(tint, radius = 3.dp.toPx(), center = Offset(botKnob, h * 0.68f), style = stroke)
+            MimoreTab.PRIVACY -> {
+                // Shield outline with check when active
+                val shield = Path().apply {
+                    moveTo(w * 0.50f, h * 0.13f)
+                    lineTo(w * 0.82f, h * 0.25f)
+                    lineTo(w * 0.82f, h * 0.50f)
+                    cubicTo(w * 0.82f, h * 0.72f, w * 0.67f, h * 0.82f, w * 0.50f, h * 0.89f)
+                    cubicTo(w * 0.33f, h * 0.82f, w * 0.18f, h * 0.72f, w * 0.18f, h * 0.50f)
+                    lineTo(w * 0.18f, h * 0.25f)
+                    close()
+                }
+                drawPath(shield, color = tint, style = stroke)
+                if (active) {
+                    drawLine(
+                        color = tint,
+                        start = Offset(w * 0.38f, h * 0.52f),
+                        end = Offset(w * 0.47f, h * 0.61f),
+                        strokeWidth = stroke.width,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = tint,
+                        start = Offset(w * 0.47f, h * 0.61f),
+                        end = Offset(w * 0.64f, h * 0.42f),
+                        strokeWidth = stroke.width,
+                        cap = StrokeCap.Round,
+                    )
+                }
             }
         }
     }
@@ -519,12 +407,12 @@ private fun DockVectorGlyph(
 @Composable
 fun ArrowUpwardIcon(tint: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
-        val stroke = 2.dp.toPx()
+        val stroke = 1.9.dp.toPx()
         val w = this.size.width
         val h = this.size.height
-        drawLine(tint, Offset(w * 0.5f, h * 0.82f), Offset(w * 0.5f, h * 0.20f), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(tint, Offset(w * 0.24f, h * 0.44f), Offset(w * 0.5f, h * 0.18f), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(tint, Offset(w * 0.76f, h * 0.44f), Offset(w * 0.5f, h * 0.18f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.5f, h * 0.80f), Offset(w * 0.5f, h * 0.20f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.25f, h * 0.44f), Offset(w * 0.5f, h * 0.19f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.75f, h * 0.44f), Offset(w * 0.5f, h * 0.19f), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 
@@ -534,9 +422,9 @@ fun NorthEastArrowIcon(tint: Color, size: Dp = 16.dp) {
         val stroke = 1.6.dp.toPx()
         val w = this.size.width
         val h = this.size.height
-        drawLine(tint, Offset(w * 0.25f, h * 0.75f), Offset(w * 0.75f, h * 0.25f), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(tint, Offset(w * 0.38f, h * 0.25f), Offset(w * 0.75f, h * 0.25f), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(tint, Offset(w * 0.75f, h * 0.25f), Offset(w * 0.75f, h * 0.62f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.26f, h * 0.74f), Offset(w * 0.74f, h * 0.26f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.40f, h * 0.26f), Offset(w * 0.74f, h * 0.26f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.74f, h * 0.26f), Offset(w * 0.74f, h * 0.60f), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 
@@ -554,7 +442,7 @@ fun ChevronRightIcon(tint: Color, size: Dp = 16.dp) {
 @Composable
 fun KeyboardOutlineIcon(tint: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
-        val stroke = 1.5.dp.toPx()
+        val stroke = 1.55.dp.toPx()
         val w = this.size.width
         val h = this.size.height
         drawRoundRect(
@@ -564,11 +452,9 @@ fun KeyboardOutlineIcon(tint: Color, size: Dp = 18.dp) {
             cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
             style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
-        // Top key row
         for (x in listOf(0.26f, 0.42f, 0.58f, 0.74f)) {
             drawCircle(tint, radius = 0.9.dp.toPx(), center = Offset(w * x, h * 0.42f))
         }
-        // Spacebar
         drawLine(tint, Offset(w * 0.30f, h * 0.60f), Offset(w * 0.70f, h * 0.60f), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
@@ -579,7 +465,7 @@ fun MuteSpeakerIcon(tint: Color, size: Dp = 18.dp) {
         val stroke = 1.6.dp.toPx()
         val w = this.size.width
         val h = this.size.height
-        val speakerPath = androidx.compose.ui.graphics.Path().apply {
+        val speakerPath = Path().apply {
             moveTo(w * 0.16f, h * 0.40f)
             lineTo(w * 0.34f, h * 0.40f)
             lineTo(w * 0.54f, h * 0.22f)

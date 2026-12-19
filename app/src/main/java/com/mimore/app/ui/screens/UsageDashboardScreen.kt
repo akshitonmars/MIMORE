@@ -1,0 +1,290 @@
+package com.mimore.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.mimore.app.data.usage.LimitReason
+import com.mimore.app.data.usage.UsagePolicy
+import com.mimore.app.data.usage.UsageSnapshot
+import com.mimore.app.ui.components.MimoreBadgeTone
+import com.mimore.app.ui.components.MimoreEmptyState
+import com.mimore.app.ui.components.MimorePrimaryButton
+import com.mimore.app.ui.components.MimoreSettingsGroup
+import com.mimore.app.ui.components.MimoreSpacing
+import com.mimore.app.ui.components.MimoreStatusBadge
+import com.mimore.app.ui.components.MimoreSubpageHeader
+import com.mimore.app.ui.components.MimoreUsageProgressBar
+import com.mimore.app.ui.theme.MimoreTheme
+
+@Composable
+fun UsageDashboardScreen(
+    usageSnapshot: UsageSnapshot,
+    currentTaskStepsUsed: Int,
+    onRefresh: () -> Unit,
+    onOpenPro: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val p = MimoreTheme.palette
+    val resetTime = if (usageSnapshot.dailyResetAtMs > 0L) {
+        UsagePolicy.formatClockTime(usageSnapshot.dailyResetAtMs)
+    } else {
+        "Midnight"
+    }
+    val nextEligibleTime = usageSnapshot.nextEligibleAtMs?.let { UsagePolicy.formatClockTime(it) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(p.background)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        MimoreSubpageHeader(
+            title = "Usage",
+            onBack = onBack,
+            trailing = {
+                Text(
+                    text = "Refresh",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = p.primaryText,
+                    modifier = Modifier
+                        .clickable(onClick = onRefresh)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            },
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = MimoreSpacing.screenMargin, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Free plan",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = p.primaryText,
+                    )
+                    Text(
+                        text = if (usageSnapshot.syncedWithServer) {
+                            "Synced with server"
+                        } else {
+                            "Tracked on this device"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.secondaryText,
+                    )
+                }
+                MimoreStatusBadge(
+                    label = if (usageSnapshot.canStartTask) "Ready" else "Limited",
+                    tone = if (usageSnapshot.canStartTask) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.WARNING,
+                )
+            }
+
+            // Hairline-separated quota bars (no stacked boxes)
+            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+
+                QuotaRow(
+                    title = "Daily tasks",
+                    counter = "${usageSnapshot.dailyUsed} / ${usageSnapshot.dailyLimit}",
+                    progress = usageSnapshot.dailyUsed.toFloat() / usageSnapshot.dailyLimit.coerceAtLeast(1),
+                    note = if (usageSnapshot.limitReason == LimitReason.DAILY_LIMIT) {
+                        "Limit reached. Resets at midnight ($resetTime)."
+                    } else {
+                        "${usageSnapshot.dailyRemaining} left · resets at $resetTime. Retries don't count."
+                    },
+                )
+                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+
+                QuotaRow(
+                    title = "Rolling hour",
+                    counter = "${usageSnapshot.hourlyUsed} / ${usageSnapshot.hourlyLimit}",
+                    progress = usageSnapshot.hourlyUsed.toFloat() / usageSnapshot.hourlyLimit.coerceAtLeast(1),
+                    note = if (usageSnapshot.limitReason == LimitReason.HOURLY_LIMIT && nextEligibleTime != null) {
+                        "Next task unlocks at $nextEligibleTime."
+                    } else {
+                        "Measured over the last 60 minutes."
+                    },
+                )
+                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+
+                QuotaRow(
+                    title = "Steps per task",
+                    counter = if (currentTaskStepsUsed > 0) {
+                        "$currentTaskStepsUsed / ${usageSnapshot.maxStepsPerTask}"
+                    } else {
+                        "Max ${usageSnapshot.maxStepsPerTask}"
+                    },
+                    progress = if (currentTaskStepsUsed > 0) {
+                        currentTaskStepsUsed.toFloat() / usageSnapshot.maxStepsPerTask.coerceAtLeast(1)
+                    } else {
+                        null
+                    },
+                    note = "Individual screen actions inside one task.",
+                )
+                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+            }
+
+            // Single horizontal summary row without box-soup
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                SummaryStat(label = "This month", value = "${usageSnapshot.monthlyTasks}", modifier = Modifier.weight(1f))
+                SummaryStat(label = "Completed", value = "${usageSnapshot.completedTasks}", modifier = Modifier.weight(1f))
+                SummaryStat(label = "Stopped", value = "${usageSnapshot.failedTasks}", modifier = Modifier.weight(1f))
+            }
+
+            if (usageSnapshot.dailyHistory.isEmpty()) {
+                MimoreEmptyState(
+                    title = "No history yet",
+                    description = "Daily task and step totals will appear after your first command.",
+                )
+            } else {
+                MimoreSettingsGroup(header = "Daily history") {
+                    usageSnapshot.dailyHistory.forEachIndexed { idx, bucket ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = bucket.localDate,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = p.primaryText,
+                                )
+                                Text(
+                                    text = "${bucket.completed} done · ${bucket.failed} stopped",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = p.mutedText,
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "${bucket.tasks} tasks",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = p.primaryText,
+                                )
+                                Text(
+                                    text = "${bucket.steps} steps",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = p.secondaryText,
+                                )
+                            }
+                        }
+                        if (idx < usageSnapshot.dailyHistory.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                thickness = 0.6.dp,
+                                color = p.hairline,
+                            )
+                        }
+                    }
+                }
+            }
+
+            MimorePrimaryButton(
+                text = "View Mimore Pro",
+                onClick = onOpenPro,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun QuotaRow(
+    title: String,
+    counter: String,
+    progress: Float?,
+    note: String,
+) {
+    val p = MimoreTheme.palette
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = p.primaryText,
+            )
+            Text(
+                text = counter,
+                style = MaterialTheme.typography.titleMedium,
+                color = p.primaryText,
+            )
+        }
+        if (progress != null) {
+            MimoreUsageProgressBar(progress = progress)
+        }
+        Text(
+            text = note,
+            style = MaterialTheme.typography.bodySmall,
+            color = p.secondaryText,
+        )
+    }
+}
+
+@Composable
+private fun SummaryStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    val p = MimoreTheme.palette
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.headlineLarge,
+            color = p.primaryText,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = p.mutedText,
+        )
+    }
+}

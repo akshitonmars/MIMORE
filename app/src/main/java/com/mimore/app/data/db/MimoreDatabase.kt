@@ -9,8 +9,9 @@ import androidx.room.RoomDatabase
         TaskLogEntity::class,
         LibraryItemEntity::class,
         MemoryRecordEntity::class,
+        LocalUsageEventEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class MimoreDatabase : RoomDatabase() {
@@ -18,4 +19,5 @@ abstract class MimoreDatabase : RoomDatabase() {
     abstract fun taskLogDao(): TaskLogDao
     abstract fun libraryDao(): LibraryDao
     abstract fun memoryDao(): MemoryDao
+    abstract fun localUsageEventDao(): LocalUsageEventDao
 }

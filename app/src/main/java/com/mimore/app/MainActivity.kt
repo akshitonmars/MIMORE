@@ -1,114 +1,151 @@
 package com.mimore.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mimore.app.brain.AgentRuntimeState
 import com.mimore.app.tier0.NotificationHelper
 import com.mimore.app.ui.components.AccessibilityDisclosureDialog
-import com.mimore.app.ui.components.MimoreFloatingPillDock
+import com.mimore.app.ui.components.MimoreIconBottomNav
 import com.mimore.app.ui.components.MimorePaperBackdrop
 import com.mimore.app.ui.components.MimoreTab
-import com.mimore.app.ui.screens.ActionsScreen
+import com.mimore.app.ui.components.rememberReducedMotion
+import com.mimore.app.ui.screens.ActionsHistoryDrawer
 import com.mimore.app.ui.screens.AppOnboardingScreen
+import com.mimore.app.ui.screens.AuthScreen
 import com.mimore.app.ui.screens.CommandScreen
 import com.mimore.app.ui.screens.LibraryScreen
+import com.mimore.app.ui.screens.PrivacyScreen
+import com.mimore.app.ui.screens.ProWaitlistScreen
+import com.mimore.app.ui.screens.ProfileScreen
 import com.mimore.app.ui.screens.SettingsScreen
+import com.mimore.app.ui.screens.TaskDetailSheet
+import com.mimore.app.ui.screens.UsageDashboardScreen
 import com.mimore.app.ui.screens.VoiceOnboardingScreen
 import com.mimore.app.ui.screens.VoiceSettingsScreen
-import com.mimore.app.ui.theme.MimoreColors
 import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.viewmodel.MimoreMainViewModel
+import com.mimore.app.ui.viewmodel.TaskSessionUi
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlin.math.abs
+
+private enum class MimoreSubpage {
+    PROFILE,
+    SETTINGS,
+    USAGE,
+    PRO,
+    AUTH,
+    VOICE_SETTINGS,
+    VOICE_ONBOARDING,
+}
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    private val pendingOAuthCallback = MutableStateFlow<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT,
-            ),
-            navigationBarStyle = SystemBarStyle.light(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT,
-            ),
-        )
+        captureOAuthCallback(intent)
+        enableEdgeToEdge()
+
         setContent {
-            MimoreTheme {
-                val viewModel: MimoreMainViewModel = hiltViewModel()
+            val viewModel: MimoreMainViewModel = hiltViewModel()
+            val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+
+            MimoreTheme(themeMode = preferences.themeMode) {
                 val permissions by viewModel.permissions.collectAsStateWithLifecycle()
                 val showDisclosure by viewModel.showAccessibilityDisclosure.collectAsStateWithLifecycle()
                 val goalInput by viewModel.goalInput.collectAsStateWithLifecycle()
                 val agentState by viewModel.agentState.collectAsStateWithLifecycle()
-                val preferences by viewModel.preferences.collectAsStateWithLifecycle()
                 val backendHealth by viewModel.backendHealth.collectAsStateWithLifecycle()
                 val libraryItems by viewModel.libraryItems.collectAsStateWithLifecycle()
                 val memories by viewModel.memories.collectAsStateWithLifecycle()
                 val taskSessions by viewModel.taskSessions.collectAsStateWithLifecycle()
-                val dynamicSuggestions by viewModel.dynamicSuggestions.collectAsStateWithLifecycle()
                 val vipRules by viewModel.vipRules.collectAsStateWithLifecycle()
+                val usageSnapshot by viewModel.usageSnapshot.collectAsStateWithLifecycle()
+                val usageLimitNotice by viewModel.usageLimitNotice.collectAsStateWithLifecycle()
+                val authState by viewModel.authUiState.collectAsStateWithLifecycle()
                 val voiceEnrollment by viewModel.voiceEnrollment.collectAsStateWithLifecycle()
                 val voicePacksStatus by viewModel.voicePacksStatus.collectAsStateWithLifecycle()
                 val wakeGuardStatus by viewModel.wakeGuardStatus.collectAsStateWithLifecycle()
                 val previewingVoiceProfile by viewModel.previewingVoiceProfile.collectAsStateWithLifecycle()
+                val oauthUri by pendingOAuthCallback.collectAsStateWithLifecycle()
 
-                var showVoiceOnboarding by remember { mutableStateOf(false) }
-                var showVoiceSettings by remember { mutableStateOf(false) }
+                val reducedMotion = rememberReducedMotion()
+                val scope = rememberCoroutineScope()
+                val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+                var activeTab by remember { mutableStateOf(MimoreTab.COMMANDS) }
+                val subpageStack = remember { mutableStateListOf<MimoreSubpage>() }
+                val topSubpage = subpageStack.lastOrNull()
+                var selectedTaskDetail by remember { mutableStateOf<TaskSessionUi?>(null) }
 
-                BackHandler(enabled = showVoiceOnboarding || showVoiceSettings) {
-                    if (showVoiceOnboarding) {
-                        showVoiceOnboarding = false
-                    } else if (showVoiceSettings) {
-                        showVoiceSettings = false
+                fun pushSubpage(page: MimoreSubpage) {
+                    if (subpageStack.lastOrNull() != page) {
+                        subpageStack.add(page)
                     }
                 }
 
-                val assistantRoleLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.StartActivityForResult(),
-                ) {
-                    viewModel.refreshPermissions()
+                fun popSubpage() {
+                    if (subpageStack.isNotEmpty()) {
+                        subpageStack.removeAt(subpageStack.lastIndex)
+                    }
                 }
 
-                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-                    viewModel.refreshPermissions()
+                // Handle Google OAuth PKCE deep-link return
+                LaunchedEffect(oauthUri) {
+                    val uri = oauthUri ?: return@LaunchedEffect
+                    pendingOAuthCallback.value = null
+                    viewModel.handleOAuthCallback(uri) {
+                        if (subpageStack.lastOrNull() == MimoreSubpage.AUTH) {
+                            popSubpage()
+                        }
+                    }
                 }
 
+                // Handle pending voice goal launch intent
                 LaunchedEffect(Unit) {
                     val pendingGoal = intent?.getStringExtra(NotificationHelper.EXTRA_RUN_VOICE_GOAL)
                     if (!pendingGoal.isNullOrBlank()) {
@@ -117,16 +154,30 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val assistantRoleLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult(),
+                ) { viewModel.refreshPermissions() }
+
                 val safLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocumentTree(),
                 ) { uri ->
-                    if (uri != null) {
-                        viewModel.persistSafFolderUri(uri)
-                    }
+                    if (uri != null) viewModel.persistSafFolderUri(uri)
                 }
 
-                val pagerState = rememberPagerState(pageCount = { MimoreTab.entries.size })
-                val coroutineScope = rememberCoroutineScope()
+                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                    viewModel.refreshPermissions()
+                }
+
+                BackHandler(
+                    enabled = topSubpage != null || drawerState.isOpen || selectedTaskDetail != null || activeTab != MimoreTab.COMMANDS,
+                ) {
+                    when {
+                        topSubpage != null -> popSubpage()
+                        selectedTaskDetail != null -> selectedTaskDetail = null
+                        drawerState.isOpen -> scope.launch { drawerState.close() }
+                        activeTab != MimoreTab.COMMANDS -> activeTab = MimoreTab.COMMANDS
+                    }
+                }
 
                 if (showDisclosure) {
                     AccessibilityDisclosureDialog(
@@ -137,130 +188,280 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                Scaffold(
-                    modifier = Modifier.fillMaxSize(),
-                    containerColor = Color.Transparent,
-                ) { _ ->
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        MimorePaperBackdrop(animated = true)
+                val taskDetail = selectedTaskDetail
+                if (taskDetail != null) {
+                    TaskDetailSheet(
+                        session = taskDetail,
+                        onRunAgain = { goal ->
+                            activeTab = MimoreTab.COMMANDS
+                            viewModel.runGoal(goal)
+                        },
+                        onDismiss = { selectedTaskDetail = null },
+                    )
+                }
 
-                        Box(
+                @OptIn(ExperimentalLayoutApi::class)
+                val imeOpen = WindowInsets.isImeVisible
+                val currentStepCount = (agentState as? AgentRuntimeState.Running)?.step ?: 0
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    MimorePaperBackdrop(animated = !reducedMotion)
+
+                    // Main Workspace with Left-Side Actions History Drawer (swipe or top-left icon)
+                    ModalNavigationDrawer(
+                        drawerState = drawerState,
+                        gesturesEnabled = preferences.appOnboardingCompleted && topSubpage == null,
+                        scrimColor = MimoreTheme.palette.scrim,
+                        drawerContent = {
+                            ActionsHistoryDrawer(
+                                sessions = taskSessions,
+                                preferences = preferences,
+                                onNewCommand = {
+                                    scope.launch { drawerState.close() }
+                                    activeTab = MimoreTab.COMMANDS
+                                    viewModel.updateGoalInput("")
+                                },
+                                onOpenTask = { session ->
+                                    scope.launch { drawerState.close() }
+                                    selectedTaskDetail = session
+                                },
+                                onClearHistory = viewModel::clearLogs,
+                                onOpenProfile = {
+                                    scope.launch { drawerState.close() }
+                                    pushSubpage(MimoreSubpage.PROFILE)
+                                },
+                                onOpenSettings = {
+                                    scope.launch { drawerState.close() }
+                                    pushSubpage(MimoreSubpage.SETTINGS)
+                                },
+                                onOpenPro = {
+                                    scope.launch { drawerState.close() }
+                                    viewModel.refreshProWaitlistStatus()
+                                    pushSubpage(MimoreSubpage.PRO)
+                                },
+                            )
+                        },
+                    ) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .statusBarsPadding(),
+                                .statusBarsPadding()
+                                .imePadding(),
                         ) {
-                            HorizontalPager(
-                                state = pagerState,
-                                modifier = Modifier.fillMaxSize(),
-                            ) { page ->
-                                val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                                val offsetAbs = abs(pageOffset).coerceIn(0f, 1f)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            val scale = 1f - offsetAbs * 0.035f
-                                            scaleX = scale
-                                            scaleY = scale
-                                            alpha = 1f - offsetAbs * 0.28f
-                                        },
-                                ) {
-                                    when (MimoreTab.entries[page]) {
-                                        MimoreTab.COMMAND -> CommandScreen(
-                                            goalInput = goalInput,
-                                            agentState = agentState,
-                                            preferences = preferences,
-                                            suggestions = dynamicSuggestions,
-                                            hasHistorySuggestions = taskSessions.any { !it.goal.startsWith("VIP Notification", ignoreCase = true) },
-                                            onGoalChange = viewModel::updateGoalInput,
-                                            onToggleMemory = viewModel::toggleLibraryCapture,
-                                            onRunGoal = viewModel::runGoal,
-                                            onKillSwitch = viewModel::triggerKillSwitch,
-                                            onConfirmLevel3 = viewModel::confirmLevel3,
-                                            onDismissResult = viewModel::dismissAgentResult,
-                                            onOpenSummaryTarget = viewModel::openSummaryTarget,
-                                            onSaveToLibrary = viewModel::saveSummaryToLibrary,
-                                            onOpenActionsTab = {
-                                                coroutineScope.launch { pagerState.animateScrollToPage(MimoreTab.ACTIONS.ordinal) }
+                            AnimatedContent(
+                                targetState = activeTab,
+                                transitionSpec = {
+                                    if (reducedMotion) {
+                                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                                    } else {
+                                        val forward = targetState.ordinal >= initialState.ordinal
+                                        (fadeIn(tween(190)) + slideInHorizontally(tween(210)) {
+                                            if (forward) it / 20 else -it / 20
+                                        }).togetherWith(
+                                            fadeOut(tween(140)) + slideOutHorizontally(tween(170)) {
+                                                if (forward) -it / 28 else it / 28
                                             },
-                                            showVoiceSetupCard = !preferences.voiceOnboardingCompleted &&
-                                                (!permissions.defaultAssistantHeld || !preferences.hasVoiceprint),
-                                            onOpenVoiceSetup = { showVoiceOnboarding = true },
-                                            onDismissVoiceSetup = {
-                                                viewModel.updatePreferences { it.copy(voiceOnboardingCompleted = true) }
-                                            },
-                                        )
-                                        MimoreTab.LIBRARY -> LibraryScreen(
-                                            items = libraryItems,
-                                            preferences = preferences,
-                                            onToggleLibraryCapture = viewModel::toggleLibraryCapture,
-                                            onAddManualNote = viewModel::addManualLibraryNote,
-                                            onDeleteItem = viewModel::deleteLibraryItem,
-                                            onClearAll = viewModel::clearLibrary,
-                                            memories = memories,
-                                            onApproveMemory = viewModel::approveMemory,
-                                            onRejectMemory = viewModel::rejectMemory,
-                                            onUpdateMemory = viewModel::updateMemory,
-                                            onDeleteMemory = viewModel::deleteMemory,
-                                        )
-                                        MimoreTab.ACTIONS -> ActionsScreen(
-                                            sessions = taskSessions,
-                                            onClearLogs = viewModel::clearLogs,
-                                        )
-                                        MimoreTab.SETTINGS -> SettingsScreen(
-                                            preferences = preferences,
-                                            backendHealth = backendHealth,
-                                            permissions = permissions,
-                                            oemHint = viewModel.oemRestrictedHint,
-                                            vipRules = vipRules,
-                                            onUpdatePreferences = viewModel::updatePreferences,
-                                            onCheckBackendHealth = viewModel::checkBackendHealth,
-                                            onRequestAccessibility = viewModel::requestAccessibilitySetup,
-                                            onOpenAppInfo = viewModel::openAppInfoSettings,
-                                            onOpenOverlay = viewModel::openOverlaySettings,
-                                            onOpenNotificationListener = viewModel::openNotificationListenerSettings,
-                                            onPickSafFolder = { safLauncher.launch(null) },
-                                            onRefreshPermissions = viewModel::refreshPermissions,
-                                            onAddVipRule = viewModel::addVipRule,
-                                            onToggleVipEnabled = viewModel::toggleVipRuleEnabled,
-                                            onToggleVipAutoSend = viewModel::toggleVipAutoSend,
-                                            onDeleteVipRule = viewModel::deleteVipRule,
-                                            onOpenVoiceSettings = { showVoiceSettings = true },
                                         )
                                     }
+                                },
+                                modifier = Modifier.weight(1f),
+                                label = "main_tab_content",
+                            ) { tab ->
+                                when (tab) {
+                                    MimoreTab.COMMANDS -> CommandScreen(
+                                        goalInput = goalInput,
+                                        agentState = agentState,
+                                        preferences = preferences,
+                                        recentSessions = taskSessions,
+                                        usageSnapshot = usageSnapshot,
+                                        usageLimitNotice = usageLimitNotice,
+                                        onGoalChange = viewModel::updateGoalInput,
+                                        onToggleMemory = viewModel::toggleLibraryCapture,
+                                        onRunGoal = viewModel::runGoal,
+                                        onKillSwitch = viewModel::triggerKillSwitch,
+                                        onConfirmLevel3 = viewModel::confirmLevel3,
+                                        onDismissResult = viewModel::dismissAgentResult,
+                                        onOpenSummaryTarget = viewModel::openSummaryTarget,
+                                        onSaveToLibrary = viewModel::saveSummaryToLibrary,
+                                        onOpenHistoryDrawer = { scope.launch { drawerState.open() } },
+                                        onOpenTaskDetail = { selectedTaskDetail = it },
+                                        onOpenProfile = { pushSubpage(MimoreSubpage.PROFILE) },
+                                        onOpenUsage = {
+                                            viewModel.refreshUsage()
+                                            pushSubpage(MimoreSubpage.USAGE)
+                                        },
+                                        onOpenPro = {
+                                            viewModel.refreshProWaitlistStatus()
+                                            pushSubpage(MimoreSubpage.PRO)
+                                        },
+                                        onDismissProBanner = viewModel::dismissProBanner,
+                                        onDismissUsageLimit = viewModel::dismissUsageLimitNotice,
+                                        onOpenVoiceAssist = viewModel::openAssistSheet,
+                                    )
+                                    MimoreTab.LIBRARY -> LibraryScreen(
+                                        items = libraryItems,
+                                        preferences = preferences,
+                                        onToggleLibraryCapture = viewModel::toggleLibraryCapture,
+                                        onAddManualNote = viewModel::addManualLibraryNote,
+                                        onDeleteItem = viewModel::deleteLibraryItem,
+                                        onClearAll = viewModel::clearLibrary,
+                                        memories = memories,
+                                        onApproveMemory = viewModel::approveMemory,
+                                        onRejectMemory = viewModel::rejectMemory,
+                                        onUpdateMemory = viewModel::updateMemory,
+                                        onDeleteMemory = viewModel::deleteMemory,
+                                    )
+                                    MimoreTab.PRIVACY -> PrivacyScreen(
+                                        permissions = permissions,
+                                        preferences = preferences,
+                                        oemHint = viewModel.oemRestrictedHint,
+                                        onRequestAccessibility = viewModel::requestAccessibilitySetup,
+                                        onOpenAppInfo = viewModel::openAppInfoSettings,
+                                        onOpenOverlay = viewModel::openOverlaySettings,
+                                        onOpenNotificationListener = viewModel::openNotificationListenerSettings,
+                                        onPickSafFolder = { safLauncher.launch(null) },
+                                        onRequestDefaultAssistant = {
+                                            runCatching { assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent()) }
+                                        },
+                                        onRefreshPermissions = viewModel::refreshPermissions,
+                                        onUpdatePreferences = viewModel::updatePreferences,
+                                        onClearHistory = viewModel::clearLogs,
+                                        onClearLibrary = viewModel::clearLibrary,
+                                        onDeleteVoiceprint = viewModel::deleteVoiceprint,
+                                        onOpenAccount = {
+                                            if (preferences.isSignedIn) {
+                                                pushSubpage(MimoreSubpage.PROFILE)
+                                            } else {
+                                                viewModel.clearAuthMessages()
+                                                pushSubpage(MimoreSubpage.AUTH)
+                                            }
+                                        },
+                                    )
                                 }
                             }
 
-                            MimoreFloatingPillDock(
-                                pagerState = pagerState,
-                                onSelectTab = { index ->
-                                    coroutineScope.launch { pagerState.animateScrollToPage(index) }
-                                },
-                                onGlideToTab = { index ->
-                                    coroutineScope.launch { pagerState.animateScrollToPage(index) }
-                                },
-                                modifier = Modifier.align(Alignment.BottomCenter),
-                            )
+                            // Compact icon-only bottom navigation (hides smoothly while typing on keyboard)
+                            AnimatedVisibility(
+                                visible = !imeOpen,
+                                enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
+                                exit = fadeOut(tween(100)) + slideOutVertically(tween(120)) { it / 2 },
+                            ) {
+                                MimoreIconBottomNav(
+                                    activeTab = activeTab,
+                                    onSelectTab = { activeTab = it },
+                                )
+                            }
                         }
+                    }
 
-                        AnimatedVisibility(
-                            visible = showVoiceSettings && !showVoiceOnboarding,
-                            enter = slideInVertically(tween(280)) { it / 6 } + fadeIn(tween(220)),
-                            exit = slideOutVertically(tween(220)) { it / 6 } + fadeOut(tween(180)),
-                        ) {
-                            VoiceSettingsScreen(
+                    // Dedicated subpage overlay stack with subtle native slide-fade transitions
+                    AnimatedVisibility(
+                        visible = topSubpage != null,
+                        enter = if (reducedMotion) fadeIn(tween(1)) else slideInHorizontally(tween(230)) { it / 6 } + fadeIn(tween(200)),
+                        exit = if (reducedMotion) fadeOut(tween(1)) else slideOutHorizontally(tween(190)) { it / 8 } + fadeOut(tween(160)),
+                    ) {
+                        when (topSubpage) {
+                            MimoreSubpage.PROFILE -> ProfileScreen(
+                                preferences = preferences,
+                                authState = authState,
+                                usageSnapshot = usageSnapshot,
+                                onBack = ::popSubpage,
+                                onOpenAuth = {
+                                    viewModel.clearAuthMessages()
+                                    pushSubpage(MimoreSubpage.AUTH)
+                                },
+                                onOpenUsage = {
+                                    viewModel.refreshUsage()
+                                    pushSubpage(MimoreSubpage.USAGE)
+                                },
+                                onOpenPro = {
+                                    viewModel.refreshProWaitlistStatus()
+                                    pushSubpage(MimoreSubpage.PRO)
+                                },
+                                onOpenSettings = { pushSubpage(MimoreSubpage.SETTINGS) },
+                                onSaveProfile = { name, user -> viewModel.updateProfileDetails(name, user) },
+                                onUpdatePhoto = viewModel::updateProfilePhoto,
+                                onSendPasswordReset = viewModel::sendPasswordRecovery,
+                                onSignOut = { viewModel.signOut() },
+                                onDeleteAccount = { viewModel.deleteAccount { subpageStack.clear() } },
+                            )
+                            MimoreSubpage.SETTINGS -> SettingsScreen(
+                                preferences = preferences,
+                                backendHealth = backendHealth,
+                                permissions = permissions,
+                                usageSnapshot = usageSnapshot,
+                                vipRules = vipRules,
+                                onBack = ::popSubpage,
+                                onSelectTheme = viewModel::setThemeMode,
+                                onUpdatePreferences = viewModel::updatePreferences,
+                                onUpdateSupabaseConfig = viewModel::updateSupabaseConfig,
+                                onCheckBackendHealth = viewModel::checkBackendHealth,
+                                onOpenProfile = { pushSubpage(MimoreSubpage.PROFILE) },
+                                onOpenAuth = {
+                                    viewModel.clearAuthMessages()
+                                    pushSubpage(MimoreSubpage.AUTH)
+                                },
+                                onSignOut = { viewModel.signOut() },
+                                onOpenUsage = {
+                                    viewModel.refreshUsage()
+                                    pushSubpage(MimoreSubpage.USAGE)
+                                },
+                                onOpenPro = {
+                                    viewModel.refreshProWaitlistStatus()
+                                    pushSubpage(MimoreSubpage.PRO)
+                                },
+                                onOpenPrivacy = {
+                                    subpageStack.clear()
+                                    activeTab = MimoreTab.PRIVACY
+                                },
+                                onOpenVoiceSettings = { pushSubpage(MimoreSubpage.VOICE_SETTINGS) },
+                                onOpenNotificationListener = viewModel::openNotificationListenerSettings,
+                                onAddVipRule = viewModel::addVipRule,
+                                onToggleVipEnabled = viewModel::toggleVipRuleEnabled,
+                                onToggleVipAutoSend = viewModel::toggleVipAutoSend,
+                                onDeleteVipRule = viewModel::deleteVipRule,
+                            )
+                            MimoreSubpage.USAGE -> UsageDashboardScreen(
+                                usageSnapshot = usageSnapshot,
+                                currentTaskStepsUsed = currentStepCount,
+                                onRefresh = viewModel::refreshUsage,
+                                onOpenPro = {
+                                    viewModel.refreshProWaitlistStatus()
+                                    pushSubpage(MimoreSubpage.PRO)
+                                },
+                                onBack = ::popSubpage,
+                            )
+                            MimoreSubpage.PRO -> ProWaitlistScreen(
+                                preferences = preferences,
+                                authState = authState,
+                                onJoinWaitlist = viewModel::joinProWaitlist,
+                                onOpenAuth = {
+                                    viewModel.clearAuthMessages()
+                                    pushSubpage(MimoreSubpage.AUTH)
+                                },
+                                onBack = ::popSubpage,
+                            )
+                            MimoreSubpage.AUTH -> AuthScreen(
+                                preferences = preferences,
+                                authState = authState,
+                                onSignIn = { email, pw -> viewModel.signInWithEmail(email, pw) { popSubpage() } },
+                                onSignUp = { email, pw, name -> viewModel.signUpWithEmail(email, pw, name) { popSubpage() } },
+                                onRecoverPassword = viewModel::sendPasswordRecovery,
+                                onGoogleSignIn = viewModel::startGoogleSignIn,
+                                onClearMessages = viewModel::clearAuthMessages,
+                                onBack = ::popSubpage,
+                            )
+                            MimoreSubpage.VOICE_SETTINGS -> VoiceSettingsScreen(
                                 preferences = preferences,
                                 permissions = permissions,
                                 enrollment = voiceEnrollment,
                                 packsStatus = voicePacksStatus,
                                 wakeStatusText = wakeGuardStatus.statusText,
                                 previewingProfile = previewingVoiceProfile,
-                                onClose = { showVoiceSettings = false },
-                                onOpenOnboarding = { showVoiceOnboarding = true },
+                                onClose = ::popSubpage,
+                                onOpenOnboarding = { pushSubpage(MimoreSubpage.VOICE_ONBOARDING) },
                                 onRequestDefaultAssistant = {
-                                    runCatching {
-                                        assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent())
-                                    }
+                                    runCatching { assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent()) }
                                 },
                                 onRefreshPermissions = viewModel::refreshPermissions,
                                 onTestWakeWord = viewModel::testWakeWord,
@@ -272,23 +473,14 @@ class MainActivity : ComponentActivity() {
                                 onOpenExtendUnlock = viewModel::openExtendUnlockSettings,
                                 onUpdatePreferences = viewModel::updatePreferences,
                             )
-                        }
-
-                        AnimatedVisibility(
-                            visible = showVoiceOnboarding,
-                            enter = slideInVertically(tween(280)) { it / 5 } + fadeIn(tween(220)),
-                            exit = slideOutVertically(tween(220)) { it / 5 } + fadeOut(tween(180)),
-                        ) {
-                            VoiceOnboardingScreen(
+                            MimoreSubpage.VOICE_ONBOARDING -> VoiceOnboardingScreen(
                                 preferences = preferences,
                                 permissions = permissions,
                                 enrollment = voiceEnrollment,
                                 packsStatus = voicePacksStatus,
                                 previewingProfile = previewingVoiceProfile,
                                 onRequestDefaultAssistant = {
-                                    runCatching {
-                                        assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent())
-                                    }
+                                    runCatching { assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent()) }
                                 },
                                 onRefreshPermissions = viewModel::refreshPermissions,
                                 onRecordSample = viewModel::recordNextVoiceSample,
@@ -300,40 +492,65 @@ class MainActivity : ComponentActivity() {
                                 onUpdatePreferences = viewModel::updatePreferences,
                                 onFinish = {
                                     viewModel.updatePreferences { it.copy(voiceOnboardingCompleted = true) }
-                                    showVoiceOnboarding = false
+                                    popSubpage()
                                 },
                                 onSkip = {
                                     viewModel.updatePreferences { it.copy(voiceOnboardingCompleted = true) }
-                                    showVoiceOnboarding = false
+                                    popSubpage()
                                 },
                             )
+                            null -> Unit
                         }
+                    }
 
-                        AnimatedVisibility(
-                            visible = !preferences.appOnboardingCompleted,
-                            enter = fadeIn(tween(200)),
-                            exit = fadeOut(tween(340)) + slideOutVertically(tween(320)) { -it / 16 },
-                        ) {
-                            AppOnboardingScreen(
-                                permissions = permissions,
-                                oemHint = viewModel.oemRestrictedHint,
-                                onRequestAccessibility = viewModel::requestAccessibilitySetup,
-                                onOpenAppInfo = viewModel::openAppInfoSettings,
-                                onOpenOverlay = viewModel::openOverlaySettings,
-                                onOpenNotificationListener = viewModel::openNotificationListenerSettings,
-                                onPickSafFolder = { safLauncher.launch(null) },
-                                onRequestDefaultAssistant = {
-                                    runCatching {
-                                        assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent())
-                                    }
-                                },
-                                onRefreshPermissions = viewModel::refreshPermissions,
-                                onComplete = viewModel::completeAppOnboarding,
-                            )
-                        }
+                    // 6-Screen Account Onboarding Flow
+                    AnimatedVisibility(
+                        visible = !preferences.appOnboardingCompleted,
+                        enter = fadeIn(tween(200)),
+                        exit = fadeOut(tween(300)) + slideOutVertically(tween(280)) { -it / 18 },
+                    ) {
+                        AppOnboardingScreen(
+                            preferences = preferences,
+                            authState = authState,
+                            permissions = permissions,
+                            oemHint = viewModel.oemRestrictedHint,
+                            onSignIn = viewModel::signInWithEmail,
+                            onSignUp = viewModel::signUpWithEmail,
+                            onRecoverPassword = viewModel::sendPasswordRecovery,
+                            onGoogleSignIn = viewModel::startGoogleSignIn,
+                            onContinueLocal = viewModel::continueInLocalMode,
+                            onClearAuthMessages = viewModel::clearAuthMessages,
+                            onSaveProfile = { name, username -> viewModel.updateProfileDetails(name, username) },
+                            onUpdatePhoto = viewModel::updateProfilePhoto,
+                            onSelectTheme = viewModel::setThemeMode,
+                            onUpdatePreferences = viewModel::updatePreferences,
+                            onRequestAccessibility = viewModel::requestAccessibilitySetup,
+                            onOpenAppInfo = viewModel::openAppInfoSettings,
+                            onOpenOverlay = viewModel::openOverlaySettings,
+                            onOpenNotificationListener = viewModel::openNotificationListenerSettings,
+                            onPickSafFolder = { safLauncher.launch(null) },
+                            onRequestDefaultAssistant = {
+                                runCatching { assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent()) }
+                            },
+                            onRefreshPermissions = viewModel::refreshPermissions,
+                            onComplete = viewModel::completeAppOnboardingFull,
+                        )
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureOAuthCallback(intent)
+    }
+
+    private fun captureOAuthCallback(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "mimore" && data.host == "auth" && data.path?.startsWith("/callback") == true) {
+            pendingOAuthCallback.value = data
         }
     }
 }

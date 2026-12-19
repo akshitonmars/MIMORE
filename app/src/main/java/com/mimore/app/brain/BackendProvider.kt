@@ -35,6 +35,14 @@ data class VoiceProvidersCapability(
 data class BackendHealthResponse(
     val ok: Boolean = false,
     val version: String = "",
+    @SerialName("supabase_auth_ready")
+    val supabaseAuthReady: Boolean = false,
+    @SerialName("supabase_admin_ready")
+    val supabaseAdminReady: Boolean = false,
+    @SerialName("google_auth_ready")
+    val googleAuthReady: Boolean = false,
+    @SerialName("waitlist_ready")
+    val waitlistReady: Boolean = false,
     @SerialName("voice_stt_ready")
     val voiceSttReady: Boolean = false,
     @SerialName("voice_live_ready")
@@ -467,15 +475,17 @@ class BackendProvider @Inject constructor(
     }
 
     private fun buildHeaders(token: String): Map<String, String> {
+        val headers = linkedMapOf<String, String>()
         val trimmed = token.trim()
-        return if (trimmed.isNotEmpty()) {
-            mapOf(
-                "X-Mimore-Client-Token" to trimmed,
-                "X-Mimore-Client-Key" to trimmed,
-            )
-        } else {
-            emptyMap()
+        if (trimmed.isNotEmpty()) {
+            headers["X-Mimore-Client-Token"] = trimmed
+            headers["X-Mimore-Client-Key"] = trimmed
         }
+        val bearer = configSource.getBearerAuthToken().trim()
+        if (bearer.isNotEmpty()) {
+            headers["Authorization"] = "Bearer $bearer"
+        }
+        return headers
     }
 
     @Serializable

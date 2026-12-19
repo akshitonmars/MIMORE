@@ -5,3 +5,8 @@
 # MIMORE_KEYSTORE_PASSWORD=your-store-password
 # MIMORE_KEY_ALIAS=mimore
 # MIMORE_KEY_PASSWORD=your-key-password
+
+# Optional Supabase & Google Auth public client config (never store service_role keys here)
+# supabase.url=https://YOUR_PROJECT.supabase.co
+# supabase.anon.key=YOUR_PUBLIC_ANON_KEY
+# google.web.client.id=YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com

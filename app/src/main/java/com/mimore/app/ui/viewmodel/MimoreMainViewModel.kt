@@ -11,6 +11,7 @@ import com.mimore.app.brain.BackendHealthResponse
 import com.mimore.app.brain.BackendProvider
 import com.mimore.app.brain.MimoreAgentForegroundService
 import com.mimore.app.brain.SummaryCard
+import com.mimore.app.data.auth.SupabaseAuthClient
 import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.db.LibraryItemEntity
 import com.mimore.app.data.db.MemoryCategory
@@ -23,6 +24,12 @@ import com.mimore.app.data.db.VipRuleEntity
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.prefs.SecurePreferences
 import com.mimore.app.data.prefs.VoiceProfile
+import com.mimore.app.data.usage.LimitReason
+import com.mimore.app.data.usage.ReservationOutcome
+import com.mimore.app.data.usage.UsageManager
+import com.mimore.app.data.usage.UsagePolicy
+import com.mimore.app.data.usage.UsageSnapshot
+import com.mimore.app.ui.theme.ThemeMode
 import com.mimore.app.intelligence.memory.MemoryProposal
 import com.mimore.app.intelligence.memory.MemoryStore
 import com.mimore.app.overlay.FloatingHudManager
@@ -50,11 +57,31 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+data class UsageLimitNotice(
+    val reason: LimitReason,
+    val message: String,
+    val nextEligibleAtMs: Long?,
+    val resetAtMs: Long,
+)
+
+data class AuthUiState(
+    val loading: Boolean = false,
+    val errorMessage: String? = null,
+    val infoMessage: String? = null,
+    val waitlistLoading: Boolean = false,
+    val waitlistError: String? = null,
+    val waitlistMessage: String? = null,
+    val profileSaving: Boolean = false,
+    val profileMessage: String? = null,
+    val profileError: String? = null,
+)
 
 data class TaskSessionUi(
     val taskId: Long,
@@ -92,6 +119,8 @@ class MimoreMainViewModel @Inject constructor(
     private val voiceOutputEngine: VoiceOutputEngine,
     private val voiceTelemetryTracker: VoiceTelemetryTracker,
     private val memoryStore: MemoryStore,
+    private val authClient: SupabaseAuthClient,
+    private val usageManager: UsageManager,
 ) : ViewModel() {
 
     val agentState: StateFlow<AgentRuntimeState> = orchestrator.state
@@ -126,6 +155,19 @@ class MimoreMainViewModel @Inject constructor(
     val voiceTelemetry: StateFlow<VoiceTelemetrySnapshot> = voiceTelemetryTracker.snapshot
     val previewingVoiceProfile: StateFlow<VoiceProfile?> = voiceOutputEngine.previewingProfile
 
+    val usageSnapshot: StateFlow<UsageSnapshot> = combine(
+        usageManager.localSnapshot,
+        usageManager.serverSnapshot,
+    ) { local, server ->
+        server ?: local
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UsageSnapshot())
+
+    private val _usageLimitNotice = MutableStateFlow<UsageLimitNotice?>(null)
+    val usageLimitNotice: StateFlow<UsageLimitNotice?> = _usageLimitNotice.asStateFlow()
+
+    private val _authUiState = MutableStateFlow(AuthUiState())
+    val authUiState: StateFlow<AuthUiState> = _authUiState.asStateFlow()
+
     private val _permissions = MutableStateFlow(permissionChecker.snapshot())
     val permissions: StateFlow<MimorePermissionsSnapshot> = _permissions.asStateFlow()
 
@@ -159,6 +201,48 @@ class MimoreMainViewModel @Inject constructor(
         if (securePreferences.currentConfig().hasBackendUrl) {
             checkBackendHealth()
         }
+        if (authClient.isSignedIn) {
+            viewModelScope.launch {
+                authClient.fetchAccountProfile()
+                usageManager.refreshFromServer()
+                authClient.fetchProWaitlistStatus()
+            }
+        }
+        observeTaskOutcomesForUsage()
+    }
+
+    private fun observeTaskOutcomesForUsage() {
+        var lastRecordedSteps = -1
+        var lastRecordedStatus = ""
+        viewModelScope.launch {
+            agentState.collect { st ->
+                when (st) {
+                    is AgentRuntimeState.Running -> {
+                        if (st.step != lastRecordedSteps || lastRecordedStatus != "running") {
+                            lastRecordedSteps = st.step
+                            lastRecordedStatus = "running"
+                            usageManager.recordActiveTaskOutcome("running", st.step)
+                        }
+                    }
+                    is AgentRuntimeState.Completed -> {
+                        lastRecordedStatus = "completed"
+                        usageManager.recordActiveTaskOutcome("completed", lastRecordedSteps.coerceAtLeast(1))
+                        lastRecordedSteps = -1
+                    }
+                    is AgentRuntimeState.Failed -> {
+                        lastRecordedStatus = "failed"
+                        usageManager.recordActiveTaskOutcome("failed", lastRecordedSteps.coerceAtLeast(0))
+                        lastRecordedSteps = -1
+                    }
+                    is AgentRuntimeState.Cancelled -> {
+                        lastRecordedStatus = "cancelled"
+                        usageManager.recordActiveTaskOutcome("cancelled", lastRecordedSteps.coerceAtLeast(0))
+                        lastRecordedSteps = -1
+                    }
+                    else -> Unit
+                }
+            }
+        }
     }
 
     fun refreshPermissions() {
@@ -171,13 +255,319 @@ class MimoreMainViewModel @Inject constructor(
         _goalInput.value = value
     }
 
+    @Volatile
+    private var lastGoalSubmitKey: String = ""
+    @Volatile
+    private var lastGoalSubmitMs: Long = 0L
+
     fun runGoal(customGoal: String? = null) {
         val goal = (customGoal ?: _goalInput.value).trim()
         if (goal.isEmpty()) return
+        val now = System.currentTimeMillis()
+        // Duplicate-tap protection within a short debounce window.
+        val submitKey = goal.lowercase()
+        if (submitKey == lastGoalSubmitKey && now - lastGoalSubmitMs < 2_500L) {
+            return
+        }
+        lastGoalSubmitKey = submitKey
+        lastGoalSubmitMs = now
+
         if (customGoal != null) {
             _goalInput.value = customGoal
         }
-        MimoreAgentForegroundService.startGoal(context, goal)
+
+        viewModelScope.launch {
+            val maxSteps = securePreferences.currentConfig().maxStepsCap.coerceIn(5, UsagePolicy.FREE_LIMITS.maxStepsPerTask)
+            when (val outcome = usageManager.reserveTaskSlot(goal = goal, maxSteps = maxSteps)) {
+                is ReservationOutcome.Blocked -> {
+                    _usageLimitNotice.value = UsageLimitNotice(
+                        reason = outcome.reason,
+                        message = outcome.message,
+                        nextEligibleAtMs = outcome.nextEligibleAtMs,
+                        resetAtMs = outcome.resetAtMs,
+                    )
+                    // Allow retrying immediately if user checks back after reset.
+                    lastGoalSubmitKey = ""
+                }
+                is ReservationOutcome.Allowed -> {
+                    _usageLimitNotice.value = null
+                    MimoreAgentForegroundService.startGoal(context, goal)
+                }
+            }
+        }
+    }
+
+    fun dismissUsageLimitNotice() {
+        _usageLimitNotice.value = null
+    }
+
+    fun refreshUsage() {
+        viewModelScope.launch { usageManager.refreshFromServer() }
+    }
+
+    fun clearUsageHistory() {
+        viewModelScope.launch { usageManager.clearLocalUsage() }
+    }
+
+    fun clearAuthMessages() {
+        _authUiState.value = _authUiState.value.copy(
+            errorMessage = null,
+            infoMessage = null,
+            profileMessage = null,
+            profileError = null,
+            waitlistError = null,
+            waitlistMessage = null,
+        )
+    }
+
+    fun signInWithEmail(email: String, password: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            _authUiState.value = _authUiState.value.copy(loading = true, errorMessage = null, infoMessage = null)
+            val res = authClient.signInWithEmail(email, password)
+            res.fold(
+                onSuccess = {
+                    _authUiState.value = _authUiState.value.copy(loading = false, infoMessage = "Signed in.")
+                    authClient.fetchAccountProfile()
+                    usageManager.refreshFromServer()
+                    authClient.fetchProWaitlistStatus()
+                    onSuccess()
+                },
+                onFailure = { err ->
+                    _authUiState.value = _authUiState.value.copy(
+                        loading = false,
+                        errorMessage = err.message ?: "Unable to sign in.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun signUpWithEmail(email: String, password: String, displayName: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            _authUiState.value = _authUiState.value.copy(loading = true, errorMessage = null, infoMessage = null)
+            val res = authClient.signUpWithEmail(email, password, displayName)
+            res.fold(
+                onSuccess = { user ->
+                    if (user != null) {
+                        _authUiState.value = _authUiState.value.copy(loading = false, infoMessage = "Account created.")
+                        authClient.fetchAccountProfile()
+                        usageManager.refreshFromServer()
+                        onSuccess()
+                    } else {
+                        _authUiState.value = _authUiState.value.copy(
+                            loading = false,
+                            infoMessage = "Check your email to confirm your account, then sign in.",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _authUiState.value = _authUiState.value.copy(
+                        loading = false,
+                        errorMessage = err.message ?: "Unable to create account.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun sendPasswordRecovery(email: String) {
+        viewModelScope.launch {
+            _authUiState.value = _authUiState.value.copy(loading = true, errorMessage = null, infoMessage = null)
+            val res = authClient.sendPasswordRecovery(email)
+            res.fold(
+                onSuccess = {
+                    _authUiState.value = _authUiState.value.copy(
+                        loading = false,
+                        infoMessage = "Password reset link sent to $email.",
+                    )
+                },
+                onFailure = { err ->
+                    _authUiState.value = _authUiState.value.copy(
+                        loading = false,
+                        errorMessage = err.message ?: "Could not send reset email.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun startGoogleSignIn() {
+        authClient.buildGoogleOAuthIntent().fold(
+            onSuccess = { intent ->
+                runCatching { context.startActivity(intent) }
+                    .onFailure {
+                        _authUiState.value = _authUiState.value.copy(
+                            errorMessage = "Could not open browser for Google sign-in.",
+                        )
+                    }
+            },
+            onFailure = { err ->
+                _authUiState.value = _authUiState.value.copy(
+                    errorMessage = err.message ?: "Google sign-in is not configured in this build yet.",
+                )
+            },
+        )
+    }
+
+    fun handleOAuthCallback(uri: Uri, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            _authUiState.value = _authUiState.value.copy(loading = true, errorMessage = null, infoMessage = null)
+            val res = authClient.handleOAuthCallback(uri)
+            res.fold(
+                onSuccess = {
+                    _authUiState.value = _authUiState.value.copy(loading = false, infoMessage = "Signed in with Google.")
+                    authClient.fetchAccountProfile()
+                    usageManager.refreshFromServer()
+                    authClient.fetchProWaitlistStatus()
+                    onSuccess()
+                },
+                onFailure = { err ->
+                    _authUiState.value = _authUiState.value.copy(
+                        loading = false,
+                        errorMessage = err.message ?: "Google sign-in could not be completed.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun continueInLocalMode() {
+        securePreferences.updateConfig { it.copy(localModeAccepted = true) }
+    }
+
+    fun updateProfileDetails(
+        displayName: String,
+        username: String,
+        onDone: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _authUiState.value = _authUiState.value.copy(profileSaving = true, profileError = null, profileMessage = null)
+            val res = authClient.updateProfile(
+                displayName = displayName,
+                username = username,
+                themePreference = securePreferences.currentConfig().themeMode.wireValue,
+                notificationsEnabled = securePreferences.currentConfig().notificationsEnabled,
+            )
+            res.fold(
+                onSuccess = {
+                    _authUiState.value = _authUiState.value.copy(
+                        profileSaving = false,
+                        profileMessage = if (authClient.isSignedIn) "Profile saved and synced." else "Profile saved on this device.",
+                    )
+                    onDone()
+                },
+                onFailure = { err ->
+                    _authUiState.value = _authUiState.value.copy(
+                        profileSaving = false,
+                        profileError = err.message ?: "Could not sync profile changes.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun updateProfilePhoto(uri: Uri) {
+        viewModelScope.launch {
+            _authUiState.value = _authUiState.value.copy(profileSaving = true, profileError = null, profileMessage = null)
+            val uploadedRes = authClient.uploadAvatar(uri)
+            val finalUri = uploadedRes.getOrElse { uri.toString() }
+            securePreferences.updateConfig { it.copy(profilePhotoUri = finalUri) }
+            if (authClient.isSignedIn && (finalUri.startsWith("http://") || finalUri.startsWith("https://"))) {
+                authClient.updateProfile(avatarUrl = finalUri)
+            }
+            _authUiState.value = _authUiState.value.copy(
+                profileSaving = false,
+                profileMessage = "Profile photo updated.",
+            )
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        securePreferences.updateConfig { it.copy(themeMode = mode) }
+        if (authClient.isSignedIn) {
+            viewModelScope.launch { authClient.updateProfile(themePreference = mode.wireValue) }
+        }
+    }
+
+    fun signOut(onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            authClient.signOut()
+            usageManager.refreshFromServer()
+            _authUiState.value = AuthUiState(infoMessage = "Signed out.")
+            onDone()
+        }
+    }
+
+    fun deleteAccount(onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            _authUiState.value = _authUiState.value.copy(loading = true, errorMessage = null)
+            val res = authClient.deleteAccount()
+            res.fold(
+                onSuccess = {
+                    taskLogDao.clearAll()
+                    libraryDao.clearAll()
+                    usageManager.clearLocalUsage()
+                    _authUiState.value = AuthUiState(infoMessage = "Account deleted.")
+                    onDone()
+                },
+                onFailure = { err ->
+                    _authUiState.value = _authUiState.value.copy(
+                        loading = false,
+                        errorMessage = err.message ?: "Account deletion failed on server.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun refreshProWaitlistStatus() {
+        if (!authClient.isSignedIn) return
+        viewModelScope.launch { authClient.fetchProWaitlistStatus() }
+    }
+
+    fun joinProWaitlist() {
+        viewModelScope.launch {
+            _authUiState.value = _authUiState.value.copy(
+                waitlistLoading = true,
+                waitlistError = null,
+                waitlistMessage = null,
+            )
+            val res = authClient.joinProWaitlist(securePreferences.currentConfig().effectiveDisplayName)
+            res.fold(
+                onSuccess = { result ->
+                    _authUiState.value = _authUiState.value.copy(
+                        waitlistLoading = false,
+                        waitlistMessage = result.message.ifBlank { "You're on the Mimore Pro Early Access waitlist." },
+                    )
+                },
+                onFailure = { err ->
+                    _authUiState.value = _authUiState.value.copy(
+                        waitlistLoading = false,
+                        waitlistError = err.message ?: "Unable to join waitlist right now.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun dismissProBanner() {
+        securePreferences.updateConfig { it.copy(proBannerDismissed = true) }
+    }
+
+    fun completeAppOnboardingFull() {
+        securePreferences.updateConfig { it.copy(appOnboardingCompleted = true) }
+        if (authClient.isSignedIn) {
+            viewModelScope.launch {
+                val cfg = securePreferences.currentConfig()
+                authClient.updateProfile(
+                    displayName = cfg.profileDisplayName.takeIf { it.isNotBlank() },
+                    username = cfg.profileUsername.takeIf { it.isNotBlank() },
+                    themePreference = cfg.themeMode.wireValue,
+                    notificationsEnabled = cfg.notificationsEnabled,
+                    onboardingCompleted = true,
+                )
+            }
+        }
     }
 
     fun triggerKillSwitch() {
@@ -346,7 +736,21 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun completeAppOnboarding() {
-        securePreferences.updateConfig { it.copy(appOnboardingCompleted = true) }
+        completeAppOnboardingFull()
+    }
+
+    fun updateSupabaseConfig(
+        supabaseUrl: String,
+        supabaseAnonKey: String,
+        googleWebClientId: String,
+    ) {
+        securePreferences.updateConfig {
+            it.copy(
+                supabaseUrl = supabaseUrl.trim().trimEnd('/'),
+                supabaseAnonKey = supabaseAnonKey.trim(),
+                googleWebClientId = googleWebClientId.trim(),
+            )
+        }
     }
 
     fun buildDefaultAssistantIntent(): Intent = assistantRoleHelper.buildSetDefaultAssistantIntent()

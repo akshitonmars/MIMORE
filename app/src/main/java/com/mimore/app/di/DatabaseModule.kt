@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.mimore.app.data.db.LibraryDao
+import com.mimore.app.data.db.LocalUsageEventDao
 import com.mimore.app.data.db.MemoryDao
 import com.mimore.app.data.db.MimoreDatabase
 import com.mimore.app.data.db.TaskLogDao
@@ -49,6 +50,30 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `local_usage_events` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `clientRequestId` TEXT NOT NULL,
+                    `goalPreview` TEXT NOT NULL,
+                    `localDate` TEXT NOT NULL,
+                    `timezoneId` TEXT NOT NULL,
+                    `status` TEXT NOT NULL,
+                    `stepsUsed` INTEGER NOT NULL,
+                    `maxSteps` INTEGER NOT NULL,
+                    `startedAtMs` INTEGER NOT NULL,
+                    `finishedAtMs` INTEGER
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_local_usage_events_clientRequestId` ON `local_usage_events` (`clientRequestId`)",
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideMimoreDatabase(
@@ -59,7 +84,7 @@ object DatabaseModule {
             MimoreDatabase::class.java,
             "mimore_database.db",
         )
-            .addMigrations(MIGRATION_3_4)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
     }
@@ -75,4 +100,7 @@ object DatabaseModule {
 
     @Provides
     fun provideMemoryDao(db: MimoreDatabase): MemoryDao = db.memoryDao()
+
+    @Provides
+    fun provideLocalUsageEventDao(db: MimoreDatabase): LocalUsageEventDao = db.localUsageEventDao()
 }

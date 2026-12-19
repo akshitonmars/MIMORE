@@ -18,7 +18,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -34,15 +33,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,8 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -65,16 +57,17 @@ import androidx.compose.ui.unit.dp
 import com.mimore.app.ui.components.ArrowUpwardIcon
 import com.mimore.app.ui.components.KeyboardOutlineIcon
 import com.mimore.app.ui.components.MicOutlineIcon
+import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimorePulseDot
+import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MuteSpeakerIcon
 import com.mimore.app.ui.components.springyPressScale
-import com.mimore.app.ui.theme.MimoreColors
+import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.voice.VoiceOverlayState
 
 /**
- * Editorial monochrome floating Voice Assistant sheet shown over any foreground app
- * or directly over the lock screen, with smooth entrance/state transitions and live wave bars.
+ * Floating Voice Assistant sheet shown over any foreground app or lock screen.
  */
 @Composable
 fun VoiceAssistantSheet(
@@ -86,6 +79,7 @@ fun VoiceAssistantSheet(
     onCancel: () -> Unit,
     onDismissScrim: () -> Unit,
 ) {
+    val p = MimoreTheme.palette
     var draft by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
     val scrimInteraction = remember { MutableInteractionSource() }
@@ -96,15 +90,15 @@ fun VoiceAssistantSheet(
     }
 
     val scrimAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (visible && state != VoiceOverlayState.Hidden) 0.22f else 0f,
-        animationSpec = tween(240),
+        targetValue = if (visible && state != VoiceOverlayState.Hidden) 0.36f else 0f,
+        animationSpec = tween(200),
         label = "scrim_alpha",
     )
 
     val breathTransition = rememberInfiniteTransition(label = "voice_sheet_breath")
     val breathPulse by breathTransition.animateFloat(
         initialValue = 0.08f,
-        targetValue = 0.26f,
+        targetValue = 0.24f,
         animationSpec = infiniteRepeatable(
             animation = tween(1000, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
@@ -115,7 +109,7 @@ fun VoiceAssistantSheet(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = scrimAlpha))
+            .background(p.scrim.copy(alpha = scrimAlpha))
             .clickable(interactionSource = scrimInteraction, indication = null, onClick = onDismissScrim),
         contentAlignment = Alignment.BottomCenter,
     ) {
@@ -123,29 +117,29 @@ fun VoiceAssistantSheet(
             visible = visible && state != VoiceOverlayState.Hidden,
             enter = slideInVertically(
                 initialOffsetY = { it / 2 },
-                animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
-            ) + fadeIn(tween(220)),
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
+            ) + fadeIn(tween(180)),
             exit = slideOutVertically(
                 targetOffsetY = { it / 2 },
-                animationSpec = tween(180),
-            ) + fadeOut(tween(160)),
+                animationSpec = tween(150),
+            ) + fadeOut(tween(130)),
         ) {
-            val topShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+            val topShape = RoundedCornerShape(
+                topStart = MimoreSpacing.sheetRadius,
+                topEnd = MimoreSpacing.sheetRadius,
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .imePadding()
                     .clickable(interactionSource = cardInteraction, indication = null, onClick = {})
-                    .shadow(elevation = 18.dp, shape = topShape)
                     .clip(topShape)
-                    .background(MimoreColors.SurfaceCard)
-                    .border(0.8.dp, MimoreColors.CardBorder, topShape)
+                    .background(p.surface)
                     .navigationBarsPadding()
                     .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
-                    .padding(horizontal = 22.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(horizontal = MimoreSpacing.screenMargin, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // Header: Mimore Mark + 5-bar Ink Equalizer + Pulse indicator + Mono state label + Close
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -156,12 +150,13 @@ fun VoiceAssistantSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val markScale = when (state) {
-                            is VoiceOverlayState.Listening -> if (!state.keyboardMode) 1f + state.amplitudeNorm * 0.12f else 1f
-                            is VoiceOverlayState.SpeakingResult -> if (state.isSpeaking) 1f + state.amplitudeNorm * 0.12f else 1f
+                            is VoiceOverlayState.Listening -> if (!state.keyboardMode) 1f + state.amplitudeNorm * 0.08f else 1f
+                            is VoiceOverlayState.SpeakingResult -> if (state.isSpeaking) 1f + state.amplitudeNorm * 0.08f else 1f
                             else -> 1f
                         }
                         MimorePorcupineMark(
-                            size = 24.dp,
+                            size = 22.dp,
+                            tint = p.primaryText,
                             modifier = Modifier.graphicsLayer {
                                 scaleX = markScale
                                 scaleY = markScale
@@ -170,7 +165,7 @@ fun VoiceAssistantSheet(
 
                         val amplitude = when (state) {
                             is VoiceOverlayState.Listening ->
-                                if (state.keyboardMode) 0.04f else maxOf(state.amplitudeNorm, breathPulse * 0.7f)
+                                if (state.keyboardMode) 0.04f else maxOf(state.amplitudeNorm, breathPulse * 0.65f)
                             is VoiceOverlayState.SpeakingResult ->
                                 if (state.isSpeaking) maxOf(state.amplitudeNorm, breathPulse) else 0.04f
                             is VoiceOverlayState.Understanding -> breathPulse + 0.14f
@@ -181,61 +176,62 @@ fun VoiceAssistantSheet(
                         val isLiveActive = (state is VoiceOverlayState.Listening && state.isLiveMode && !state.keyboardMode) ||
                             (state is VoiceOverlayState.SpeakingResult && state.isSpeaking)
                         if (isLiveActive) {
-                            MimorePulseDot(active = true, color = MimoreColors.StatusGreen)
+                            MimorePulseDot(active = true, color = p.success)
                         }
 
-                        val statusText = when (state) {
+                        val rawStatus = when (state) {
                             is VoiceOverlayState.Listening ->
-                                if (state.isDeviceLocked) "LOCK SCREEN · ${state.statusLabel}" else state.statusLabel
+                                if (state.isDeviceLocked) "Lock screen · ${state.statusLabel}" else state.statusLabel
                             is VoiceOverlayState.Understanding -> state.statusLabel
                             is VoiceOverlayState.SpeakingResult -> state.statusLabel
                             is VoiceOverlayState.WaitingUnlock -> state.statusLabel
                             is VoiceOverlayState.RunningTask -> state.statusLabel
                             is VoiceOverlayState.Error -> state.statusLabel
-                            VoiceOverlayState.Hidden -> "IDLE"
+                            VoiceOverlayState.Hidden -> "Idle"
                         }
+                        val statusText = rawStatus.lowercase().replaceFirstChar { it.uppercase() }
                         Text(
                             text = statusText,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = MimoreColors.InkMuted,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.secondaryText,
                         )
                     }
 
-                    IconButton(onClick = onCancel, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Cancel",
-                            tint = MimoreColors.InkPrimary,
-                            modifier = Modifier.size(19.dp),
-                        )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(MimoreSpacing.chipRadius))
+                            .clickable(onClick = onCancel),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MimoreCloseIcon(tint = p.secondaryText, size = 16.dp)
                     }
                 }
 
-                // Editorial Content Area with smooth state transition
                 AnimatedContent(
                     targetState = state::class,
                     transitionSpec = {
-                        (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 8 }) togetherWith
-                            (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 10 })
+                        (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 10 }) togetherWith
+                            (fadeOut(tween(130)) + slideOutVertically(tween(130)) { -it / 12 })
                     },
                     label = "voice_state_transition",
                 ) { _ ->
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         when (state) {
                             is VoiceOverlayState.Listening -> {
                                 val promptText = state.partialTranscript.ifBlank {
-                                    if (state.keyboardMode) "Type a command for Mimore" else "Listening…"
+                                    if (state.keyboardMode) "Type a command" else "Listening…"
                                 }
                                 Text(
                                     text = promptText,
                                     style = MaterialTheme.typography.headlineMedium,
-                                    color = MimoreColors.InkPrimary,
+                                    color = p.primaryText,
                                 )
                                 if (!state.keyboardMode && state.lastAssistantReply.isNotBlank() && state.partialTranscript.isBlank()) {
                                     Text(
                                         text = state.lastAssistantReply,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MimoreColors.InkSecondary,
+                                        color = p.secondaryText,
                                         maxLines = 3,
                                     )
                                 }
@@ -243,24 +239,24 @@ fun VoiceAssistantSheet(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(MimoreColors.SurfaceWell)
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            .clip(RoundedCornerShape(MimoreSpacing.fieldRadius))
+                                            .background(p.secondaryBackground)
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Box(modifier = Modifier.weight(1f)) {
                                             if (draft.isEmpty()) {
                                                 Text(
-                                                    text = "Check bread on Zepto, or ask anything…",
+                                                    text = "Ask Mimore to run a task…",
                                                     style = MaterialTheme.typography.bodyMedium,
-                                                    color = MimoreColors.InkMuted,
+                                                    color = p.mutedText,
                                                 )
                                             }
                                             BasicTextField(
                                                 value = draft,
                                                 onValueChange = { draft = it },
-                                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MimoreColors.InkPrimary),
-                                                cursorBrush = SolidColor(MimoreColors.InkPrimary),
+                                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = p.primaryText),
+                                                cursorBrush = SolidColor(p.primaryText),
                                                 maxLines = 3,
                                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                                 keyboardActions = KeyboardActions(onSend = {
@@ -277,10 +273,10 @@ fun VoiceAssistantSheet(
                                         val canSend = draft.isNotBlank()
                                         Box(
                                             modifier = Modifier
-                                                .size(36.dp)
-                                                .alpha(if (canSend) 1f else 0.35f)
-                                                .clip(CircleShape)
-                                                .background(MimoreColors.InkPrimary)
+                                                .size(34.dp)
+                                                .alpha(if (canSend) 1f else 0.30f)
+                                                .clip(RoundedCornerShape(MimoreSpacing.chipRadius))
+                                                .background(p.accent)
                                                 .clickable(enabled = canSend) {
                                                     val q = draft
                                                     draft = ""
@@ -288,7 +284,7 @@ fun VoiceAssistantSheet(
                                                 },
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            ArrowUpwardIcon(tint = MimoreColors.SurfaceCard, size = 18.dp)
+                                            ArrowUpwardIcon(tint = p.onAccent, size = 16.dp)
                                         }
                                     }
                                 }
@@ -297,50 +293,50 @@ fun VoiceAssistantSheet(
                                 Text(
                                     text = state.transcript,
                                     style = MaterialTheme.typography.headlineMedium,
-                                    color = MimoreColors.InkPrimary,
+                                    color = p.primaryText,
                                 )
                                 Text(
-                                    text = "Understanding intent…",
+                                    text = "Processing…",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MimoreColors.InkSecondary,
+                                    color = p.secondaryText,
                                 )
                             }
                             is VoiceOverlayState.SpeakingResult -> {
                                 Text(
                                     text = state.displayTitle,
                                     style = MaterialTheme.typography.headlineMedium,
-                                    color = MimoreColors.InkPrimary,
+                                    color = p.primaryText,
                                 )
                                 Text(
                                     text = state.transcript,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MimoreColors.InkMuted,
+                                    color = p.mutedText,
                                 )
                             }
                             is VoiceOverlayState.WaitingUnlock -> {
                                 Text(
                                     text = state.spokenPrompt,
                                     style = MaterialTheme.typography.headlineMedium,
-                                    color = MimoreColors.InkPrimary,
+                                    color = p.primaryText,
                                 )
                                 Text(
-                                    text = "Ready to run: ${state.goal}",
+                                    text = "Next: ${state.goal}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MimoreColors.InkSecondary,
+                                    color = p.secondaryText,
                                 )
                             }
                             is VoiceOverlayState.RunningTask -> {
                                 Text(
                                     text = "Starting: ${state.goal}",
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = MimoreColors.InkPrimary,
+                                    color = p.primaryText,
                                 )
                             }
                             is VoiceOverlayState.Error -> {
                                 Text(
                                     text = state.message,
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = MimoreColors.InkPrimary,
+                                    color = p.primaryText,
                                 )
                             }
                             VoiceOverlayState.Hidden -> Unit
@@ -348,7 +344,6 @@ fun VoiceAssistantSheet(
                     }
                 }
 
-                // Bottom Action Controls: Keyboard / Mic retry / Mute speaking
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -359,33 +354,33 @@ fun VoiceAssistantSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (state is VoiceOverlayState.Listening && state.keyboardMode) {
-                            SheetActionPill(
+                            SheetActionChip(
                                 label = "Voice",
                                 onClick = onRestartVoice,
-                                leading = { MicOutlineIcon(tint = MimoreColors.InkPrimary, size = 15.dp) },
+                                leading = { MicOutlineIcon(tint = p.primaryText, size = 15.dp) },
                             )
                         } else if (state !is VoiceOverlayState.WaitingUnlock) {
-                            SheetActionPill(
-                                label = "Keyboard",
+                            SheetActionChip(
+                                label = "Type",
                                 onClick = onSwitchKeyboard,
-                                leading = { KeyboardOutlineIcon(tint = MimoreColors.InkPrimary, size = 15.dp) },
+                                leading = { KeyboardOutlineIcon(tint = p.primaryText, size = 15.dp) },
                             )
                         }
 
                         if (state is VoiceOverlayState.SpeakingResult || state is VoiceOverlayState.Error) {
-                            SheetActionPill(
+                            SheetActionChip(
                                 label = "Ask again",
                                 onClick = onRestartVoice,
-                                leading = { MicOutlineIcon(tint = MimoreColors.InkPrimary, size = 15.dp) },
+                                leading = { MicOutlineIcon(tint = p.primaryText, size = 15.dp) },
                             )
                         }
                     }
 
                     if (state is VoiceOverlayState.SpeakingResult && state.isSpeaking) {
-                        SheetActionPill(
-                            label = "Stop voice",
+                        SheetActionChip(
+                            label = "Mute",
                             onClick = onMuteSpeak,
-                            leading = { MuteSpeakerIcon(tint = MimoreColors.InkPrimary, size = 15.dp) },
+                            leading = { MuteSpeakerIcon(tint = p.primaryText, size = 15.dp) },
                         )
                     }
                 }
@@ -399,16 +394,17 @@ fun InkEqualizerBars(
     amplitudeNorm: Float,
     modifier: Modifier = Modifier,
 ) {
+    val p = MimoreTheme.palette
     val clamped = amplitudeNorm.coerceIn(0f, 1f)
     val weights = listOf(0.55f, 0.90f, 1.00f, 0.85f, 0.60f)
 
     Row(
-        modifier = modifier.height(22.dp),
+        modifier = modifier.height(20.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         weights.forEachIndexed { idx, w ->
-            val targetHeight = (5f + clamped * 16f * w).dp
+            val targetHeight = (4f + clamped * 15f * w).dp
             val animHeight by animateDpAsState(
                 targetValue = targetHeight,
                 animationSpec = tween(durationMillis = 90),
@@ -416,27 +412,28 @@ fun InkEqualizerBars(
             )
             Box(
                 modifier = Modifier
-                    .width(3.dp)
+                    .width(2.5.dp)
                     .height(animHeight)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(MimoreColors.InkPrimary),
+                    .background(p.primaryText),
             )
         }
     }
 }
 
 @Composable
-private fun SheetActionPill(
+private fun SheetActionChip(
     label: String,
     onClick: () -> Unit,
     leading: @Composable () -> Unit,
 ) {
+    val p = MimoreTheme.palette
     val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
-            .springyPressScale(interaction, pressedScale = 0.94f)
-            .clip(RoundedCornerShape(100.dp))
-            .background(MimoreColors.SurfaceWell)
+            .springyPressScale(interaction, pressedScale = 0.95f)
+            .clip(RoundedCornerShape(MimoreSpacing.chipRadius))
+            .background(p.secondaryBackground)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -445,8 +442,8 @@ private fun SheetActionPill(
         leading()
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MimoreColors.InkPrimary,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = p.primaryText,
         )
     }
 }

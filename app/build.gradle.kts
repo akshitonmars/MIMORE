@@ -31,18 +31,36 @@ android {
         applicationId = "com.mimore.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.3.3"
+        versionCode = 8
+        versionName = "0.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         val backendUrl = resolveConfigValue("mimore.backend.url", "MIMORE_BACKEND_URL")
             .ifEmpty { "https://backend-xi-three-47.vercel.app" }
+        val supabaseUrl = resolveConfigValue("supabase.url", "SUPABASE_URL")
+        val supabaseAnonKey = resolveConfigValue("supabase.anon.key", "SUPABASE_ANON_KEY")
+        val googleWebClientId = resolveConfigValue("google.web.client.id", "GOOGLE_WEB_CLIENT_ID")
 
         buildConfigField(
             "String",
             "MIMORE_BACKEND_URL",
             "\"$backendUrl\"",
+        )
+        buildConfigField(
+            "String",
+            "SUPABASE_URL",
+            "\"$supabaseUrl\"",
+        )
+        buildConfigField(
+            "String",
+            "SUPABASE_ANON_KEY",
+            "\"$supabaseAnonKey\"",
+        )
+        buildConfigField(
+            "String",
+            "GOOGLE_WEB_CLIENT_ID",
+            "\"$googleWebClientId\"",
         )
     }
 
