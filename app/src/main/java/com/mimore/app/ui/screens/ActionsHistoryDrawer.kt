@@ -45,6 +45,7 @@ import com.mimore.app.ui.components.MimoreSlidersIcon
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreTextField
 import com.mimore.app.ui.theme.MimoreTheme
+import com.mimore.app.ui.theme.NewsreaderFontFamily
 import com.mimore.app.ui.viewmodel.TaskSessionUi
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -95,10 +96,12 @@ fun ActionsHistoryDrawer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                MimorePorcupineMark(size = 20.dp, tint = p.primaryText)
+                MimorePorcupineMark(size = 22.dp, tint = p.accent)
                 Text(
-                    text = "History",
-                    style = MaterialTheme.typography.titleLarge,
+                    text = "Mimore",
+                    fontFamily = NewsreaderFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.headlineMedium,
                     color = p.primaryText,
                 )
             }
@@ -108,16 +111,17 @@ fun ActionsHistoryDrawer(
             Surface(
                 color = p.surface,
                 shape = RoundedCornerShape(MimoreSpacing.fieldRadius),
+                shadowElevation = if (p.isDark) 0.dp else 1.5.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onNewCommand),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    MimorePlusIcon(tint = p.primaryText, size = 16.dp)
+                    MimorePlusIcon(tint = p.accent, size = 16.dp)
                     Text(
                         text = "New command",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
@@ -193,28 +197,32 @@ fun ActionsHistoryDrawer(
             HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
             Spacer(Modifier.height(6.dp))
 
-            Row(
+            Surface(
+                color = p.accentSubtle,
+                shape = RoundedCornerShape(MimoreSpacing.fieldRadius),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(MimoreSpacing.fieldRadius))
-                    .clickable(onClick = onOpenPro)
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .clickable(onClick = onOpenPro),
             ) {
-                Column {
-                    Text(
-                        text = "Mimore Pro",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = p.primaryText,
-                    )
-                    Text(
-                        text = if (preferences.proWaitlistJoined) "On waitlist" else "Join waitlist",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.mutedText,
-                    )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text(
+                            text = "Mimore Pro",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = p.primaryText,
+                        )
+                        Text(
+                            text = if (preferences.proWaitlistJoined) "On waitlist" else "Join waitlist",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.accent,
+                        )
+                    }
+                    ChevronRightIcon(tint = p.accent, size = 13.dp)
                 }
-                ChevronRightIcon(tint = p.mutedText, size = 13.dp)
             }
 
             Row(

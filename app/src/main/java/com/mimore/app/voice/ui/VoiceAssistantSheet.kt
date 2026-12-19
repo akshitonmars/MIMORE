@@ -156,7 +156,7 @@ fun VoiceAssistantSheet(
                         }
                         MimorePorcupineMark(
                             size = 22.dp,
-                            tint = p.primaryText,
+                            tint = p.accent,
                             modifier = Modifier.graphicsLayer {
                                 scaleX = markScale
                                 scaleY = markScale

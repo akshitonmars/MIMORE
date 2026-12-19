@@ -119,7 +119,7 @@ fun VoiceOnboardingScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                MimorePorcupineMark(size = 20.dp, tint = p.primaryText)
+                MimorePorcupineMark(size = 20.dp, tint = p.accent)
                 Text(
                     text = "${pagerState.currentPage + 1} of 4",
                     style = MaterialTheme.typography.labelSmall,

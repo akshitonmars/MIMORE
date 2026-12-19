@@ -21,11 +21,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
@@ -37,7 +37,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -200,8 +204,12 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                @OptIn(ExperimentalLayoutApi::class)
-                val imeOpen = WindowInsets.isImeVisible
+                val density = LocalDensity.current
+                val imeBottomPx = WindowInsets.ime.getBottom(density)
+                val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+                val dockSpacePx = navBottomPx + with(density) { 70.dp.roundToPx() }
+                val effectiveBottomDp = with(density) { maxOf(dockSpacePx, imeBottomPx).toDp() }
+                val dockFade = (1f - (imeBottomPx.toFloat() / dockSpacePx.coerceAtLeast(1))).coerceIn(0f, 1f)
                 val currentStepCount = (agentState as? AgentRuntimeState.Running)?.step ?: 0
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -242,113 +250,118 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .statusBarsPadding()
-                                .imePadding(),
-                        ) {
-                            AnimatedContent(
-                                targetState = activeTab,
-                                transitionSpec = {
-                                    if (reducedMotion) {
-                                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                                    } else {
-                                        val forward = targetState.ordinal >= initialState.ordinal
-                                        (fadeIn(tween(190)) + slideInHorizontally(tween(210)) {
-                                            if (forward) it / 20 else -it / 20
-                                        }).togetherWith(
-                                            fadeOut(tween(140)) + slideOutHorizontally(tween(170)) {
-                                                if (forward) -it / 28 else it / 28
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .statusBarsPadding()
+                                    .padding(bottom = effectiveBottomDp),
+                            ) {
+                                AnimatedContent(
+                                    targetState = activeTab,
+                                    transitionSpec = {
+                                        if (reducedMotion) {
+                                            fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                                        } else {
+                                            val forward = targetState.ordinal >= initialState.ordinal
+                                            (fadeIn(tween(190)) + slideInHorizontally(tween(210)) {
+                                                if (forward) it / 20 else -it / 20
+                                            }).togetherWith(
+                                                fadeOut(tween(140)) + slideOutHorizontally(tween(170)) {
+                                                    if (forward) -it / 28 else it / 28
+                                                },
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    label = "main_tab_content",
+                                ) { tab ->
+                                    when (tab) {
+                                        MimoreTab.COMMANDS -> CommandScreen(
+                                            goalInput = goalInput,
+                                            agentState = agentState,
+                                            preferences = preferences,
+                                            recentSessions = taskSessions,
+                                            usageSnapshot = usageSnapshot,
+                                            usageLimitNotice = usageLimitNotice,
+                                            onGoalChange = viewModel::updateGoalInput,
+                                            onToggleMemory = viewModel::toggleLibraryCapture,
+                                            onRunGoal = viewModel::runGoal,
+                                            onKillSwitch = viewModel::triggerKillSwitch,
+                                            onConfirmLevel3 = viewModel::confirmLevel3,
+                                            onDismissResult = viewModel::dismissAgentResult,
+                                            onOpenSummaryTarget = viewModel::openSummaryTarget,
+                                            onSaveToLibrary = viewModel::saveSummaryToLibrary,
+                                            onOpenHistoryDrawer = { scope.launch { drawerState.open() } },
+                                            onOpenTaskDetail = { selectedTaskDetail = it },
+                                            onOpenProfile = { pushSubpage(MimoreSubpage.PROFILE) },
+                                            onOpenUsage = {
+                                                viewModel.refreshUsage()
+                                                pushSubpage(MimoreSubpage.USAGE)
+                                            },
+                                            onOpenPro = {
+                                                viewModel.refreshProWaitlistStatus()
+                                                pushSubpage(MimoreSubpage.PRO)
+                                            },
+                                            onDismissProBanner = viewModel::dismissProBanner,
+                                            onDismissUsageLimit = viewModel::dismissUsageLimitNotice,
+                                            onOpenVoiceAssist = viewModel::openAssistSheet,
+                                        )
+                                        MimoreTab.LIBRARY -> LibraryScreen(
+                                            items = libraryItems,
+                                            preferences = preferences,
+                                            onToggleLibraryCapture = viewModel::toggleLibraryCapture,
+                                            onAddManualNote = viewModel::addManualLibraryNote,
+                                            onDeleteItem = viewModel::deleteLibraryItem,
+                                            onClearAll = viewModel::clearLibrary,
+                                            memories = memories,
+                                            onApproveMemory = viewModel::approveMemory,
+                                            onRejectMemory = viewModel::rejectMemory,
+                                            onUpdateMemory = viewModel::updateMemory,
+                                            onDeleteMemory = viewModel::deleteMemory,
+                                        )
+                                        MimoreTab.PRIVACY -> PrivacyScreen(
+                                            permissions = permissions,
+                                            preferences = preferences,
+                                            oemHint = viewModel.oemRestrictedHint,
+                                            onRequestAccessibility = viewModel::requestAccessibilitySetup,
+                                            onOpenAppInfo = viewModel::openAppInfoSettings,
+                                            onOpenOverlay = viewModel::openOverlaySettings,
+                                            onOpenNotificationListener = viewModel::openNotificationListenerSettings,
+                                            onPickSafFolder = { safLauncher.launch(null) },
+                                            onRequestDefaultAssistant = {
+                                                runCatching { assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent()) }
+                                            },
+                                            onRefreshPermissions = viewModel::refreshPermissions,
+                                            onUpdatePreferences = viewModel::updatePreferences,
+                                            onClearHistory = viewModel::clearLogs,
+                                            onClearLibrary = viewModel::clearLibrary,
+                                            onDeleteVoiceprint = viewModel::deleteVoiceprint,
+                                            onOpenAccount = {
+                                                if (preferences.isSignedIn) {
+                                                    pushSubpage(MimoreSubpage.PROFILE)
+                                                } else {
+                                                    viewModel.clearAuthMessages()
+                                                    pushSubpage(MimoreSubpage.AUTH)
+                                                }
                                             },
                                         )
                                     }
-                                },
-                                modifier = Modifier.weight(1f),
-                                label = "main_tab_content",
-                            ) { tab ->
-                                when (tab) {
-                                    MimoreTab.COMMANDS -> CommandScreen(
-                                        goalInput = goalInput,
-                                        agentState = agentState,
-                                        preferences = preferences,
-                                        recentSessions = taskSessions,
-                                        usageSnapshot = usageSnapshot,
-                                        usageLimitNotice = usageLimitNotice,
-                                        onGoalChange = viewModel::updateGoalInput,
-                                        onToggleMemory = viewModel::toggleLibraryCapture,
-                                        onRunGoal = viewModel::runGoal,
-                                        onKillSwitch = viewModel::triggerKillSwitch,
-                                        onConfirmLevel3 = viewModel::confirmLevel3,
-                                        onDismissResult = viewModel::dismissAgentResult,
-                                        onOpenSummaryTarget = viewModel::openSummaryTarget,
-                                        onSaveToLibrary = viewModel::saveSummaryToLibrary,
-                                        onOpenHistoryDrawer = { scope.launch { drawerState.open() } },
-                                        onOpenTaskDetail = { selectedTaskDetail = it },
-                                        onOpenProfile = { pushSubpage(MimoreSubpage.PROFILE) },
-                                        onOpenUsage = {
-                                            viewModel.refreshUsage()
-                                            pushSubpage(MimoreSubpage.USAGE)
-                                        },
-                                        onOpenPro = {
-                                            viewModel.refreshProWaitlistStatus()
-                                            pushSubpage(MimoreSubpage.PRO)
-                                        },
-                                        onDismissProBanner = viewModel::dismissProBanner,
-                                        onDismissUsageLimit = viewModel::dismissUsageLimitNotice,
-                                        onOpenVoiceAssist = viewModel::openAssistSheet,
-                                    )
-                                    MimoreTab.LIBRARY -> LibraryScreen(
-                                        items = libraryItems,
-                                        preferences = preferences,
-                                        onToggleLibraryCapture = viewModel::toggleLibraryCapture,
-                                        onAddManualNote = viewModel::addManualLibraryNote,
-                                        onDeleteItem = viewModel::deleteLibraryItem,
-                                        onClearAll = viewModel::clearLibrary,
-                                        memories = memories,
-                                        onApproveMemory = viewModel::approveMemory,
-                                        onRejectMemory = viewModel::rejectMemory,
-                                        onUpdateMemory = viewModel::updateMemory,
-                                        onDeleteMemory = viewModel::deleteMemory,
-                                    )
-                                    MimoreTab.PRIVACY -> PrivacyScreen(
-                                        permissions = permissions,
-                                        preferences = preferences,
-                                        oemHint = viewModel.oemRestrictedHint,
-                                        onRequestAccessibility = viewModel::requestAccessibilitySetup,
-                                        onOpenAppInfo = viewModel::openAppInfoSettings,
-                                        onOpenOverlay = viewModel::openOverlaySettings,
-                                        onOpenNotificationListener = viewModel::openNotificationListenerSettings,
-                                        onPickSafFolder = { safLauncher.launch(null) },
-                                        onRequestDefaultAssistant = {
-                                            runCatching { assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent()) }
-                                        },
-                                        onRefreshPermissions = viewModel::refreshPermissions,
-                                        onUpdatePreferences = viewModel::updatePreferences,
-                                        onClearHistory = viewModel::clearLogs,
-                                        onClearLibrary = viewModel::clearLibrary,
-                                        onDeleteVoiceprint = viewModel::deleteVoiceprint,
-                                        onOpenAccount = {
-                                            if (preferences.isSignedIn) {
-                                                pushSubpage(MimoreSubpage.PROFILE)
-                                            } else {
-                                                viewModel.clearAuthMessages()
-                                                pushSubpage(MimoreSubpage.AUTH)
-                                            }
-                                        },
-                                    )
                                 }
                             }
 
-                            // Compact icon-only bottom navigation (hides smoothly while typing on keyboard)
-                            AnimatedVisibility(
-                                visible = !imeOpen,
-                                enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
-                                exit = fadeOut(tween(100)) + slideOutVertically(tween(120)) { it / 2 },
-                            ) {
+                            // Floating pill dock overlaid outside the IME inset column so
+                            // keyboard animation tracks 1:1 with zero height jump or flicker.
+                            if (dockFade > 0.01f) {
                                 MimoreIconBottomNav(
                                     activeTab = activeTab,
                                     onSelectTab = { activeTab = it },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .graphicsLayer {
+                                            alpha = dockFade
+                                            translationY = imeBottomPx * 0.35f
+                                        },
                                 )
                             }
                         }

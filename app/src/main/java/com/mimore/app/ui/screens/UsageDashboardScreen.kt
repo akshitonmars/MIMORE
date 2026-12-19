@@ -32,6 +32,7 @@ import com.mimore.app.ui.components.MimoreSettingsGroup
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreStatusBadge
 import com.mimore.app.ui.components.MimoreSubpageHeader
+import com.mimore.app.ui.components.MimoreSurfaceCard
 import com.mimore.app.ui.components.MimoreUsageProgressBar
 import com.mimore.app.ui.theme.MimoreTheme
 
@@ -107,55 +108,54 @@ fun UsageDashboardScreen(
                 )
             }
 
-            // Hairline-separated quota bars (no stacked boxes)
-            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+            // Tactile quota cards
+            MimoreSurfaceCard {
+                Column {
+                    QuotaRow(
+                        title = "Daily tasks",
+                        counter = "${usageSnapshot.dailyUsed} / ${usageSnapshot.dailyLimit}",
+                        progress = usageSnapshot.dailyUsed.toFloat() / usageSnapshot.dailyLimit.coerceAtLeast(1),
+                        note = if (usageSnapshot.limitReason == LimitReason.DAILY_LIMIT) {
+                            "Limit reached. Resets at midnight ($resetTime)."
+                        } else {
+                            "${usageSnapshot.dailyRemaining} left · resets at $resetTime. Retries don't count."
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
 
-                QuotaRow(
-                    title = "Daily tasks",
-                    counter = "${usageSnapshot.dailyUsed} / ${usageSnapshot.dailyLimit}",
-                    progress = usageSnapshot.dailyUsed.toFloat() / usageSnapshot.dailyLimit.coerceAtLeast(1),
-                    note = if (usageSnapshot.limitReason == LimitReason.DAILY_LIMIT) {
-                        "Limit reached. Resets at midnight ($resetTime)."
-                    } else {
-                        "${usageSnapshot.dailyRemaining} left · resets at $resetTime. Retries don't count."
-                    },
-                )
-                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+                    QuotaRow(
+                        title = "Rolling hour",
+                        counter = "${usageSnapshot.hourlyUsed} / ${usageSnapshot.hourlyLimit}",
+                        progress = usageSnapshot.hourlyUsed.toFloat() / usageSnapshot.hourlyLimit.coerceAtLeast(1),
+                        note = if (usageSnapshot.limitReason == LimitReason.HOURLY_LIMIT && nextEligibleTime != null) {
+                            "Next task unlocks at $nextEligibleTime."
+                        } else {
+                            "Measured over the last 60 minutes."
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
 
-                QuotaRow(
-                    title = "Rolling hour",
-                    counter = "${usageSnapshot.hourlyUsed} / ${usageSnapshot.hourlyLimit}",
-                    progress = usageSnapshot.hourlyUsed.toFloat() / usageSnapshot.hourlyLimit.coerceAtLeast(1),
-                    note = if (usageSnapshot.limitReason == LimitReason.HOURLY_LIMIT && nextEligibleTime != null) {
-                        "Next task unlocks at $nextEligibleTime."
-                    } else {
-                        "Measured over the last 60 minutes."
-                    },
-                )
-                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-
-                QuotaRow(
-                    title = "Steps per task",
-                    counter = if (currentTaskStepsUsed > 0) {
-                        "$currentTaskStepsUsed / ${usageSnapshot.maxStepsPerTask}"
-                    } else {
-                        "Max ${usageSnapshot.maxStepsPerTask}"
-                    },
-                    progress = if (currentTaskStepsUsed > 0) {
-                        currentTaskStepsUsed.toFloat() / usageSnapshot.maxStepsPerTask.coerceAtLeast(1)
-                    } else {
-                        null
-                    },
-                    note = "Individual screen actions inside one task.",
-                )
-                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+                    QuotaRow(
+                        title = "Steps per task",
+                        counter = if (currentTaskStepsUsed > 0) {
+                            "$currentTaskStepsUsed / ${usageSnapshot.maxStepsPerTask}"
+                        } else {
+                            "Max ${usageSnapshot.maxStepsPerTask}"
+                        },
+                        progress = if (currentTaskStepsUsed > 0) {
+                            currentTaskStepsUsed.toFloat() / usageSnapshot.maxStepsPerTask.coerceAtLeast(1)
+                        } else {
+                            null
+                        },
+                        note = "Individual screen actions inside one task.",
+                    )
+                }
             }
 
-            // Single horizontal summary row without box-soup
+            // Tactile summary strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SummaryStat(label = "This month", value = "${usageSnapshot.monthlyTasks}", modifier = Modifier.weight(1f))
                 SummaryStat(label = "Completed", value = "${usageSnapshot.completedTasks}", modifier = Modifier.weight(1f))
@@ -272,19 +272,22 @@ private fun SummaryStat(
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.headlineLarge,
-            color = p.primaryText,
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = p.mutedText,
-        )
+    MimoreSurfaceCard(modifier = modifier, subtle = true) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineLarge,
+                color = p.primaryText,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = p.mutedText,
+            )
+        }
     }
 }

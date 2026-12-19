@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +46,7 @@ import com.mimore.app.data.db.TaskLogEntity
 import com.mimore.app.ui.components.MimoreEmptyState
 import com.mimore.app.ui.components.MimorePulseDot
 import com.mimore.app.ui.components.MimoreSpacing
+import com.mimore.app.ui.components.MimoreSurfaceCard
 import com.mimore.app.ui.theme.MimoreMonoIndexStyle
 import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.viewmodel.TaskSessionUi
@@ -74,17 +75,17 @@ fun ActionsScreen(
     }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 28.dp),
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = MimoreSpacing.screenMargin),
+        contentPadding = PaddingValues(top = 18.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = MimoreSpacing.screenMargin)
-                    .padding(top = 18.dp, bottom = 12.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
             ) {
                 Text(
                     text = "Actions",
@@ -93,7 +94,7 @@ fun ActionsScreen(
                 )
                 if (sessions.isNotEmpty()) {
                     Text(
-                        text = "Clear",
+                        text = "Clear all",
                         style = MaterialTheme.typography.labelMedium,
                         color = p.mutedText,
                         modifier = Modifier
@@ -105,64 +106,56 @@ fun ActionsScreen(
         }
 
         item {
-            Column {
-                Row(
-                    modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                ) {
-                    listOf("All", "Completed", "Stopped").forEach { tab ->
-                        val active = filter == tab
-                        val labelColor by animateColorAsState(
-                            targetValue = if (active) p.primaryText else p.mutedText,
-                            animationSpec = tween(160),
-                            label = "actions_tab_color",
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                listOf("All", "Completed", "Stopped").forEach { tab ->
+                    val active = filter == tab
+                    val labelColor by animateColorAsState(
+                        targetValue = if (active) p.primaryText else p.mutedText,
+                        animationSpec = tween(160),
+                        label = "actions_tab_color",
+                    )
+                    val barWidth by animateDpAsState(
+                        targetValue = if (active) 22.dp else 0.dp,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        label = "actions_tab_bar",
+                    )
+                    Column(
+                        modifier = Modifier
+                            .clickable { filter = tab }
+                            .padding(top = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = tab,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = labelColor,
                         )
-                        val barWidth by animateDpAsState(
-                            targetValue = if (active) 20.dp else 0.dp,
-                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                            label = "actions_tab_bar",
-                        )
-                        Column(
+                        Spacer(Modifier.height(5.dp))
+                        Box(
                             modifier = Modifier
-                                .clickable { filter = tab }
-                                .padding(top = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = tab,
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                                color = labelColor,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(barWidth)
-                                    .height(2.dp)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(p.primaryText),
-                            )
-                        }
+                                .width(barWidth)
+                                .height(2.5.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(p.accent),
+                        )
                     }
                 }
-                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
             }
         }
 
         if (filtered.isEmpty()) {
             item {
-                Box(modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin)) {
-                    MimoreEmptyState(
-                        title = "No activity yet",
-                        description = "Tasks you run will appear here with step details.",
-                    )
-                }
+                MimoreEmptyState(
+                    title = "No activity yet",
+                    description = "Tasks you run will appear here with step details.",
+                )
             }
         } else {
-            itemsIndexed(filtered, key = { _, it -> it.taskId }) { idx, session ->
+            items(filtered, key = { it.taskId }) { session ->
                 val isExpanded = expandedTaskId == session.taskId
-                ActionSessionRow(
+                ActionSessionCard(
                     session = session,
                     expanded = isExpanded,
                     onToggleExpand = {
@@ -170,20 +163,13 @@ fun ActionsScreen(
                     },
                     modifier = Modifier.animateItem(),
                 )
-                if (idx < filtered.lastIndex) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin),
-                        thickness = 0.6.dp,
-                        color = p.hairline,
-                    )
-                }
             }
         }
     }
 }
 
 @Composable
-private fun ActionSessionRow(
+private fun ActionSessionCard(
     session: TaskSessionUi,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
@@ -200,83 +186,81 @@ private fun ActionSessionRow(
         else -> "Failed"
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
-            .clickable(onClick = onToggleExpand)
-            .padding(horizontal = MimoreSpacing.screenMargin, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    MimoreSurfaceCard(
+        modifier = modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
+        onClick = onToggleExpand,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (session.status == "RUNNING") {
-                    MimorePulseDot(active = true, color = p.success)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (session.status == "RUNNING") {
+                        MimorePulseDot(active = true, color = p.accent)
+                    }
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (session.status == "COMPLETED" || session.status == "RUNNING") {
+                            p.success
+                        } else {
+                            p.secondaryText
+                        },
+                    )
                 }
                 Text(
-                    text = statusLabel,
+                    text = "$timeText · ${session.steps.size} steps",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (session.status == "COMPLETED" || session.status == "RUNNING") {
-                        p.success
-                    } else {
-                        p.secondaryText
-                    },
+                    color = p.mutedText,
                 )
             }
-            Text(
-                text = "$timeText · ${session.steps.size} steps",
-                style = MaterialTheme.typography.labelSmall,
-                color = p.mutedText,
-            )
-        }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = session.goal,
-                style = MaterialTheme.typography.titleMedium,
-                color = p.primaryText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 10.dp),
-            )
-            Text(
-                text = if (expanded) "Hide" else "Steps",
-                style = MaterialTheme.typography.labelMedium,
-                color = p.secondaryText,
-            )
-        }
-
-        AnimatedVisibility(
-            visible = expanded && session.steps.isNotEmpty(),
-            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
-            exit = shrinkVertically(tween(160)) + fadeOut(tween(130)),
-        ) {
-            Surface(
-                color = p.surface,
-                shape = RoundedCornerShape(MimoreSpacing.fieldRadius),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                Text(
+                    text = session.goal,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.primaryText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                )
+                Text(
+                    text = if (expanded) "Hide" else "Steps",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.accent,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded && session.steps.isNotEmpty(),
+                enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(130)),
+            ) {
+                Surface(
+                    color = p.secondaryBackground,
+                    shape = RoundedCornerShape(MimoreSpacing.fieldRadius),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
                 ) {
-                    session.steps.forEachIndexed { idx, step ->
-                        CleanStepRow(step = step, isLast = idx == session.steps.lastIndex)
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        session.steps.forEachIndexed { idx, step ->
+                            CleanStepRow(step = step, isLast = idx == session.steps.lastIndex)
+                        }
                     }
                 }
             }
@@ -306,7 +290,7 @@ private fun CleanStepRow(
             Text(
                 text = stepIndex,
                 style = MimoreMonoIndexStyle,
-                color = p.mutedText,
+                color = p.accent,
             )
             Text(
                 text = shortTitle,
@@ -327,7 +311,7 @@ private fun CleanStepRow(
             Text(
                 text = if (showDetails) "Hide details" else "Details",
                 style = MaterialTheme.typography.labelSmall,
-                color = p.secondaryText,
+                color = p.accent,
                 modifier = Modifier
                     .padding(start = 26.dp)
                     .clickable { showDetails = !showDetails }

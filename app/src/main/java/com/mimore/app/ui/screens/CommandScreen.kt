@@ -53,8 +53,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mimore.app.brain.AgentRuntimeState
 import com.mimore.app.brain.SummaryCard
 import com.mimore.app.data.prefs.AppPreferencesState
@@ -65,33 +67,43 @@ import com.mimore.app.ui.components.MicOutlineIcon
 import com.mimore.app.ui.components.MimoreAvatar
 import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreBreathingDot
+import com.mimore.app.ui.components.MimoreClockIcon
+import com.mimore.app.ui.components.MimoreFolderIcon
+import com.mimore.app.ui.components.MimoreImageIcon
 import com.mimore.app.ui.components.MimoreMenuHistoryIcon
+import com.mimore.app.ui.components.MimorePinIcon
 import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimorePrimaryButton
 import com.mimore.app.ui.components.MimorePromoBanner
+import com.mimore.app.ui.components.MimoreSearchIcon
 import com.mimore.app.ui.components.MimoreSecondaryButton
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreStatusBadge
+import com.mimore.app.ui.components.MimoreTagIcon
+import com.mimore.app.ui.components.NorthEastArrowIcon
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
+import com.mimore.app.ui.theme.NewsreaderFontFamily
 import com.mimore.app.ui.viewmodel.TaskSessionUi
 import com.mimore.app.ui.viewmodel.UsageLimitNotice
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-private data class SuggestedCommand(
+private data class SuggestedActionItem(
     val label: String,
     val prompt: String,
+    val kind: String,
 )
 
-private val SUGGESTED_COMMANDS = listOf(
-    SuggestedCommand("Find train ticket PDF", "Find my latest train tickets PDF in Downloads"),
-    SuggestedCommand("Compare bread prices", "Compare bread prices on Blinkit and Zepto without ordering"),
-    SuggestedCommand("List recent receipts", "Find recent receipts in Downloads and list them for me"),
-    SuggestedCommand("Share latest photo", "Open Gallery and help me share my latest photo on WhatsApp"),
-    SuggestedCommand("Nearby coffee shops", "Open Google Maps and find coffee shops nearby"),
+private val SUGGESTED_ACTIONS = listOf(
+    SuggestedActionItem("Find a file", "Find my latest train tickets PDF in Downloads", "search"),
+    SuggestedActionItem("Compare prices", "Compare bread prices on Blinkit and Zepto without ordering", "price"),
+    SuggestedActionItem("Recent receipts", "Find recent receipts in Downloads and list them for me", "folder"),
+    SuggestedActionItem("Share a photo", "Open Gallery and help me share my latest photo on WhatsApp", "image"),
+    SuggestedActionItem("Nearby coffee", "Open Google Maps and find coffee shops nearby", "pin"),
 )
 
 @Composable
@@ -135,7 +147,17 @@ fun CommandScreen(
     val visibleRecents = remember(recentSessions) {
         recentSessions
             .filter { !it.goal.startsWith("VIP Notification", ignoreCase = true) }
-            .take(4)
+            .take(3)
+    }
+
+    val heroGreeting = remember {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        when (hour) {
+            in 5..11 -> "Good morning."
+            in 12..16 -> "Good afternoon."
+            in 17..21 -> "Good evening."
+            else -> "Up late?"
+        }
     }
 
     Column(
@@ -148,109 +170,127 @@ fun CommandScreen(
                 if (isComposerFocused) focusManager.clearFocus()
             },
     ) {
-        // Top bar — brand mark left-aligned, history & avatar right-aligned
-        Row(
+        // Balanced top bar with mathematically centred Newsreader wordmark
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp)
-                .padding(start = MimoreSpacing.screenMargin, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            val menuInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .semantics { contentDescription = "Open history" }
+                    .springyPressScale(menuInteraction, pressedScale = 0.90f)
+                    .clickable(
+                        interactionSource = menuInteraction,
+                        indication = null,
+                        onClick = onOpenHistoryDrawer,
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
-                MimorePorcupineMark(size = 22.dp, tint = p.primaryText)
-                Text(
-                    text = "Mimore",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = p.primaryText,
-                )
+                MimoreMenuHistoryIcon(tint = p.primaryText, size = 20.dp)
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val menuInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .semantics { contentDescription = "Open history" }
-                        .springyPressScale(menuInteraction, pressedScale = 0.90f)
-                        .clickable(
-                            interactionSource = menuInteraction,
-                            indication = null,
-                            onClick = onOpenHistoryDrawer,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MimoreMenuHistoryIcon(tint = p.secondaryText, size = 20.dp)
-                }
+            Text(
+                text = "Mimore",
+                fontFamily = NewsreaderFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 24.sp,
+                letterSpacing = (-0.4).sp,
+                color = p.primaryText,
+                modifier = Modifier.align(Alignment.Center),
+            )
 
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .semantics { contentDescription = "Open profile" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MimoreAvatar(
-                        displayName = preferences.effectiveDisplayName,
-                        photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
-                        size = 30.dp,
-                        onClick = onOpenProfile,
-                    )
-                }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(44.dp)
+                    .semantics { contentDescription = "Open profile" },
+                contentAlignment = Alignment.Center,
+            ) {
+                MimoreAvatar(
+                    displayName = preferences.effectiveDisplayName,
+                    photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
+                    size = 33.dp,
+                    onClick = onOpenProfile,
+                )
             }
         }
 
-        // Main scrollable workspace
+        // Main scrollable workspace — layout stays stable on focus so IME glides smoothly
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
         ) {
-            // Left-aligned quiet header — no eyebrow, no fluffy subtitle
-            AnimatedVisibility(
-                visible = !isComposerFocused || agentState is AgentRuntimeState.Idle,
-                enter = fadeIn(tween(180)) + expandVertically(tween(180)),
-                exit = fadeOut(tween(120)) + shrinkVertically(tween(120)),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = MimoreSpacing.screenMargin)
-                        .padding(top = if (isComposerFocused) 8.dp else 20.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = "What should I do?",
-                        style = MaterialTheme.typography.displaySmall,
-                        color = p.primaryText,
-                    )
+            Spacer(modifier = Modifier.weight(0.65f).height(20.dp))
 
-                    if (
-                        !preferences.proBannerDismissed &&
-                        !isComposerFocused &&
-                        agentState is AgentRuntimeState.Idle &&
-                        usageLimitNotice == null
-                    ) {
-                        MimorePromoBanner(
-                            title = "Mimore Pro waitlist is open",
-                            subtitle = "Higher hourly and daily task limits when it launches.",
-                            ctaLabel = "View",
-                            onExplore = onOpenPro,
-                            onDismiss = onDismissProBanner,
-                        )
-                    }
+            // Calm centred hero with orange porcupine mark (no circle behind logo)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = MimoreSpacing.screenMargin)
+                    .padding(vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                MimorePorcupineMark(
+                    size = 44.dp,
+                    tint = p.accent,
+                )
+
+                Text(
+                    text = heroGreeting,
+                    fontFamily = NewsreaderFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 34.sp,
+                    lineHeight = 40.sp,
+                    letterSpacing = (-0.6).sp,
+                    color = p.primaryText,
+                    textAlign = TextAlign.Center,
+                )
+
+                Text(
+                    text = "What should we handle on your phone?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = p.secondaryText,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            // Quiet tactile Pro waitlist notice
+            AnimatedVisibility(
+                visible = !preferences.proBannerDismissed &&
+                    agentState is AgentRuntimeState.Idle &&
+                    usageLimitNotice == null,
+                enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+                exit = fadeOut(tween(140)) + shrinkVertically(tween(140)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = MimoreSpacing.screenMargin)
+                        .padding(top = 8.dp, bottom = 10.dp),
+                ) {
+                    MimorePromoBanner(
+                        title = "Mimore Pro waitlist is open",
+                        subtitle = "Higher hourly and daily task limits when it launches.",
+                        ctaLabel = "Join",
+                        onExplore = onOpenPro,
+                        onDismiss = onDismissProBanner,
+                    )
                 }
             }
 
             // Usage limit banner
             AnimatedVisibility(
                 visible = usageLimitNotice != null,
-                enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-                exit = fadeOut(tween(140)) + shrinkVertically(tween(160)),
+                enter = fadeIn(tween(200)) + expandVertically(tween(200)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(160)),
             ) {
                 val notice = usageLimitNotice
                 if (notice != null) {
@@ -294,7 +334,7 @@ fun CommandScreen(
                                 Text(
                                     text = if (resetTimeText != null) "Usage · next at $resetTimeText" else "View usage",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = p.primaryText,
+                                    color = p.accent,
                                     modifier = Modifier
                                         .clickable(onClick = onOpenUsage)
                                         .padding(vertical = 2.dp),
@@ -316,7 +356,7 @@ fun CommandScreen(
             // Cancelled notice
             AnimatedVisibility(
                 visible = agentState is AgentRuntimeState.Cancelled,
-                enter = fadeIn(tween(160)) + expandVertically(tween(180)),
+                enter = fadeIn(tween(180)) + expandVertically(tween(180)),
                 exit = fadeOut(tween(140)) + shrinkVertically(tween(160)),
             ) {
                 val msg = (agentState as? AgentRuntimeState.Cancelled)?.message.orEmpty()
@@ -336,10 +376,10 @@ fun CommandScreen(
                 }
             }
 
-            // Live task execution / result surface
+            // Live execution / result card
             AnimatedVisibility(
                 visible = agentState !is AgentRuntimeState.Idle && agentState !is AgentRuntimeState.Cancelled,
-                enter = fadeIn(tween(200)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
+                enter = fadeIn(tween(220)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
                 exit = fadeOut(tween(160)) + shrinkVertically(tween(160)),
             ) {
                 Box(
@@ -362,83 +402,91 @@ fun CommandScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f).height(24.dp))
+            Spacer(modifier = Modifier.weight(1f).height(20.dp))
 
-            // Borderless recent commands list directly on the canvas
-            AnimatedVisibility(
-                visible = !isComposerFocused,
-                enter = fadeIn(tween(180)) + expandVertically(tween(180)),
-                exit = fadeOut(tween(120)) + shrinkVertically(tween(120)),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
+            // Tactile recent commands card + edge-to-edge scrolling suggestion chips
+            // Kept mounted during IME transitions so focus/deselect never triggers layout jumps
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MimoreSpacing.screenMargin)
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Recent",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.secondaryText,
+                    )
+                    Text(
+                        text = "${usageSnapshot.dailyRemaining} of ${usageSnapshot.dailyLimit} left today",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.mutedText,
+                        modifier = Modifier
+                            .clickable(onClick = onOpenUsage)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+
+                if (visibleRecents.isEmpty()) {
+                    Surface(
+                        color = p.surface,
+                        shape = RoundedCornerShape(MimoreSpacing.cardRadius),
+                        shadowElevation = if (p.isDark) 0.dp else 1.5.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = MimoreSpacing.screenMargin)
-                            .padding(bottom = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(horizontal = MimoreSpacing.screenMargin),
                     ) {
                         Text(
-                            text = "Recent",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.secondaryText,
-                        )
-                        Text(
-                            text = "${usageSnapshot.dailyRemaining} of ${usageSnapshot.dailyLimit} left today",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.mutedText,
-                            modifier = Modifier
-                                .clickable(onClick = onOpenUsage)
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                        )
-                    }
-
-                    if (visibleRecents.isEmpty()) {
-                        Text(
-                            text = "Tasks you run will appear here.",
+                            text = "Commands you run will show up here for quick repeat access.",
                             style = MaterialTheme.typography.bodySmall,
                             color = p.mutedText,
-                            modifier = Modifier
-                                .padding(horizontal = MimoreSpacing.screenMargin, vertical = 14.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                         )
-                    } else {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin),
-                                thickness = 0.6.dp,
-                                color = p.hairline,
-                            )
-                            visibleRecents.forEach { session ->
+                    }
+                } else {
+                    Surface(
+                        color = p.surface,
+                        shape = RoundedCornerShape(MimoreSpacing.cardRadius),
+                        shadowElevation = if (p.isDark) 1.dp else 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = MimoreSpacing.screenMargin),
+                    ) {
+                        Column {
+                            visibleRecents.forEachIndexed { idx, session ->
                                 RecentTaskRow(
                                     session = session,
                                     onClick = { onOpenTaskDetail(session) },
                                 )
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin),
-                                    thickness = 0.6.dp,
-                                    color = p.hairline,
-                                )
+                                if (idx < visibleRecents.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        thickness = 0.6.dp,
+                                        color = p.hairline,
+                                    )
+                                }
                             }
                         }
                     }
+                }
 
-                    Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
 
-                    // Edge-to-edge scrolling plain-text suggestion chips (no abrupt clipping wall)
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = MimoreSpacing.screenMargin),
-                    ) {
-                        items(SUGGESTED_COMMANDS, key = { it.label }) { item ->
-                            SuggestionChip(
-                                label = item.label,
-                                onClick = {
-                                    focusManager.clearFocus()
-                                    onRunGoal(item.prompt)
-                                },
-                            )
-                        }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = MimoreSpacing.screenMargin),
+                ) {
+                    items(SUGGESTED_ACTIONS, key = { it.label }) { item ->
+                        SuggestionPill(
+                            item = item,
+                            onClick = {
+                                focusManager.clearFocus()
+                                onRunGoal(item.prompt)
+                            },
+                        )
                     }
                 }
             }
@@ -446,10 +494,10 @@ fun CommandScreen(
             Spacer(Modifier.height(12.dp))
         }
 
-        // Docked command composer
+        // Tactile elevated bottom composer — constant elevation & border width for 0-jank focus
         val borderColor by animateColorAsState(
-            targetValue = if (isComposerFocused) p.primaryText.copy(alpha = 0.45f) else p.border,
-            animationSpec = tween(160),
+            targetValue = if (isComposerFocused) p.accent.copy(alpha = 0.72f) else p.border,
+            animationSpec = tween(150),
             label = "composer_border",
         )
         val sendInteraction = remember { MutableInteractionSource() }
@@ -457,18 +505,19 @@ fun CommandScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = MimoreSpacing.screenMargin, vertical = 10.dp),
+                .padding(horizontal = MimoreSpacing.screenMargin, vertical = 8.dp),
         ) {
             Surface(
-                color = p.surface,
-                shape = RoundedCornerShape(MimoreSpacing.cardRadius),
-                border = BorderStroke(if (isComposerFocused) 1.dp else 0.7.dp, borderColor),
+                color = p.elevatedSurface,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(0.9.dp, borderColor),
+                shadowElevation = if (p.isDark) 3.dp else 4.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
+                        .padding(start = 16.dp, end = 12.dp, top = 13.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(
@@ -478,7 +527,7 @@ fun CommandScreen(
                     ) {
                         if (goalInput.isEmpty()) {
                             Text(
-                                text = "Ask Mimore to run a task…",
+                                text = "Ask Mimore to do something…",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = p.mutedText,
                                 maxLines = 1,
@@ -489,7 +538,7 @@ fun CommandScreen(
                             value = goalInput,
                             onValueChange = onGoalChange,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.primaryText),
-                            cursorBrush = SolidColor(p.primaryText),
+                            cursorBrush = SolidColor(p.accent),
                             minLines = 1,
                             maxLines = 4,
                             modifier = Modifier
@@ -504,28 +553,33 @@ fun CommandScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
+                            Surface(
+                                color = if (preferences.allowLibraryCapture) p.accentSubtle else p.secondaryBackground,
+                                shape = CircleShape,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onToggleMemory(!preferences.allowLibraryCapture) }
-                                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    .clip(CircleShape)
+                                    .clickable { onToggleMemory(!preferences.allowLibraryCapture) },
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (preferences.allowLibraryCapture) p.success else p.mutedText),
-                                )
-                                Text(
-                                    text = if (preferences.allowLibraryCapture) "Saving to Library" else "Not saving",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (preferences.allowLibraryCapture) p.secondaryText else p.mutedText,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (preferences.allowLibraryCapture) p.accent else p.mutedText),
+                                    )
+                                    Text(
+                                        text = if (preferences.allowLibraryCapture) "Saving to Library" else "Not saving",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (preferences.allowLibraryCapture) p.accent else p.mutedText,
+                                    )
+                                }
                             }
 
                             if (isComposerFocused) {
@@ -541,13 +595,14 @@ fun CommandScreen(
                         }
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(MimoreSpacing.fieldRadius))
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(p.secondaryBackground)
                                     .semantics { contentDescription = "Voice command" }
                                     .clickable(onClick = onOpenVoiceAssist),
                                 contentAlignment = Alignment.Center,
@@ -558,10 +613,10 @@ fun CommandScreen(
                             val canSubmit = isRunning || goalInput.isNotBlank()
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
-                                    .springyPressScale(sendInteraction, pressedScale = 0.92f)
-                                    .alpha(if (canSubmit) 1f else 0.30f)
-                                    .clip(RoundedCornerShape(MimoreSpacing.fieldRadius))
+                                    .size(38.dp)
+                                    .springyPressScale(sendInteraction, pressedScale = 0.90f)
+                                    .alpha(if (canSubmit) 1f else 0.38f)
+                                    .clip(CircleShape)
                                     .background(if (isRunning) p.danger else p.accent)
                                     .semantics { contentDescription = if (isRunning) "Stop task" else "Run command" }
                                     .clickable(
@@ -581,7 +636,7 @@ fun CommandScreen(
                                             .background(p.onAccent, RoundedCornerShape(2.dp)),
                                     )
                                 } else {
-                                    ArrowUpwardIcon(tint = p.onAccent, size = 17.dp)
+                                    ArrowUpwardIcon(tint = p.onAccent, size = 18.dp)
                                 }
                             }
                         }
@@ -601,14 +656,17 @@ private fun RecentTaskRow(
     val shortDate = remember(session.startedAtMs) {
         SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(session.startedAtMs))
     }
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = MimoreSpacing.screenMargin, vertical = 13.dp),
+            .springyPressScale(interaction, pressedScale = 0.985f)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        MimoreClockIcon(tint = p.mutedText, size = 15.dp)
         Text(
             text = session.goal,
             style = MaterialTheme.typography.bodyMedium,
@@ -623,30 +681,44 @@ private fun RecentTaskRow(
             color = p.mutedText,
             maxLines = 1,
         )
+        NorthEastArrowIcon(tint = p.mutedText, size = 13.dp)
     }
 }
 
 @Composable
-private fun SuggestionChip(
-    label: String,
+private fun SuggestionPill(
+    item: SuggestedActionItem,
     onClick: () -> Unit,
 ) {
     val p = MimoreTheme.palette
     val interaction = remember { MutableInteractionSource() }
     Surface(
-        color = p.secondaryBackground,
-        shape = RoundedCornerShape(MimoreSpacing.chipRadius),
+        color = p.surface,
+        shape = CircleShape,
+        shadowElevation = if (p.isDark) 0.dp else 1.5.dp,
         modifier = Modifier
-            .springyPressScale(interaction, pressedScale = 0.96f)
+            .springyPressScale(interaction, pressedScale = 0.95f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = p.secondaryText,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            maxLines = 1,
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            when (item.kind) {
+                "search" -> MimoreSearchIcon(tint = p.accent, size = 13.dp)
+                "price" -> MimoreTagIcon(tint = p.accent, size = 13.dp)
+                "folder" -> MimoreFolderIcon(tint = p.accent, size = 13.dp)
+                "image" -> MimoreImageIcon(tint = p.accent, size = 13.dp)
+                else -> MimorePinIcon(tint = p.accent, size = 13.dp)
+            }
+            Text(
+                text = item.label,
+                style = MaterialTheme.typography.labelMedium,
+                color = p.secondaryText,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -669,6 +741,7 @@ private fun LiveCommandStatusCard(
             .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
         color = p.surface,
         shape = RoundedCornerShape(MimoreSpacing.cardRadius),
+        shadowElevation = if (p.isDark) 2.dp else 3.dp,
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -685,7 +758,7 @@ private fun LiveCommandStatusCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
-                            MimoreBreathingDot(color = p.success, active = true)
+                            MimoreBreathingDot(color = p.accent, active = true)
                             Text(
                                 text = "Step ${state.step} of ${state.maxSteps}",
                                 style = MaterialTheme.typography.labelMedium,
@@ -705,9 +778,9 @@ private fun LiveCommandStatusCard(
                         progress = { (state.step.toFloat() / state.maxSteps.coerceAtLeast(1)).coerceIn(0f, 1f) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = p.primaryText,
+                            .height(4.dp)
+                            .clip(CircleShape),
+                        color = p.accent,
                         trackColor = p.secondaryBackground,
                     )
                     Text(
@@ -757,34 +830,36 @@ private fun LiveCommandStatusCard(
                         style = MaterialTheme.typography.bodyMedium,
                         color = p.primaryText,
                     )
-                    state.summaryCards.take(3).forEachIndexed { idx, card ->
-                        if (idx > 0) {
-                            HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                    state.summaryCards.take(3).forEach { card ->
+                        Surface(
+                            color = p.secondaryBackground,
+                            shape = RoundedCornerShape(14.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(card.title, style = MaterialTheme.typography.titleSmall, color = p.primaryText)
-                                if (card.subtitle.isNotBlank()) {
-                                    Text(card.subtitle, style = MaterialTheme.typography.bodySmall, color = p.secondaryText)
-                                }
-                                if (card.meta.isNotBlank()) {
-                                    Text(card.meta, style = MaterialTheme.typography.labelSmall, color = p.mutedText)
-                                }
-                            }
-                            Text(
-                                text = card.actionLabel.ifBlank { "Open" },
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = p.primaryText,
+                            Row(
                                 modifier = Modifier
-                                    .clickable { onOpenTarget(card) }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(card.title, style = MaterialTheme.typography.titleSmall, color = p.primaryText)
+                                    if (card.subtitle.isNotBlank()) {
+                                        Text(card.subtitle, style = MaterialTheme.typography.bodySmall, color = p.secondaryText)
+                                    }
+                                    if (card.meta.isNotBlank()) {
+                                        Text(card.meta, style = MaterialTheme.typography.labelSmall, color = p.accent)
+                                    }
+                                }
+                                Text(
+                                    text = card.actionLabel.ifBlank { "Open" },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = p.accent,
+                                    modifier = Modifier
+                                        .clickable { onOpenTarget(card) }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -792,7 +867,7 @@ private fun LiveCommandStatusCard(
                             Text(
                                 text = "Save to Library",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = p.primaryText,
+                                color = p.accent,
                                 modifier = Modifier
                                     .clickable { onSaveToLibrary(state.goal, state.summaryCards) }
                                     .padding(vertical = 4.dp),
@@ -824,7 +899,7 @@ private fun LiveCommandStatusCard(
                         Text(
                             text = "View history",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = p.primaryText,
+                            color = p.accent,
                             modifier = Modifier
                                 .clickable(onClick = onViewTrace)
                                 .padding(vertical = 4.dp),

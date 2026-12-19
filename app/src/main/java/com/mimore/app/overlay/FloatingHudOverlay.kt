@@ -140,7 +140,7 @@ private fun LogoMedallionHud(
             if (progress > 0f) {
                 Canvas(modifier = Modifier.size(46.dp)) {
                     drawArc(
-                        color = p.primaryText,
+                        color = p.accent,
                         startAngle = -90f,
                         sweepAngle = 360f * progress,
                         useCenter = false,
@@ -148,7 +148,7 @@ private fun LogoMedallionHud(
                     )
                 }
             }
-            MimorePorcupineMark(size = 24.dp, tint = p.primaryText)
+            MimorePorcupineMark(size = 26.dp, tint = p.accent)
         }
     }
 }
@@ -180,15 +180,11 @@ private fun RectangleHud(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .background(p.secondaryBackground, CircleShape)
-                        .clickable(onClick = onCollapseToLogo),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MimorePorcupineMark(size = 16.dp, tint = p.primaryText)
-                }
+                MimorePorcupineMark(
+                    size = 24.dp,
+                    tint = p.accent,
+                    modifier = Modifier.clickable(onClick = onCollapseToLogo),
+                )
 
                 Column(
                     modifier = Modifier
@@ -247,7 +243,7 @@ private fun RectangleHud(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(2.dp),
-                    color = p.primaryText,
+                    color = p.accent,
                     trackColor = p.secondaryBackground,
                 )
             }
@@ -285,15 +281,11 @@ private fun ExpandedHudCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .background(p.secondaryBackground, CircleShape)
-                        .clickable(onClick = onCollapseToLogo),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MimorePorcupineMark(size = 16.dp, tint = p.primaryText)
-                }
+                MimorePorcupineMark(
+                    size = 24.dp,
+                    tint = p.accent,
+                    modifier = Modifier.clickable(onClick = onCollapseToLogo),
+                )
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -346,7 +338,7 @@ private fun ExpandedHudCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(2.dp),
-                    color = p.primaryText,
+                    color = p.accent,
                     trackColor = p.secondaryBackground,
                 )
             } else {
@@ -449,7 +441,7 @@ private fun ExpandedHudCard(
                                 Text(
                                     text = card.actionLabel.ifBlank { "Open" },
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = p.primaryText,
+                                    color = p.accent,
                                     modifier = Modifier
                                         .clickable { onOpenCardTarget(card) }
                                         .padding(horizontal = 8.dp, vertical = 6.dp),

@@ -8,8 +8,8 @@ import androidx.compose.ui.graphics.Color
 
 enum class ThemeMode(val wireValue: String, val label: String, val subtitle: String) {
     SYSTEM("system", "System", "Match device setting"),
-    WARM_DARK("warm_dark", "Dark", "Always use dark theme"),
-    WARM_LIGHT("warm_light", "Light", "Always use light theme"),
+    WARM_DARK("warm_dark", "Dark", "Warm obsidian"),
+    WARM_LIGHT("warm_light", "Light", "Sunlit paper"),
     ;
 
     companion object {
@@ -26,6 +26,7 @@ enum class ThemeMode(val wireValue: String, val label: String, val subtitle: Str
 data class MimorePalette(
     val isDark: Boolean,
     val background: Color,
+    val backgroundTop: Color,
     val secondaryBackground: Color,
     val surface: Color,
     val elevatedSurface: Color,
@@ -49,60 +50,63 @@ data class MimorePalette(
 )
 
 /**
- * Neutral Graphite Dark — calm monochrome instrument palette.
- * High-contrast ink controls with restrained semantic status colors only.
+ * Warm Obsidian Dark — matte stone (#161513) with warm studio orange (#EB844B)
+ * matching Mimore's porcupine icon.
  */
 val WarmDarkPalette = MimorePalette(
     isDark = true,
-    background = Color(0xFF111113),
-    secondaryBackground = Color(0xFF17171A),
-    surface = Color(0xFF1D1D21),
-    elevatedSurface = Color(0xFF26262B),
-    primaryText = Color(0xFFF2F2EF),
-    secondaryText = Color(0xFF9E9EA6),
-    mutedText = Color(0xFF6E6E76),
-    accent = Color(0xFFF2F2EF),
-    onAccent = Color(0xFF111113),
-    accentSubtle = Color(0x16F2F2EF),
-    border = Color(0x1AFFFFFF),
-    hairline = Color(0x12FFFFFF),
-    dockSurface = Color(0xFF111113),
-    dockBorder = Color(0x14FFFFFF),
-    success = Color(0xFF57B889),
-    successSubtle = Color(0x1C57B889),
-    warning = Color(0xFFE0A84E),
-    warningSubtle = Color(0x1CE0A84E),
-    danger = Color(0xFFE46962),
-    dangerSubtle = Color(0x1CE46962),
-    scrim = Color(0x99000000),
+    background = Color(0xFF161513),
+    backgroundTop = Color(0xFF1C1B18),
+    secondaryBackground = Color(0xFF201F1C),
+    surface = Color(0xFF252420),
+    elevatedSurface = Color(0xFF2E2D28),
+    primaryText = Color(0xFFF2EFE9),
+    secondaryText = Color(0xFFB5AFA4),
+    mutedText = Color(0xFF827C72),
+    accent = Color(0xFFEB844B),
+    onAccent = Color(0xFF1B100A),
+    accentSubtle = Color(0x22EB844B),
+    border = Color(0x16F2EFE9),
+    hairline = Color(0x11F2EFE9),
+    dockSurface = Color(0xFF24231F),
+    dockBorder = Color(0x20F2EFE9),
+    success = Color(0xFF6AC496),
+    successSubtle = Color(0x206AC496),
+    warning = Color(0xFFE8B45B),
+    warningSubtle = Color(0x20E8B45B),
+    danger = Color(0xFFE27268),
+    dangerSubtle = Color(0x20E27268),
+    scrim = Color(0x990C0B09),
 )
 
 /**
- * Neutral Paper Light — cool stone canvas with crisp white tonal surfaces.
+ * Sunlit Stationery Light — warm cotton paper (#F3F0E9) with crisp ivory cards
+ * and deep warm studio orange (#C8551E) matching Mimore's porcupine icon.
  */
 val WarmLightPalette = MimorePalette(
     isDark = false,
-    background = Color(0xFFF5F5F3),
-    secondaryBackground = Color(0xFFEBEBE8),
-    surface = Color(0xFFFFFFFF),
+    background = Color(0xFFF3F0E9),
+    backgroundTop = Color(0xFFF8F6F0),
+    secondaryBackground = Color(0xFFECE8DF),
+    surface = Color(0xFFFFFEFA),
     elevatedSurface = Color(0xFFFFFFFF),
-    primaryText = Color(0xFF141416),
-    secondaryText = Color(0xFF5B5B62),
-    mutedText = Color(0xFF85858D),
-    accent = Color(0xFF141416),
-    onAccent = Color(0xFFFFFFFF),
-    accentSubtle = Color(0x0E141416),
-    border = Color(0x14141416),
-    hairline = Color(0x10141416),
-    dockSurface = Color(0xFFF5F5F3),
-    dockBorder = Color(0x14141416),
-    success = Color(0xFF1D754E),
-    successSubtle = Color(0x141D754E),
-    warning = Color(0xFF9C6112),
-    warningSubtle = Color(0x149C6112),
-    danger = Color(0xFFBC362E),
-    dangerSubtle = Color(0x14BC362E),
-    scrim = Color(0x59141416),
+    primaryText = Color(0xFF191815),
+    secondaryText = Color(0xFF5D5A52),
+    mutedText = Color(0xFF8A857A),
+    accent = Color(0xFFC8551E),
+    onAccent = Color(0xFFFFFEFA),
+    accentSubtle = Color(0x18C8551E),
+    border = Color(0x14191815),
+    hairline = Color(0x10191815),
+    dockSurface = Color(0xFFFFFEFA),
+    dockBorder = Color(0x18191815),
+    success = Color(0xFF1E6B47),
+    successSubtle = Color(0x161E6B47),
+    warning = Color(0xFF9F6218),
+    warningSubtle = Color(0x169F6218),
+    danger = Color(0xFFB53D34),
+    dangerSubtle = Color(0x16B53D34),
+    scrim = Color(0x5C191815),
 )
 
 /**

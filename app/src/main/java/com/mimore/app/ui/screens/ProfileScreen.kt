@@ -46,6 +46,7 @@ import com.mimore.app.ui.components.MimoreSecondaryButton
 import com.mimore.app.ui.components.MimoreSettingsGroup
 import com.mimore.app.ui.components.MimoreSettingsRow
 import com.mimore.app.ui.components.MimoreSpacing
+import com.mimore.app.ui.components.MimoreStatusBadge
 import com.mimore.app.ui.components.MimoreSubpageHeader
 import com.mimore.app.ui.components.MimoreSurfaceCard
 import com.mimore.app.ui.components.MimoreTextField
@@ -157,37 +158,38 @@ fun ProfileScreen(
                 .padding(horizontal = MimoreSpacing.screenMargin, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
-            // Left-aligned identity row
-            Row(
+            // Warm centred identity header
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 MimoreAvatar(
                     displayName = preferences.effectiveDisplayName,
                     photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
-                    size = 64.dp,
+                    size = 76.dp,
                     onClick = {
                         photoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                         )
                     },
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = preferences.effectiveDisplayName,
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = p.primaryText,
+                )
+                if (preferences.profileUsername.isNotBlank()) {
                     Text(
-                        text = preferences.effectiveDisplayName,
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = p.primaryText,
-                    )
-                    Text(
-                        text = buildString {
-                            if (preferences.profileUsername.isNotBlank()) append("@${preferences.profileUsername} · ")
-                            append(if (preferences.isSignedIn) "Free plan" else "Local profile")
-                        },
+                        text = "@${preferences.profileUsername}",
                         style = MaterialTheme.typography.bodySmall,
                         color = p.secondaryText,
                     )
                 }
+                MimoreStatusBadge(
+                    label = if (preferences.isSignedIn) "Free plan" else "Local profile",
+                    tone = MimoreBadgeTone.ACCENT,
+                )
             }
 
             AnimatedVisibility(visible = !authState.profileError.isNullOrBlank()) {

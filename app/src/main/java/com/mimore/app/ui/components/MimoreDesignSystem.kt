@@ -90,11 +90,11 @@ object MimoreSpacing {
     val xl = 24.dp
     val section = 28.dp
     val screenMargin = 16.dp
-    val cardRadius = 14.dp
-    val fieldRadius = 10.dp
-    val buttonRadius = 10.dp
-    val chipRadius = 8.dp
-    val sheetRadius = 20.dp
+    val cardRadius = 20.dp
+    val fieldRadius = 14.dp
+    val buttonRadius = 14.dp
+    val chipRadius = 100.dp
+    val sheetRadius = 24.dp
 }
 
 /**
@@ -115,9 +115,8 @@ fun rememberReducedMotion(): Boolean {
 }
 
 /**
- * Tonal surface container — relies on figure-ground separation rather than
- * wrapping every block in a wireframe border. Pass borderColor only when
- * explicit emphasis (error, warning, selection) is required.
+ * Tactile stationery card with soft physical elevation — zero heavy wireframe borders.
+ * Pass borderColor only when explicit emphasis (warning, selection, error) is needed.
  */
 @Composable
 fun MimoreSurfaceCard(
@@ -136,6 +135,11 @@ fun MimoreSurfaceCard(
         subtle -> p.secondaryBackground
         else -> p.surface
     }
+    val elevation = when {
+        subtle -> 0.dp
+        p.isDark -> if (elevated) 3.dp else 1.dp
+        else -> if (elevated) 4.dp else 2.dp
+    }
     val interaction = remember { MutableInteractionSource() }
     val clickModifier = if (onClick != null) {
         Modifier
@@ -150,6 +154,7 @@ fun MimoreSurfaceCard(
             .then(clickModifier),
         color = container,
         shape = RoundedCornerShape(cornerRadius),
+        shadowElevation = elevation,
         border = borderColor?.let { BorderStroke(0.8.dp, it) },
     ) {
         Column(
@@ -175,22 +180,26 @@ fun MimorePrimaryButton(
         enabled = enabled && !loading,
         interactionSource = interaction,
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (useAccent) p.accent else p.elevatedSurface,
-            contentColor = if (useAccent) p.onAccent else p.primaryText,
+            containerColor = if (useAccent) p.accent else p.primaryText,
+            contentColor = if (useAccent) p.onAccent else p.background,
             disabledContainerColor = p.secondaryBackground,
             disabledContentColor = p.mutedText,
+        ),
+        elevation = ButtonDefaults.buttonElevation(
+            defaultElevation = if (p.isDark) 0.dp else 1.dp,
+            pressedElevation = 0.dp,
         ),
         shape = RoundedCornerShape(MimoreSpacing.buttonRadius),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         modifier = modifier
-            .height(48.dp)
-            .springyPressScale(interaction, pressedScale = 0.98f),
+            .height(50.dp)
+            .springyPressScale(interaction, pressedScale = 0.975f),
     ) {
         if (loading) {
             CircularProgressIndicator(
                 modifier = Modifier.size(16.dp),
                 strokeWidth = 2.dp,
-                color = if (useAccent) p.onAccent else p.primaryText,
+                color = if (useAccent) p.onAccent else p.background,
             )
             Spacer(Modifier.width(10.dp))
         }
@@ -217,9 +226,9 @@ fun MimoreSecondaryButton(
         onClick = onClick,
         enabled = enabled,
         interactionSource = interaction,
-        border = BorderStroke(0.8.dp, if (danger) p.danger.copy(alpha = 0.40f) else p.border),
+        border = BorderStroke(0.8.dp, if (danger) p.danger.copy(alpha = 0.38f) else p.border),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (danger) p.dangerSubtle else Color.Transparent,
+            containerColor = if (danger) p.dangerSubtle else p.surface,
             contentColor = if (danger) p.danger else p.primaryText,
             disabledContentColor = p.mutedText,
         ),
@@ -227,7 +236,7 @@ fun MimoreSecondaryButton(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         modifier = modifier
             .height(48.dp)
-            .springyPressScale(interaction, pressedScale = 0.98f),
+            .springyPressScale(interaction, pressedScale = 0.975f),
     ) {
         Text(
             text = text,
@@ -271,7 +280,7 @@ fun MimoreTextField(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 46.dp)
+                    .heightIn(min = 48.dp)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -293,7 +302,7 @@ fun MimoreTextField(
                         minLines = minLines,
                         maxLines = maxLines,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = p.primaryText),
-                        cursorBrush = SolidColor(p.primaryText),
+                        cursorBrush = SolidColor(p.accent),
                         keyboardOptions = keyboardOptions,
                         visualTransformation = visualTransformation,
                         modifier = Modifier.fillMaxWidth(),
@@ -312,7 +321,7 @@ fun MimoreTextField(
 fun MimoreAvatar(
     displayName: String,
     photoUriOrUrl: String?,
-    size: Dp = 32.dp,
+    size: Dp = 34.dp,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -367,8 +376,8 @@ fun MimoreAvatar(
             .size(size)
             .then(clickableMod)
             .clip(CircleShape)
-            .background(if (p.isDark) p.elevatedSurface else p.secondaryBackground)
-            .border(0.7.dp, p.border, CircleShape),
+            .background(p.accentSubtle)
+            .border(0.8.dp, p.accent.copy(alpha = 0.22f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         val loaded = bitmap
@@ -386,7 +395,7 @@ fun MimoreAvatar(
                     fontSize = (size.value * 0.36f).sp,
                     fontWeight = FontWeight.SemiBold,
                 ),
-                color = p.primaryText,
+                color = p.accent,
             )
         }
     }
@@ -396,7 +405,7 @@ fun MimoreAvatar(
 fun MimoreUsageProgressBar(
     progress: Float,
     modifier: Modifier = Modifier,
-    height: Dp = 5.dp,
+    height: Dp = 6.dp,
     highlightColor: Color? = null,
 ) {
     val p = MimoreTheme.palette
@@ -409,7 +418,7 @@ fun MimoreUsageProgressBar(
         targetValue = highlightColor ?: when {
             progress >= 1f -> p.danger
             progress >= 0.8f -> p.warning
-            else -> p.primaryText
+            else -> p.accent
         },
         animationSpec = tween(200),
         label = "usage_bar_color",
@@ -418,14 +427,14 @@ fun MimoreUsageProgressBar(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(3.dp))
+            .clip(CircleShape)
             .background(p.secondaryBackground),
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(animatedProgress.coerceAtLeast(if (progress > 0f) 0.025f else 0f))
+                .fillMaxWidth(animatedProgress.coerceAtLeast(if (progress > 0f) 0.03f else 0f))
                 .height(height)
-                .clip(RoundedCornerShape(3.dp))
+                .clip(CircleShape)
                 .background(fillColor),
         )
     }
@@ -439,7 +448,7 @@ fun MimoreStatusBadge(
 ) {
     val p = MimoreTheme.palette
     val (bg, fg) = when (tone) {
-        MimoreBadgeTone.ACCENT -> p.accentSubtle to p.primaryText
+        MimoreBadgeTone.ACCENT -> p.accentSubtle to p.accent
         MimoreBadgeTone.SUCCESS -> p.successSubtle to p.success
         MimoreBadgeTone.WARNING -> p.warningSubtle to p.warning
         MimoreBadgeTone.DANGER -> p.dangerSubtle to p.danger
@@ -448,13 +457,13 @@ fun MimoreStatusBadge(
     Surface(
         modifier = modifier,
         color = bg,
-        shape = RoundedCornerShape(6.dp),
+        shape = CircleShape,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = fg,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
             maxLines = 1,
         )
     }
@@ -463,7 +472,7 @@ fun MimoreStatusBadge(
 enum class MimoreBadgeTone { NEUTRAL, ACCENT, SUCCESS, WARNING, DANGER }
 
 /**
- * Restrained inline notice row — replaces the tinted sparkle promo card.
+ * Calm, tactile inline notice card for Pro early access — zero sparkles or hype.
  */
 @Composable
 fun MimorePromoBanner(
@@ -475,22 +484,36 @@ fun MimorePromoBanner(
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
-    Column(modifier = modifier.fillMaxWidth()) {
+    val interaction = remember { MutableInteractionSource() }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .springyPressScale(interaction, pressedScale = 0.985f)
+            .clickable(interactionSource = interaction, indication = null, onClick = onExplore),
+        color = p.surface,
+        shape = RoundedCornerShape(18.dp),
+        shadowElevation = if (p.isDark) 1.dp else 2.dp,
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onExplore)
-                .padding(vertical = 10.dp),
+                .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(p.accent),
+            )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = p.primaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -508,8 +531,9 @@ fun MimorePromoBanner(
             Text(
                 text = ctaLabel,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = p.primaryText,
+                color = p.accent,
                 maxLines = 1,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
             Box(
                 modifier = Modifier
@@ -518,16 +542,14 @@ fun MimorePromoBanner(
                     .clickable(onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
-                MimoreCloseIcon(tint = p.mutedText, size = 14.dp)
+                MimoreCloseIcon(tint = p.mutedText, size = 13.dp)
             }
         }
-        HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
     }
 }
 
 /**
- * Clean grouped settings section: quiet sentence-case header above a
- * borderless tonal surface with inset hairline separators.
+ * Tactile grouped settings card with sentence-case header and soft elevation.
  */
 @Composable
 fun MimoreSettingsGroup(
@@ -541,12 +563,13 @@ fun MimoreSettingsGroup(
             text = header,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             color = p.secondaryText,
-            modifier = Modifier.padding(start = 4.dp),
+            modifier = Modifier.padding(start = 6.dp),
         )
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = p.surface,
             shape = RoundedCornerShape(MimoreSpacing.cardRadius),
+            shadowElevation = if (p.isDark) 0.dp else 1.5.dp,
         ) {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
         }
@@ -556,7 +579,7 @@ fun MimoreSettingsGroup(
 @Composable
 fun MimoreGroupDivider() {
     HorizontalDivider(
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp),
+        modifier = Modifier.padding(horizontal = 16.dp),
         thickness = 0.6.dp,
         color = MimoreTheme.palette.hairline,
     )
@@ -608,7 +631,7 @@ fun MimoreSettingsRow(
                     MimoreBadgeTone.SUCCESS -> p.success
                     MimoreBadgeTone.WARNING -> p.warning
                     MimoreBadgeTone.DANGER -> p.danger
-                    MimoreBadgeTone.ACCENT -> p.primaryText
+                    MimoreBadgeTone.ACCENT -> p.accent
                     else -> p.secondaryText
                 }
                 Text(
@@ -730,7 +753,7 @@ fun MimorePermissionRow(
                 Text(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = p.primaryText,
+                    color = p.accent,
                 )
             }
         }
@@ -746,31 +769,35 @@ fun MimoreEmptyState(
     onAction: (() -> Unit)? = null,
 ) {
     val p = MimoreTheme.palette
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = p.secondaryBackground.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(MimoreSpacing.cardRadius),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = p.primaryText,
-        )
-        Text(
-            text = description,
-            style = MaterialTheme.typography.bodySmall,
-            color = p.secondaryText,
-        )
-        if (!actionLabel.isNullOrBlank() && onAction != null) {
+        Column(
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Text(
-                text = actionLabel,
-                style = MaterialTheme.typography.labelLarge,
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
                 color = p.primaryText,
-                modifier = Modifier
-                    .padding(top = 6.dp)
-                    .clickable(onClick = onAction),
             )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = p.secondaryText,
+            )
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = p.accent,
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .clickable(onClick = onAction),
+                )
+            }
         }
     }
 }
@@ -791,7 +818,7 @@ fun MimoreLoadingState(
         CircularProgressIndicator(
             modifier = Modifier.size(16.dp),
             strokeWidth = 2.dp,
-            color = p.primaryText,
+            color = p.accent,
         )
         Spacer(Modifier.width(10.dp))
         Text(
@@ -869,7 +896,7 @@ fun MimoreConfirmDialog(
             TextButton(onClick = onConfirm) {
                 Text(
                     text = confirmLabel,
-                    color = if (dangerous) p.danger else p.primaryText,
+                    color = if (dangerous) p.danger else p.accent,
                     style = MaterialTheme.typography.labelLarge,
                 )
             }
@@ -896,16 +923,16 @@ fun MimoreSubpageHeader(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val p = MimoreTheme.palette
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .height(56.dp)
-            .padding(start = 4.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 8.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .align(Alignment.CenterStart)
+                .size(44.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
@@ -916,19 +943,21 @@ fun MimoreSubpageHeader(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             color = p.primaryText,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.align(Alignment.Center),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         if (trailing != null) {
-            trailing()
+            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                trailing()
+            }
         }
     }
 }
 
 @Composable
 fun MimoreBreathingDot(
-    color: Color = MimoreTheme.palette.success,
+    color: Color = MimoreTheme.palette.accent,
     active: Boolean = true,
     size: Dp = 7.dp,
 ) {

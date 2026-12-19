@@ -14,6 +14,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,10 +27,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -53,6 +53,7 @@ import com.mimore.app.data.db.MemoryApprovalStatus
 import com.mimore.app.data.db.MemoryCategory
 import com.mimore.app.data.db.MemoryRecordEntity
 import com.mimore.app.data.prefs.AppPreferencesState
+import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimoreEmptyState
 import com.mimore.app.ui.components.MimorePrimaryButton
@@ -60,9 +61,9 @@ import com.mimore.app.ui.components.MimorePulseDot
 import com.mimore.app.ui.components.MimoreSearchIcon
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreStatusBadge
-import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreSurfaceCard
 import com.mimore.app.ui.components.MimoreTextField
+import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
 import kotlin.math.roundToInt
 
@@ -118,18 +119,17 @@ fun LibraryScreen(
     }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 28.dp),
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = MimoreSpacing.screenMargin),
+        contentPadding = PaddingValues(top = 18.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Header
         item {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = MimoreSpacing.screenMargin)
-                    .padding(top = 18.dp, bottom = 12.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
             ) {
                 Text(
                     text = "Library",
@@ -137,9 +137,9 @@ fun LibraryScreen(
                     color = p.primaryText,
                 )
                 Text(
-                    text = if (showAddComposer) "Cancel" else "Add note",
+                    text = if (showAddComposer) "Cancel" else "+ Add note",
                     style = MaterialTheme.typography.labelLarge,
-                    color = p.primaryText,
+                    color = p.accent,
                     modifier = Modifier
                         .clickable { showAddComposer = !showAddComposer }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -147,20 +147,12 @@ fun LibraryScreen(
             }
         }
 
-        // Auto-save toggle strip
         item {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = MimoreSpacing.screenMargin),
-                color = p.surface,
-                shape = RoundedCornerShape(MimoreSpacing.cardRadius),
-            ) {
+            MimoreSurfaceCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onToggleLibraryCapture(!preferences.allowLibraryCapture) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .clickable { onToggleLibraryCapture(!preferences.allowLibraryCapture) },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -182,21 +174,15 @@ fun LibraryScreen(
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
         }
 
-        // Expandable add-note composer
         item {
             AnimatedVisibility(
                 visible = showAddComposer,
                 enter = expandVertically(tween(200)) + fadeIn(tween(180)),
                 exit = shrinkVertically(tween(160)) + fadeOut(tween(130)),
             ) {
-                MimoreSurfaceCard(
-                    modifier = Modifier
-                        .padding(horizontal = MimoreSpacing.screenMargin)
-                        .padding(bottom = 12.dp),
-                ) {
+                MimoreSurfaceCard(elevated = true) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         MimoreTextField(
                             value = noteTitle,
@@ -206,7 +192,7 @@ fun LibraryScreen(
                         MimoreTextField(
                             value = noteBody,
                             onValueChange = { noteBody = it },
-                            placeholder = "Details to keep",
+                            placeholder = "Details to keep in your Library",
                             singleLine = false,
                             minLines = 2,
                         )
@@ -226,118 +212,104 @@ fun LibraryScreen(
             }
         }
 
-        // Search input
         item {
-            Box(modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin)) {
-                MimoreTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = "Search saved items",
-                    trailing = {
-                        if (searchQuery.isNotEmpty()) {
-                            MimoreCloseIcon(
-                                tint = p.mutedText,
-                                size = 14.dp,
-                                modifier = Modifier
-                                    .clickable { searchQuery = "" }
-                                    .padding(4.dp),
-                            )
-                        } else {
-                            MimoreSearchIcon(tint = p.mutedText, size = 15.dp)
-                        }
-                    },
-                )
-            }
-            Spacer(Modifier.height(14.dp))
+            MimoreTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = "Search saved items",
+                trailing = {
+                    if (searchQuery.isNotEmpty()) {
+                        MimoreCloseIcon(
+                            tint = p.mutedText,
+                            size = 14.dp,
+                            modifier = Modifier
+                                .clickable { searchQuery = "" }
+                                .padding(4.dp),
+                        )
+                    } else {
+                        MimoreSearchIcon(tint = p.mutedText, size = 15.dp)
+                    }
+                },
+            )
         }
 
-        // Scrollable underline filter tabs
         item {
-            Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = MimoreSpacing.screenMargin),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
-                    ) {
-                        listOf("All", "Prices", "Files", "Notes", "Memories").forEach { tab ->
-                            val active = selectedTab == tab
-                            val showPendingDot = tab == "Memories" && pendingMemories.isNotEmpty()
-                            val tabColor by animateColorAsState(
-                                targetValue = if (active) p.primaryText else p.mutedText,
-                                animationSpec = tween(160),
-                                label = "lib_tab_color",
-                            )
-                            val barWidth by animateDpAsState(
-                                targetValue = if (active) 20.dp else 0.dp,
-                                animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                                label = "lib_tab_bar",
-                            )
-                            Column(
-                                modifier = Modifier
-                                    .clickable { selectedTab = tab }
-                                    .padding(top = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                    listOf("All", "Prices", "Files", "Notes", "Memories").forEach { tab ->
+                        val active = selectedTab == tab
+                        val showPendingDot = tab == "Memories" && pendingMemories.isNotEmpty()
+                        val tabColor by animateColorAsState(
+                            targetValue = if (active) p.primaryText else p.mutedText,
+                            animationSpec = tween(160),
+                            label = "lib_tab_color",
+                        )
+                        val barWidth by animateDpAsState(
+                            targetValue = if (active) 20.dp else 0.dp,
+                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                            label = "lib_tab_bar",
+                        )
+                        Column(
+                            modifier = Modifier
+                                .clickable { selectedTab = tab }
+                                .padding(top = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = tab,
-                                        style = MaterialTheme.typography.titleSmall.copy(
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                        ),
-                                        color = tabColor,
-                                    )
-                                    if (showPendingDot) {
-                                        MimorePulseDot(active = true, color = p.success)
-                                    }
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .width(barWidth)
-                                        .height(2.dp)
-                                        .clip(RoundedCornerShape(1.dp))
-                                        .background(p.primaryText),
+                                Text(
+                                    text = tab,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = tabColor,
                                 )
+                                if (showPendingDot) {
+                                    MimorePulseDot(active = true, color = p.success)
+                                }
                             }
+                            Spacer(Modifier.height(5.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(barWidth)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(p.accent),
+                            )
                         }
                     }
-
-                    if (selectedTab != "Memories" && items.isNotEmpty()) {
-                        Text(
-                            text = "Clear",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.mutedText,
-                            modifier = Modifier
-                                .clickable(onClick = onClearAll)
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                        )
-                    }
                 }
-                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+
+                if (selectedTab != "Memories" && items.isNotEmpty()) {
+                    Text(
+                        text = "Clear all",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.mutedText,
+                        modifier = Modifier
+                            .clickable(onClick = onClearAll)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
             }
         }
 
-        // Pending memory approval notice
         if (pendingMemories.isNotEmpty() && selectedTab != "Memories") {
             item {
                 val latestPending = pendingMemories.first()
-                MimoreSurfaceCard(
-                    modifier = Modifier
-                        .padding(horizontal = MimoreSpacing.screenMargin)
-                        .padding(top = 14.dp),
-                    borderColor = p.warning.copy(alpha = 0.35f),
-                ) {
+                MimoreSurfaceCard(borderColor = p.warning.copy(alpha = 0.35f)) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -345,7 +317,7 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             MimoreStatusBadge(
-                                label = "Pending review (${pendingMemories.size})",
+                                label = "Review needed (${pendingMemories.size})",
                                 tone = MimoreBadgeTone.WARNING,
                             )
                             Text(
@@ -356,7 +328,7 @@ fun LibraryScreen(
                         }
                         Text(
                             text = latestPending.title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.titleMedium,
                             color = p.primaryText,
                         )
                         Text(
@@ -389,7 +361,7 @@ fun LibraryScreen(
                             Text(
                                 text = "Review all",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = p.secondaryText,
+                                color = p.accent,
                                 modifier = Modifier
                                     .clickable { selectedTab = "Memories" }
                                     .padding(vertical = 4.dp),
@@ -400,20 +372,17 @@ fun LibraryScreen(
             }
         }
 
-        // List rows separated by hairlines directly on canvas
         if (selectedTab == "Memories") {
             if (filteredMemories.isEmpty()) {
                 item {
-                    Box(modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin)) {
-                        MimoreEmptyState(
-                            title = "No memories yet",
-                            description = "Approved workflows, device habits, and corrections show up here so you can edit or delete them.",
-                        )
-                    }
+                    MimoreEmptyState(
+                        title = "No memories yet",
+                        description = "Approved workflows, device habits, and corrections appear here so you can review, edit, or delete them.",
+                    )
                 }
             } else {
-                itemsIndexed(filteredMemories, key = { _, it -> "mem-${it.id}" }) { idx, mem ->
-                    LibraryMemoryRow(
+                items(filteredMemories, key = { "mem-${it.id}" }) { mem ->
+                    LibraryMemoryCard(
                         memory = mem,
                         onApprove = { onApproveMemory(mem.id) },
                         onReject = { onRejectMemory(mem.id) },
@@ -421,56 +390,41 @@ fun LibraryScreen(
                         onDelete = { onDeleteMemory(mem.id) },
                         modifier = Modifier.animateItem(),
                     )
-                    if (idx < filteredMemories.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin),
-                            thickness = 0.6.dp,
-                            color = p.hairline,
-                        )
-                    }
                 }
             }
         } else if (filtered.isEmpty()) {
             item {
-                Box(modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin)) {
-                    MimoreEmptyState(
-                        title = if (items.isEmpty()) "Nothing saved yet" else "No matches",
-                        description = if (items.isEmpty()) {
-                            "Price comparisons, files, and notes you keep will appear here."
-                        } else {
-                            "No saved items match \"$searchQuery\"."
-                        },
-                    )
-                }
+                MimoreEmptyState(
+                    title = if (items.isEmpty()) "Nothing saved yet" else "No matches",
+                    description = if (items.isEmpty()) {
+                        "Price comparisons, files, and notes you keep will appear here."
+                    } else {
+                        "No saved items match \"$searchQuery\"."
+                    },
+                )
             }
         } else {
-            itemsIndexed(filtered, key = { _, it -> it.id }) { idx, item ->
-                LibraryItemRow(
+            items(filtered, key = { it.id }) { item ->
+                LibraryItemCard(
                     item = item,
                     onCopy = { clipboard.setText(AnnotatedString("${item.title}\n${item.content}")) },
                     onDelete = { onDeleteItem(item.id) },
                     modifier = Modifier.animateItem(),
                 )
-                if (idx < filtered.lastIndex) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin),
-                        thickness = 0.6.dp,
-                        color = p.hairline,
-                    )
-                }
             }
         }
     }
 }
 
 @Composable
-private fun LibraryItemRow(
+private fun LibraryItemCard(
     item: LibraryItemEntity,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
+    val interaction = remember { MutableInteractionSource() }
     val categoryLabel = when (item.category.lowercase()) {
         "comparison", "prices" -> "Price"
         "file" -> "File"
@@ -482,61 +436,69 @@ private fun LibraryItemRow(
         categoryLabel
     }
 
-    Column(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = MimoreSpacing.screenMargin, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+            .springyPressScale(interaction, pressedScale = 0.985f)
+            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
+        color = p.surface,
+        shape = RoundedCornerShape(MimoreSpacing.cardRadius),
+        shadowElevation = if (p.isDark) 1.dp else 2.dp,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Text(
-                text = metaLine,
-                style = MaterialTheme.typography.labelSmall,
-                color = p.mutedText,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = "Copy",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.secondaryText,
-                    modifier = Modifier
-                        .clickable(onClick = onCopy)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    text = metaLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = p.accent,
                 )
-                Text(
-                    text = "Delete",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.mutedText,
-                    modifier = Modifier
-                        .clickable(onClick = onDelete)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Copy",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.secondaryText,
+                        modifier = Modifier
+                            .clickable(onClick = onCopy)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                    Text(
+                        text = "Delete",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.mutedText,
+                        modifier = Modifier
+                            .clickable(onClick = onDelete)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
             }
-        }
 
-        Text(
-            text = item.title.replaceFirstChar { it.uppercase() },
-            style = MaterialTheme.typography.titleMedium,
-            color = p.primaryText,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = item.content,
-            style = MaterialTheme.typography.bodySmall,
-            color = p.secondaryText,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
+            Text(
+                text = item.title.replaceFirstChar { it.uppercase() },
+                style = MaterialTheme.typography.titleMedium,
+                color = p.primaryText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = item.content,
+                style = MaterialTheme.typography.bodySmall,
+                color = p.secondaryText,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
 @Composable
-private fun LibraryMemoryRow(
+private fun LibraryMemoryCard(
     memory: MemoryRecordEntity,
     onApprove: () -> Unit,
     onReject: () -> Unit,
@@ -558,100 +520,99 @@ private fun LibraryMemoryRow(
     val confPct = (memory.confidence * 100f).roundToInt().coerceIn(0, 100)
     val isPending = memory.approvalStatus == MemoryApprovalStatus.PENDING_APPROVAL.wireValue
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
-            .padding(horizontal = MimoreSpacing.screenMargin, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    MimoreSurfaceCard(
+        modifier = modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
+        borderColor = if (isPending) p.warning.copy(alpha = 0.4f) else null,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "$categoryLabel · $scopeLabel · $confPct%",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isPending) p.warning else p.mutedText,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = if (editing) "Cancel" else "Edit",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.secondaryText,
-                    modifier = Modifier
-                        .clickable { editing = !editing }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    text = "$categoryLabel · $scopeLabel · $confPct%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isPending) p.warning else p.accent,
                 )
-                Text(
-                    text = "Delete",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.mutedText,
-                    modifier = Modifier
-                        .clickable(onClick = onDelete)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
-            }
-        }
-
-        if (editing) {
-            MimoreTextField(
-                value = editTitle,
-                onValueChange = { editTitle = it },
-                label = "Title",
-                placeholder = "Memory title",
-            )
-            MimoreTextField(
-                value = editContent,
-                onValueChange = { editContent = it },
-                label = "Details",
-                placeholder = "Remembered workflow or detail",
-                singleLine = false,
-                minLines = 2,
-            )
-            MimorePrimaryButton(
-                text = "Save",
-                enabled = editTitle.isNotBlank() && editContent.isNotBlank(),
-                onClick = {
-                    onUpdate(editTitle, editContent)
-                    editing = false
-                },
-            )
-        } else {
-            Text(
-                text = memory.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = p.primaryText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = memory.content,
-                style = MaterialTheme.typography.bodySmall,
-                color = p.secondaryText,
-            )
-            if (isPending) {
-                Row(
-                    modifier = Modifier.padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "Approve",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = p.success,
+                        text = if (editing) "Cancel" else "Edit",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.secondaryText,
                         modifier = Modifier
-                            .clickable(onClick = onApprove)
-                            .padding(vertical = 4.dp),
+                            .clickable { editing = !editing }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
                     Text(
-                        text = "Reject",
+                        text = "Delete",
                         style = MaterialTheme.typography.labelMedium,
                         color = p.mutedText,
                         modifier = Modifier
-                            .clickable(onClick = onReject)
-                            .padding(vertical = 4.dp),
+                            .clickable(onClick = onDelete)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
+                }
+            }
+
+            if (editing) {
+                MimoreTextField(
+                    value = editTitle,
+                    onValueChange = { editTitle = it },
+                    label = "Title",
+                    placeholder = "Memory title",
+                )
+                MimoreTextField(
+                    value = editContent,
+                    onValueChange = { editContent = it },
+                    label = "Details",
+                    placeholder = "Remembered workflow or detail",
+                    singleLine = false,
+                    minLines = 2,
+                )
+                MimorePrimaryButton(
+                    text = "Save",
+                    enabled = editTitle.isNotBlank() && editContent.isNotBlank(),
+                    onClick = {
+                        onUpdate(editTitle, editContent)
+                        editing = false
+                    },
+                )
+            } else {
+                Text(
+                    text = memory.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.primaryText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = memory.content,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.secondaryText,
+                )
+                if (isPending) {
+                    Row(
+                        modifier = Modifier.padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Text(
+                            text = "Approve",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = p.success,
+                            modifier = Modifier
+                                .clickable(onClick = onApprove)
+                                .padding(vertical = 4.dp),
+                        )
+                        Text(
+                            text = "Reject",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.mutedText,
+                            modifier = Modifier
+                                .clickable(onClick = onReject)
+                                .padding(vertical = 4.dp),
+                        )
+                    }
                 }
             }
         }

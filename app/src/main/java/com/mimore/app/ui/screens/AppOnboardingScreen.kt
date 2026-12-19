@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,8 +30,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.prefs.VoiceProfile
 import com.mimore.app.ui.MimorePermissionsSnapshot
@@ -155,7 +159,7 @@ fun AppOnboardingScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MimorePorcupineMark(size = 20.dp, tint = p.primaryText)
+                    MimorePorcupineMark(size = 20.dp, tint = p.accent)
                     Text(
                         text = "Mimore",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -182,7 +186,7 @@ fun AppOnboardingScreen(
                     modifier = Modifier
                         .fillMaxWidth(progress)
                         .fillMaxHeight()
-                        .background(p.primaryText),
+                        .background(p.accent),
                 )
             }
 
@@ -211,18 +215,22 @@ fun AppOnboardingScreen(
                         0 -> {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                MimorePorcupineMark(size = 44.dp, tint = p.primaryText)
+                                MimorePorcupineMark(size = 56.dp, tint = p.accent)
+                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "An assistant that uses your phone for you.",
-                                    style = MaterialTheme.typography.displaySmall,
+                                    text = "Meet Mimore.",
+                                    style = MaterialTheme.typography.displaySmall.copy(fontSize = 36.sp, lineHeight = 42.sp),
                                     color = p.primaryText,
+                                    textAlign = TextAlign.Center,
                                 )
                                 Text(
-                                    text = "Give a task by text or voice. Mimore runs only when you ask and pauses for sensitive actions.",
+                                    text = "An assistant that uses your phone for you, only when you ask.",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = p.secondaryText,
+                                    textAlign = TextAlign.Center,
                                 )
                             }
                         }
@@ -534,30 +542,25 @@ fun AppOnboardingScreen(
                         else -> {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                MimorePorcupineMark(size = 40.dp, tint = p.primaryText)
+                                MimorePorcupineMark(size = 48.dp, tint = p.accent)
+                                MimoreStatusBadge(label = "Free plan ready", tone = MimoreBadgeTone.SUCCESS)
                                 Text(
                                     text = "Ready to start.",
                                     style = MaterialTheme.typography.displaySmall,
                                     color = p.primaryText,
+                                    textAlign = TextAlign.Center,
                                 )
-                                Text(
-                                    text = "Your account starts on the Free plan:",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = p.secondaryText,
-                                )
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(0.dp),
-                                ) {
-                                    HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                                    AllowanceRow("Rolling hour", "1 task / hour")
-                                    HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                                    AllowanceRow("Daily cap", "5 tasks / day")
-                                    HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                                    AllowanceRow("Steps per task", "Up to 20")
-                                    HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+                                MimoreSurfaceCard {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        AllowanceRow("Rolling hour", "1 task / hour")
+                                        HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+                                        AllowanceRow("Daily cap", "5 tasks / day")
+                                        HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+                                        AllowanceRow("Steps per task", "Up to 20")
+                                    }
                                 }
                             }
                         }

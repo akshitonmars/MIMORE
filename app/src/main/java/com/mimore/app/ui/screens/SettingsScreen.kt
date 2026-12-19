@@ -277,7 +277,7 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.labelLarge.copy(
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
-                                    color = if (selected) p.primaryText else p.secondaryText,
+                                    color = if (selected) p.accent else p.secondaryText,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -402,7 +402,7 @@ fun SettingsScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(16.dp)
-                                        .background(p.primaryText, CircleShape),
+                                        .background(p.accent, CircleShape),
                                 )
                             },
                             track = { sliderState ->
@@ -412,7 +412,7 @@ fun SettingsScreen(
                                     thumbTrackGapSize = 0.dp,
                                     drawStopIndicator = null,
                                     colors = SliderDefaults.colors(
-                                        activeTrackColor = p.primaryText,
+                                        activeTrackColor = p.accent,
                                         inactiveTrackColor = p.secondaryBackground,
                                     ),
                                 )

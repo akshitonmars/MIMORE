@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreErrorBanner
+import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimorePrimaryButton
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreStatusBadge
@@ -66,37 +67,48 @@ fun ProWaitlistScreen(
                 .padding(horizontal = MimoreSpacing.screenMargin, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            // Direct, left-aligned hero — zero sparkles, zero stacked badges
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Calm centred hero with tactile porcupine emblem
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MimorePorcupineMark(size = 44.dp, tint = p.accent)
                 Text(
                     text = "Higher limits when you need them.",
                     style = MaterialTheme.typography.displaySmall,
                     color = p.primaryText,
+                    textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = "Mimore Pro is still in development. Nothing is charged today — join the waitlist for early access.",
+                    text = "Nothing is charged today. Join the waitlist for early access when Mimore Pro opens.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = p.secondaryText,
+                    textAlign = TextAlign.Center,
                 )
             }
 
-            // Hairline comparison table
-            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                ComparisonRow("Limit", "Free", "Pro (planned)", isHeader = true)
-                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                ComparisonRow("Per hour", "1 task", "3 tasks*")
-                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                ComparisonRow("Per day", "5 tasks", "10 tasks*")
-                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                ComparisonRow("Steps per task", "Up to 20", "Up to 30*")
-                HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                ComparisonRow("Price", "Free", "TBD")
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "*Planned limits may change before launch. Current client and backend support up to 20 steps per task.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = p.mutedText,
-                )
+            // Tactile comparison card
+            MimoreSurfaceCard {
+                Column {
+                    ComparisonRow("Limit", "Free", "Pro (planned)", isHeader = true)
+                    HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+                    ComparisonRow("Per hour", "1 task", "3 tasks*")
+                    HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+                    ComparisonRow("Per day", "5 tasks", "10 tasks*")
+                    HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+                    ComparisonRow("Steps per task", "Up to 20", "Up to 30*")
+                    HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+                    ComparisonRow("Price", "Free", "TBD")
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "*Planned limits may change before launch. Current client and backend support up to 20 steps per task.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.mutedText,
+                    )
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -196,7 +208,7 @@ private fun ComparisonRow(
         Text(
             text = feature,
             style = if (isHeader) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium,
-            color = if (isHeader) p.mutedText else p.primaryText,
+            color = if (isHeader) p.mutedText else p.accent,
             modifier = Modifier.weight(1.1f),
         )
         Text(
@@ -213,7 +225,7 @@ private fun ComparisonRow(
             } else {
                 MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
             },
-            color = if (isHeader) p.mutedText else p.primaryText,
+            color = if (isHeader) p.mutedText else p.accent,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1.1f),
         )

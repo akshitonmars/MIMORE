@@ -11,6 +11,25 @@ import androidx.compose.ui.unit.sp
 import com.mimore.app.R
 
 @OptIn(ExperimentalTextApi::class)
+val NewsreaderFontFamily = FontFamily(
+    Font(
+        resId = R.font.newsreader,
+        weight = FontWeight.Normal,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+    ),
+    Font(
+        resId = R.font.newsreader,
+        weight = FontWeight.Medium,
+        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+    ),
+    Font(
+        resId = R.font.newsreader,
+        weight = FontWeight.SemiBold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    ),
+)
+
+@OptIn(ExperimentalTextApi::class)
 val FigtreeFontFamily = FontFamily(
     Font(
         resId = R.font.figtree,
@@ -40,7 +59,7 @@ val IbmPlexMonoFontFamily = FontFamily(
 )
 
 /**
- * Reserved strictly for technical numeric indices (step trace 01..20, build versions).
+ * Reserved strictly for technical numeric indices (step trace 01..20).
  */
 val MimoreMonoIndexStyle = TextStyle(
     fontFamily = IbmPlexMonoFontFamily,
@@ -51,23 +70,24 @@ val MimoreMonoIndexStyle = TextStyle(
 )
 
 /**
- * Unified single-family typography built on Figtree with tight display tracking
- * and tabular numerals on counters/captions — no editorial serif or mono-label clutter.
+ * Balanced pairing:
+ * - Newsreader: hero titles, wordmark, and screen display headers only.
+ * - Figtree: all card titles, rows, buttons, badges, navigation, and body text.
  */
 val MimoreTypography = Typography(
     displaySmall = TextStyle(
-        fontFamily = FigtreeFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 28.sp,
-        lineHeight = 34.sp,
-        letterSpacing = (-0.7).sp,
+        fontFamily = NewsreaderFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 32.sp,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.6).sp,
     ),
     headlineLarge = TextStyle(
-        fontFamily = FigtreeFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.5).sp,
+        fontFamily = NewsreaderFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 27.sp,
+        lineHeight = 33.sp,
+        letterSpacing = (-0.4).sp,
     ),
     headlineMedium = TextStyle(
         fontFamily = FigtreeFontFamily,
@@ -88,7 +108,7 @@ val MimoreTypography = Typography(
         fontFamily = FigtreeFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 15.sp,
-        lineHeight = 20.sp,
+        lineHeight = 21.sp,
     ),
     titleSmall = TextStyle(
         fontFamily = FigtreeFontFamily,

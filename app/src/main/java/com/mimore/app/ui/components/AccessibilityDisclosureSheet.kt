@@ -45,7 +45,7 @@ fun AccessibilityDisclosureDialog(
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                MimorePorcupineMark(size = 32.dp, tint = p.primaryText)
+                MimorePorcupineMark(size = 34.dp, tint = p.accent)
 
                 Text(
                     text = "Accessibility permission",
