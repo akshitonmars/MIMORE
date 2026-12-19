@@ -183,15 +183,15 @@ data class AppPreferencesState(
     val authProvider: String = "",
     val authCreatedAt: String = "",
     val localModeAccepted: Boolean = false,
-    val supabaseUrl: String = BuildConfig.SUPABASE_URL,
-    val supabaseAnonKey: String = BuildConfig.SUPABASE_ANON_KEY,
+    val neonAuthUrl: String = BuildConfig.NEON_AUTH_URL,
+    val supabaseAnonKey: String = "",
     val googleWebClientId: String = BuildConfig.GOOGLE_WEB_CLIENT_ID,
     val proWaitlistJoined: Boolean = false,
     val proWaitlistStatus: String = "",
     val proWaitlistJoinedAt: String = "",
 ) {
     val hasBackendUrl: Boolean get() = backendBaseUrl.isNotBlank()
-    val hasSupabaseConfig: Boolean get() = supabaseUrl.isNotBlank() && supabaseAnonKey.isNotBlank()
+    val hasNeonAuthConfig: Boolean get() = neonAuthUrl.isNotBlank()
     val isSignedIn: Boolean get() = authUserId.isNotBlank()
     val effectiveDisplayName: String
         get() = profileDisplayName.ifBlank {
@@ -326,7 +326,7 @@ class SecurePreferences @Inject constructor(
     private fun readConfig(): AppPreferencesState {
         val storedUrl = prefs.getString(KEY_BACKEND_URL, "")?.trim().orEmpty()
         val effectiveUrl = storedUrl.ifEmpty { BuildConfig.MIMORE_BACKEND_URL.trim() }
-        val storedSupabaseUrl = prefs.getString(KEY_SUPABASE_URL, "")?.trim().orEmpty()
+        val storedSupabaseUrl = prefs.getString(KEY_NEON_AUTH_URL, "")?.trim().orEmpty()
         val storedSupabaseAnon = prefs.getString(KEY_SUPABASE_ANON_KEY, "")?.trim().orEmpty()
         val storedGoogleClientId = prefs.getString(KEY_GOOGLE_WEB_CLIENT_ID, "")?.trim().orEmpty()
         val hasVoiceprint = !prefs.getString(KEY_VOICEPRINT_VECTOR, null).isNullOrBlank()
@@ -379,7 +379,7 @@ class SecurePreferences @Inject constructor(
             authProvider = prefs.getString(KEY_AUTH_PROVIDER, "") ?: "",
             authCreatedAt = prefs.getString(KEY_AUTH_CREATED_AT, "") ?: "",
             localModeAccepted = prefs.getBoolean(KEY_LOCAL_MODE_ACCEPTED, false),
-            supabaseUrl = storedSupabaseUrl.ifEmpty { BuildConfig.SUPABASE_URL.trim() },
+            neonAuthUrl = storedSupabaseUrl.ifEmpty { BuildConfig.NEON_AUTH_URL.trim() },
             supabaseAnonKey = storedSupabaseAnon.ifEmpty { BuildConfig.SUPABASE_ANON_KEY.trim() },
             googleWebClientId = storedGoogleClientId.ifEmpty { BuildConfig.GOOGLE_WEB_CLIENT_ID.trim() },
             proWaitlistJoined = prefs.getBoolean(KEY_PRO_WAITLIST_JOINED, false),
@@ -427,8 +427,8 @@ class SecurePreferences @Inject constructor(
             .putString(KEY_AUTH_PROVIDER, config.authProvider.trim())
             .putString(KEY_AUTH_CREATED_AT, config.authCreatedAt.trim())
             .putBoolean(KEY_LOCAL_MODE_ACCEPTED, config.localModeAccepted)
-            .putString(KEY_SUPABASE_URL, config.supabaseUrl.trim().trimEnd('/'))
-            .putString(KEY_SUPABASE_ANON_KEY, config.supabaseAnonKey.trim())
+            .putString(KEY_NEON_AUTH_URL, config.neonAuthUrl.trim().trimEnd('/'))
+            
             .putString(KEY_GOOGLE_WEB_CLIENT_ID, config.googleWebClientId.trim())
             .putBoolean(KEY_PRO_WAITLIST_JOINED, config.proWaitlistJoined)
             .putString(KEY_PRO_WAITLIST_STATUS, config.proWaitlistStatus.trim())
@@ -481,8 +481,8 @@ class SecurePreferences @Inject constructor(
         private const val KEY_AUTH_EXPIRES_AT_MS = "auth_expires_at_ms"
         private const val KEY_AUTH_PKCE_VERIFIER = "auth_pkce_verifier"
         private const val KEY_LOCAL_MODE_ACCEPTED = "local_mode_accepted"
-        private const val KEY_SUPABASE_URL = "supabase_url"
-        private const val KEY_SUPABASE_ANON_KEY = "supabase_anon_key"
+        private const val KEY_NEON_AUTH_URL = "neon_auth_url"
+        private const val KEY_SUPABASE_ANON_KEY = "supabase_anon_key_legacy"
         private const val KEY_GOOGLE_WEB_CLIENT_ID = "google_web_client_id"
         private const val KEY_PRO_WAITLIST_JOINED = "pro_waitlist_joined"
         private const val KEY_PRO_WAITLIST_STATUS = "pro_waitlist_status"
