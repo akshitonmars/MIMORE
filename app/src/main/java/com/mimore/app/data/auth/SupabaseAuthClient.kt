@@ -70,7 +70,7 @@ sealed interface ServerReservationResult {
 }
 
 /**
- * Lightweight, zero-bloat Supabase Auth + Google OAuth PKCE + Mimore Backend account/usage/waitlist client.
+ * Neon Auth session client + Mimore Backend account/usage/waitlist client.
  * Uses only existing OkHttp + kotlinx.serialization dependencies and never fabricates server success.
  */
 @Singleton
@@ -92,8 +92,8 @@ class SupabaseAuthClient @Inject constructor(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    val isSupabaseConfigured: Boolean
-        get() = securePreferences.currentConfig().hasSupabaseConfig
+    val isNeonAuthConfigured: Boolean
+        get() = securePreferences.currentConfig().hasNeonAuthConfig
 
     val isSignedIn: Boolean
         get() = securePreferences.currentConfig().isSignedIn && securePreferences.getAuthAccessToken().isNotBlank()
@@ -104,41 +104,29 @@ class SupabaseAuthClient @Inject constructor(
         displayName: String = "",
     ): Result<AuthUserProfile?> = withContext(Dispatchers.IO) {
         val cfg = securePreferences.currentConfig()
-        if (!cfg.hasSupabaseConfig) {
-            return@withContext Result.failure(
-                IllegalStateException("Supabase is not configured in this build yet. Add supabase.url and supabase.anon.key in local.properties or Settings."),
-            )
+        if (!cfg.hasNeonAuthConfig) {
+            return@withContext Result.failure(IllegalStateException("Neon Auth URL is not configured. Set neon.auth.url in local.properties or Settings."))
         }
         val cleanEmail = email.trim()
-        if (cleanEmail.isEmpty() || password.length < 6) {
-            return@withContext Result.failure(IllegalArgumentException("Enter a valid email and a password of at least 6 characters."))
+        if (cleanEmail.isEmpty() || password.length < 8) {
+            return@withContext Result.failure(IllegalArgumentException("Enter a valid email and a password of at least 8 characters."))
         }
         val payload = buildJsonObject {
             put("email", cleanEmail)
             put("password", password)
-            if (displayName.isNotBlank()) {
-                put("data", buildJsonObject { put("full_name", displayName.trim()) })
-            }
+            if (displayName.isNotBlank()) put("name", displayName.trim())
         }
         runCatching {
             val req = Request.Builder()
-                .url("${cfg.supabaseUrl}/auth/v1/signup")
-                .addHeader("apikey", cfg.supabaseAnonKey)
+                .url("${cfg.neonAuthUrl}/sign-up/email")
+                .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
                 .addHeader("Content-Type", "application/json")
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException(parseAuthError(body, "Sign up failed (${resp.code})"))
-                }
-                val parsed = json.decodeFromString<SupabaseTokenResponse>(body)
-                if (!parsed.accessToken.isNullOrBlank() && parsed.user != null) {
-                    persistSession(parsed, fallbackProvider = "email")
-                } else {
-                    // Email confirmation required before session token is minted
-                    null
-                }
+                if (!resp.isSuccessful) throw IllegalStateException(parseAuthError(body, "Sign up failed (${resp.code})"))
+                persistNeonSession(body, resp.headers("Set-Cookie"), "email")
             }
         }
     }
@@ -148,10 +136,8 @@ class SupabaseAuthClient @Inject constructor(
         password: String,
     ): Result<AuthUserProfile> = withContext(Dispatchers.IO) {
         val cfg = securePreferences.currentConfig()
-        if (!cfg.hasSupabaseConfig) {
-            return@withContext Result.failure(
-                IllegalStateException("Supabase is not configured in this build yet. Add supabase.url and supabase.anon.key in local.properties or Settings."),
-            )
+        if (!cfg.hasNeonAuthConfig) {
+            return@withContext Result.failure(IllegalStateException("Neon Auth URL is not configured. Set neon.auth.url in local.properties or Settings."))
         }
         val payload = buildJsonObject {
             put("email", email.trim())
@@ -159,144 +145,74 @@ class SupabaseAuthClient @Inject constructor(
         }
         runCatching {
             val req = Request.Builder()
-                .url("${cfg.supabaseUrl}/auth/v1/token?grant_type=password")
-                .addHeader("apikey", cfg.supabaseAnonKey)
+                .url("${cfg.neonAuthUrl}/sign-in/email")
+                .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
                 .addHeader("Content-Type", "application/json")
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException(parseAuthError(body, "Sign in failed (${resp.code})"))
-                }
-                val parsed = json.decodeFromString<SupabaseTokenResponse>(body)
-                persistSession(parsed, fallbackProvider = "email")
+                if (!resp.isSuccessful) throw IllegalStateException(parseAuthError(body, "Sign in failed (${resp.code})"))
+                persistNeonSession(body, resp.headers("Set-Cookie"), "email")
+                    ?: throw IllegalStateException("Neon Auth did not return an access token.")
             }
         }
     }
 
     /**
-     * Exchanges a Google ID token directly with Supabase GoTrue (for native Credential Manager / Google One Tap).
+     * Uses a native Google ID token with Better Auth. Production requires Mimore's own Google OAuth client.
      */
     suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUserProfile> = withContext(Dispatchers.IO) {
         val cfg = securePreferences.currentConfig()
-        if (!cfg.hasSupabaseConfig) {
-            return@withContext Result.failure(IllegalStateException("Supabase is not configured in this build yet."))
-        }
+        if (!cfg.hasNeonAuthConfig) return@withContext Result.failure(IllegalStateException("Neon Auth URL is not configured."))
+        if (idToken.isBlank()) return@withContext Result.failure(IllegalArgumentException("Google ID token is missing."))
         val payload = buildJsonObject {
             put("provider", "google")
-            put("id_token", idToken.trim())
+            put("idToken", buildJsonObject { put("token", idToken.trim()) })
         }
         runCatching {
             val req = Request.Builder()
-                .url("${cfg.supabaseUrl}/auth/v1/token?grant_type=id_token")
-                .addHeader("apikey", cfg.supabaseAnonKey)
+                .url("${cfg.neonAuthUrl}/sign-in/social")
+                .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
                 .addHeader("Content-Type", "application/json")
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException(parseAuthError(body, "Google sign-in failed (${resp.code})"))
-                }
-                val parsed = json.decodeFromString<SupabaseTokenResponse>(body)
-                persistSession(parsed, fallbackProvider = "google")
+                if (!resp.isSuccessful) throw IllegalStateException(parseAuthError(body, "Google sign-in failed (${resp.code})"))
+                persistNeonSession(body, resp.headers("Set-Cookie"), "google")
+                    ?: throw IllegalStateException("Google sign-in returned no Neon Auth session.")
             }
         }
     }
 
     /**
-     * Builds a real PKCE Google OAuth authorization Intent that redirects back to `mimore://auth/callback`.
+     * Google OAuth is withheld until Mimore's production OAuth client and native callback flow are configured.
      */
-    fun buildGoogleOAuthIntent(): Result<Intent> {
-        val cfg = securePreferences.currentConfig()
-        if (!cfg.hasSupabaseConfig) {
-            return Result.failure(
-                IllegalStateException("Supabase is not configured in this build yet. Add supabase.url and supabase.anon.key first."),
-            )
-        }
-        val verifierBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val codeVerifier = Base64.getUrlEncoder().withoutPadding().encodeToString(verifierBytes)
-        val challengeDigest = MessageDigest.getInstance("SHA-256").digest(codeVerifier.toByteArray(Charsets.US_ASCII))
-        val codeChallenge = Base64.getUrlEncoder().withoutPadding().encodeToString(challengeDigest)
-        securePreferences.savePkceCodeVerifier(codeVerifier)
+    fun buildGoogleOAuthIntent(): Result<Intent> = Result.failure(
+        IllegalStateException("Google sign-in is not configured for production yet. Configure Mimore's own Google OAuth client in Neon Auth. Email sign-in is available.")
+    )
 
-        val uri = Uri.parse("${cfg.supabaseUrl}/auth/v1/authorize").buildUpon()
-            .appendQueryParameter("provider", "google")
-            .appendQueryParameter("redirect_to", OAUTH_REDIRECT_URI)
-            .appendQueryParameter("code_challenge", codeChallenge)
-            .appendQueryParameter("code_challenge_method", "S256")
-            .build()
-
-        return Result.success(
-            Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-    }
-
-    /**
-     * Completes a PKCE callback arriving on `mimore://auth/callback?code=...`.
-     */
     suspend fun handleOAuthCallback(callbackUri: Uri): Result<AuthUserProfile> = withContext(Dispatchers.IO) {
-        val cfg = securePreferences.currentConfig()
-        if (!cfg.hasSupabaseConfig) {
-            return@withContext Result.failure(IllegalStateException("Supabase is not configured."))
-        }
-        val errorDesc = callbackUri.getQueryParameter("error_description") ?: callbackUri.getQueryParameter("error")
-        if (!errorDesc.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException(errorDesc))
-        }
-        val authCode = callbackUri.getQueryParameter("code").orEmpty()
-        if (authCode.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("Missing authorization code in Google sign-in callback."))
-        }
-        val codeVerifier = securePreferences.getPkceCodeVerifier()
-        if (codeVerifier.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Sign-in session expired. Please try Google sign-in again."))
-        }
-        val payload = buildJsonObject {
-            put("auth_code", authCode)
-            put("code_verifier", codeVerifier)
-        }
-        runCatching {
-            val req = Request.Builder()
-                .url("${cfg.supabaseUrl}/auth/v1/token?grant_type=pkce")
-                .addHeader("apikey", cfg.supabaseAnonKey)
-                .addHeader("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException(parseAuthError(body, "Google sign-in exchange failed (${resp.code})"))
-                }
-                val parsed = json.decodeFromString<SupabaseTokenResponse>(body)
-                persistSession(parsed, fallbackProvider = "google")
-            }
-        }
+        Result.failure(IllegalStateException("Google OAuth callback exchange is not configured for this build."))
     }
 
     suspend fun sendPasswordRecovery(email: String): Result<Unit> = withContext(Dispatchers.IO) {
         val cfg = securePreferences.currentConfig()
-        if (!cfg.hasSupabaseConfig) {
-            return@withContext Result.failure(IllegalStateException("Supabase is not configured in this build yet."))
-        }
+        if (!cfg.hasNeonAuthConfig) return@withContext Result.failure(IllegalStateException("Neon Auth URL is not configured."))
         val cleanEmail = email.trim()
-        if (cleanEmail.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("Enter your email address first."))
-        }
+        if (cleanEmail.isBlank()) return@withContext Result.failure(IllegalArgumentException("Enter your email address first."))
         val payload = buildJsonObject { put("email", cleanEmail) }
         runCatching {
             val req = Request.Builder()
-                .url("${cfg.supabaseUrl}/auth/v1/recover")
-                .addHeader("apikey", cfg.supabaseAnonKey)
+                .url("${cfg.neonAuthUrl}/request-password-reset")
+                .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
                 .addHeader("Content-Type", "application/json")
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException(parseAuthError(body, "Password reset failed (${resp.code})"))
-                }
+                if (!resp.isSuccessful) throw IllegalStateException(parseAuthError(body, "Password reset failed (${resp.code})"))
             }
         }
     }
@@ -304,39 +220,46 @@ class SupabaseAuthClient @Inject constructor(
     suspend fun ensureFreshAccessToken(): String? = withContext(Dispatchers.IO) {
         val cfg = securePreferences.currentConfig()
         val access = securePreferences.getAuthAccessToken()
-        if (!cfg.hasSupabaseConfig || access.isBlank()) return@withContext null
-        val expiresAt = securePreferences.getAuthExpiresAtMs()
-        if (expiresAt > System.currentTimeMillis() + 60_000L) return@withContext access
-
-        val refresh = securePreferences.getAuthRefreshToken()
-        if (refresh.isBlank()) return@withContext access
-        val payload = buildJsonObject { put("refresh_token", refresh) }
+        if (!cfg.hasNeonAuthConfig || access.isBlank()) return@withContext null
+        if (jwtExpiryMs(access) > System.currentTimeMillis() + 60_000L) return@withContext access
+        val cookie = securePreferences.getAuthRefreshToken()
+        if (cookie.isBlank()) return@withContext null
         runCatching {
             val req = Request.Builder()
-                .url("${cfg.supabaseUrl}/auth/v1/token?grant_type=refresh_token")
-                .addHeader("apikey", cfg.supabaseAnonKey)
-                .addHeader("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody(jsonMediaType))
+                .url("${cfg.neonAuthUrl}/get-session")
+                .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
+                .addHeader("Cookie", cookie)
+                .get()
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
-                val parsed = json.decodeFromString<SupabaseTokenResponse>(body)
-                persistSession(parsed, fallbackProvider = cfg.authProvider.ifBlank { "email" })
-                parsed.accessToken
+                val token = resp.header("set-auth-jwt") ?: extractAccessToken(body) ?: return@use null
+                securePreferences.saveAuthSession(
+                    accessToken = token,
+                    refreshToken = cookie,
+                    expiresAtMs = jwtExpiryMs(token),
+                    userId = cfg.authUserId,
+                    email = cfg.profileEmail,
+                    provider = cfg.authProvider.ifBlank { "email" },
+                    createdAt = cfg.authCreatedAt,
+                    displayName = cfg.profileDisplayName,
+                    avatarUrl = cfg.profilePhotoUri,
+                )
+                token
             }
-        }.getOrNull() ?: access
+        }.getOrNull()
     }
 
     suspend fun signOut(): Result<Unit> = withContext(Dispatchers.IO) {
         val cfg = securePreferences.currentConfig()
-        val access = securePreferences.getAuthAccessToken()
-        if (cfg.hasSupabaseConfig && access.isNotBlank()) {
+        val cookie = securePreferences.getAuthRefreshToken()
+        if (cfg.hasNeonAuthConfig && cookie.isNotBlank()) {
             runCatching {
                 val req = Request.Builder()
-                    .url("${cfg.supabaseUrl}/auth/v1/logout")
-                    .addHeader("apikey", cfg.supabaseAnonKey)
-                    .addHeader("Authorization", "Bearer $access")
+                    .url("${cfg.neonAuthUrl}/sign-out")
+                    .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
+                    .addHeader("Cookie", cookie)
                     .post("{}".toRequestBody(jsonMediaType))
                     .build()
                 client.newCall(req).execute().close()
@@ -435,33 +358,8 @@ class SupabaseAuthClient @Inject constructor(
     }
 
     suspend fun uploadAvatar(imageUri: Uri): Result<String> = withContext(Dispatchers.IO) {
-        val cfg = securePreferences.currentConfig()
-        val token = ensureFreshAccessToken()
-            ?: return@withContext Result.success(imageUri.toString())
-        if (!cfg.hasSupabaseConfig || cfg.authUserId.isBlank()) {
-            return@withContext Result.success(imageUri.toString())
-        }
-        runCatching {
-            val bytes = context.contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
-                ?: throw IllegalStateException("Could not read selected image.")
-            val mime = context.contentResolver.getType(imageUri) ?: "image/jpeg"
-            val ext = if (mime.contains("png")) "png" else "jpg"
-            val objectPath = "${cfg.authUserId}/avatar.$ext"
-            val uploadReq = Request.Builder()
-                .url("${cfg.supabaseUrl}/storage/v1/object/avatars/$objectPath")
-                .addHeader("apikey", cfg.supabaseAnonKey)
-                .addHeader("Authorization", "Bearer $token")
-                .addHeader("x-upsert", "true")
-                .post(bytes.toRequestBody(mime.toMediaType()))
-                .build()
-            client.newCall(uploadReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    // Preserve local URI honestly rather than failing the user's photo selection.
-                    return@runCatching imageUri.toString()
-                }
-                "${cfg.supabaseUrl}/storage/v1/object/public/avatars/$objectPath"
-            }
-        }
+        // Avatar files remain local until a dedicated object-storage provider is provisioned.
+        Result.success(imageUri.toString())
     }
 
     suspend fun deleteAccount(): Result<Unit> = withContext(Dispatchers.IO) {
@@ -578,7 +476,7 @@ class SupabaseAuthClient @Inject constructor(
                 }
                 val parsed = json.decodeFromString<ServerUsageResponse>(body)
                 val snap = parsed.snapshot
-                    ?: throw IllegalStateException("Server usage sync is awaiting Supabase setup.")
+                    ?: throw IllegalStateException("Server usage sync is awaiting Neon setup.")
                 UsageSnapshot(
                     plan = snap.plan,
                     dailyUsed = snap.dailyUsed,
@@ -693,41 +591,81 @@ class SupabaseAuthClient @Inject constructor(
         return this
     }
 
-    private fun persistSession(response: SupabaseTokenResponse, fallbackProvider: String): AuthUserProfile {
-        val token = response.accessToken ?: throw IllegalStateException("Missing access token in response.")
-        val user = response.user ?: throw IllegalStateException("Missing user info in response.")
-        val expiresAtMs = System.currentTimeMillis() + (response.expiresIn.coerceAtLeast(300L) * 1000L)
-        val fullName = user.userMetadata?.get("full_name")?.jsonPrimitive?.contentOrNull
-            ?: user.userMetadata?.get("name")?.jsonPrimitive?.contentOrNull
-            ?: ""
-        val avatar = user.userMetadata?.get("avatar_url")?.jsonPrimitive?.contentOrNull
-            ?: user.userMetadata?.get("picture")?.jsonPrimitive?.contentOrNull
-            ?: ""
-        val provider = user.appMetadata?.get("provider")?.jsonPrimitive?.contentOrNull ?: fallbackProvider
+    private fun persistNeonSession(
+        responseBody: String,
+        setCookieHeaders: List<String>,
+        fallbackProvider: String,
+    ): AuthUserProfile? {
+        val root = runCatching { json.decodeFromString<JsonObject>(responseBody) }
+            .getOrElse { throw IllegalStateException("Neon Auth returned an unreadable response.") }
+        val data = root["data"] as? JsonObject ?: root
+        val session = data["session"] as? JsonObject ?: root["session"] as? JsonObject ?: data
+        val user = data["user"] as? JsonObject ?: root["user"] as? JsonObject
+            ?: throw IllegalStateException("Neon Auth response did not include a user.")
+
+        fun field(obj: JsonObject, vararg names: String): String {
+            for (name in names) {
+                val value = obj[name]?.jsonPrimitive?.contentOrNull
+                if (!value.isNullOrBlank()) return value
+            }
+            return ""
+        }
+
+        val token = field(session, "access_token", "accessToken", "token")
+            .ifBlank { field(root, "access_token", "accessToken", "token") }
+        if (token.isBlank()) return null
+        val userId = field(user, "id")
+        if (userId.isBlank()) throw IllegalStateException("Neon Auth response did not include a user ID.")
+        val email = field(user, "email")
+        val displayName = field(user, "name", "displayName")
+        val avatar = field(user, "image", "avatar_url", "picture")
+        val cookie = setCookieHeaders.map { it.substringBefore(";").trim() }
+            .filter { it.contains("=") }
+            .joinToString("; ")
 
         securePreferences.saveAuthSession(
             accessToken = token,
-            refreshToken = response.refreshToken.orEmpty(),
-            expiresAtMs = expiresAtMs,
-            userId = user.id,
-            email = user.email.orEmpty(),
-            provider = provider,
-            createdAt = user.createdAt.orEmpty(),
-            displayName = fullName,
+            refreshToken = cookie,
+            expiresAtMs = jwtExpiryMs(token),
+            userId = userId,
+            email = email,
+            provider = fallbackProvider,
+            createdAt = field(user, "createdAt", "created_at"),
+            displayName = displayName,
             avatarUrl = avatar,
         )
-
         return AuthUserProfile(
-            id = user.id,
-            email = user.email.orEmpty(),
-            displayName = fullName,
+            id = userId,
+            email = email,
+            displayName = displayName,
             username = "",
             avatarUrl = avatar,
-            authProvider = provider,
+            authProvider = fallbackProvider,
             plan = "free",
-            createdAt = user.createdAt.orEmpty(),
+            createdAt = field(user, "createdAt", "created_at"),
         )
     }
+
+    private fun extractAccessToken(body: String): String? = runCatching {
+        val root = json.decodeFromString<JsonObject>(body)
+        val data = root["data"] as? JsonObject ?: root
+        val session = data["session"] as? JsonObject ?: root["session"] as? JsonObject ?: data
+        (session["access_token"] ?: session["accessToken"] ?: root["access_token"])
+            ?.jsonPrimitive?.contentOrNull
+    }.getOrNull()
+
+    private fun authOrigin(baseUrl: String): String {
+        val uri = Uri.parse(baseUrl)
+        return "${uri.scheme}://${uri.host}"
+    }
+
+    private fun jwtExpiryMs(token: String): Long = runCatching {
+        val part = token.split(".").getOrNull(1) ?: return@runCatching 0L
+        val decoded = String(Base64.getUrlDecoder().decode(part), Charsets.UTF_8)
+        val payload = json.decodeFromString<JsonObject>(decoded)
+        val exp = payload["exp"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
+        exp * 1000L
+    }.getOrDefault(0L)
 
     private fun parseAuthError(body: String, fallback: String): String {
         return runCatching {
@@ -746,11 +684,11 @@ class SupabaseAuthClient @Inject constructor(
     }
 
     @Serializable
-    private data class SupabaseTokenResponse(
+    private data class LegacySupabaseTokenResponse(
         @SerialName("access_token") val accessToken: String? = null,
         @SerialName("refresh_token") val refreshToken: String? = null,
         @SerialName("expires_in") val expiresIn: Long = 3600L,
-        val user: SupabaseUserDto? = null,
+        val user: LegacySupabaseUserDto? = null,
     )
 
     @Serializable
