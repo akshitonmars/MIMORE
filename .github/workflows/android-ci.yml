@@ -49,6 +49,7 @@ jobs:
       - name: Build Release APK
         env:
           MIMORE_BACKEND_URL: ${{ secrets.MIMORE_BACKEND_URL }}
+          NEON_AUTH_URL: ${{ secrets.NEON_AUTH_URL }}
           MIMORE_KEYSTORE_PASSWORD: ${{ secrets.MIMORE_KEYSTORE_PASSWORD }}
           MIMORE_KEY_ALIAS: ${{ secrets.MIMORE_KEY_ALIAS }}
           MIMORE_KEY_PASSWORD: ${{ secrets.MIMORE_KEY_PASSWORD }}
