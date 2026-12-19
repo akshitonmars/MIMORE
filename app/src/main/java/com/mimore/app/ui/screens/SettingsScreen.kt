@@ -75,7 +75,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onUpdatePreferences: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
-    onUpdateSupabaseConfig: (url: String, anonKey: String, googleClientId: String) -> Unit,
+    onUpdateNeonAuthConfig: (url: String, googleClientId: String) -> Unit,
     onCheckBackendHealth: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenAuth: () -> Unit,
@@ -93,7 +93,7 @@ fun SettingsScreen(
 ) {
     val p = MimoreTheme.palette
     var showServerSection by remember { mutableStateOf(false) }
-    var showSupabaseSection by remember { mutableStateOf(false) }
+    var showNeonAuthSection by remember { mutableStateOf(false) }
     var showVipSheet by remember { mutableStateOf(false) }
     var showAddVip by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
@@ -103,8 +103,7 @@ fun SettingsScreen(
     var clientTokenInput by remember(preferences.clientAccessToken) { mutableStateOf(preferences.clientAccessToken) }
     var revealToken by remember { mutableStateOf(false) }
 
-    var sbUrlInput by remember(preferences.neonAuthUrl) { mutableStateOf(preferences.neonAuthUrl) }
-    var sbAnonInput by remember(preferences.supabaseAnonKey) { mutableStateOf(preferences.supabaseAnonKey) }
+    var neonAuthUrlInput by remember(preferences.neonAuthUrl) { mutableStateOf(preferences.neonAuthUrl) }
     var googleClientInput by remember(preferences.googleWebClientId) { mutableStateOf(preferences.googleWebClientId) }
 
     var vipSender by remember { mutableStateOf("") }
@@ -546,9 +545,9 @@ fun SettingsScreen(
                         title = "Neon Auth",
                         trailing = if (preferences.hasNeonAuthConfig) "Configured" else "Not set",
                         trailingTone = if (preferences.hasNeonAuthConfig) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.WARNING,
-                        onClick = { showSupabaseSection = !showSupabaseSection },
+                        onClick = { showNeonAuthSection = !showNeonAuthSection },
                     )
-                    AnimatedVisibility(visible = showSupabaseSection) {
+                    AnimatedVisibility(visible = showNeonAuthSection) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -556,14 +555,13 @@ fun SettingsScreen(
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            MimoreTextField(value = sbUrlInput, onValueChange = { sbUrlInput = it }, label = "Neon Auth URL", placeholder = "https://...neonauth.../neondb/auth")
-                            MimoreTextField(value = sbAnonInput, onValueChange = { sbAnonInput = it }, label = "Neon Auth client key", placeholder = "No public client key required")
+                            MimoreTextField(value = neonAuthUrlInput, onValueChange = { neonAuthUrlInput = it }, label = "Neon Auth URL", placeholder = "https://...neonauth.../neondb/auth")
                             MimoreTextField(value = googleClientInput, onValueChange = { googleClientInput = it }, label = "Google Web Client ID (optional)", placeholder = "xxxx.apps.googleusercontent.com")
                             MimorePrimaryButton(
                                 text = "Save config",
                                 onClick = {
-                                    onUpdateSupabaseConfig(sbUrlInput, sbAnonInput, googleClientInput)
-                                    showSupabaseSection = false
+                                    onUpdateNeonAuthConfig(neonAuthUrlInput, googleClientInput)
+                                    showNeonAuthSection = false
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             )
