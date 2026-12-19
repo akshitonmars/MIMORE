@@ -407,7 +407,7 @@ class MainActivity : ComponentActivity() {
                                 onBack = ::popSubpage,
                                 onSelectTheme = viewModel::setThemeMode,
                                 onUpdatePreferences = viewModel::updatePreferences,
-                                onUpdateSupabaseConfig = viewModel::updateSupabaseConfig,
+                                onUpdateNeonAuthConfig = viewModel::updateNeonAuthConfig,
                                 onCheckBackendHealth = viewModel::checkBackendHealth,
                                 onOpenProfile = { pushSubpage(MimoreSubpage.PROFILE) },
                                 onOpenAuth = {
