@@ -37,9 +37,9 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         val backendUrl = resolveConfigValue("mimore.backend.url", "MIMORE_BACKEND_URL")
-            .ifEmpty { "https://backend-xi-three-47.vercel.app" }
-        val supabaseUrl = resolveConfigValue("supabase.url", "SUPABASE_URL")
-        val supabaseAnonKey = resolveConfigValue("supabase.anon.key", "SUPABASE_ANON_KEY")
+            .ifEmpty { "https://mimore-backend.vercel.app" }
+        val neonAuthUrl = resolveConfigValue("neon.auth.url", "NEON_AUTH_URL")
+        val supabaseAnonKey = ""
         val googleWebClientId = resolveConfigValue("google.web.client.id", "GOOGLE_WEB_CLIENT_ID")
 
         buildConfigField(
@@ -49,8 +49,8 @@ android {
         )
         buildConfigField(
             "String",
-            "SUPABASE_URL",
-            "\"$supabaseUrl\"",
+            "NEON_AUTH_URL",
+            "\"$neonAuthUrl\"",
         )
         buildConfigField(
             "String",
