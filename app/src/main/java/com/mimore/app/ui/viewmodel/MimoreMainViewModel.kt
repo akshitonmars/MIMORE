@@ -11,7 +11,7 @@ import com.mimore.app.brain.BackendHealthResponse
 import com.mimore.app.brain.BackendProvider
 import com.mimore.app.brain.MimoreAgentForegroundService
 import com.mimore.app.brain.SummaryCard
-import com.mimore.app.data.auth.SupabaseAuthClient
+import com.mimore.app.data.auth.NeonAuthClient
 import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.db.LibraryItemEntity
 import com.mimore.app.data.db.MemoryCategory
@@ -119,7 +119,7 @@ class MimoreMainViewModel @Inject constructor(
     private val voiceOutputEngine: VoiceOutputEngine,
     private val voiceTelemetryTracker: VoiceTelemetryTracker,
     private val memoryStore: MemoryStore,
-    private val authClient: SupabaseAuthClient,
+    private val authClient: NeonAuthClient,
     private val usageManager: UsageManager,
 ) : ViewModel() {
 
