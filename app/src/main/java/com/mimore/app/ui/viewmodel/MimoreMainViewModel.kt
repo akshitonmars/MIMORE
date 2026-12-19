@@ -746,8 +746,8 @@ class MimoreMainViewModel @Inject constructor(
     ) {
         securePreferences.updateConfig {
             it.copy(
-                supabaseUrl = supabaseUrl.trim().trimEnd('/'),
-                supabaseAnonKey = supabaseAnonKey.trim(),
+                neonAuthUrl = supabaseUrl.trim().trimEnd('/'),
+                supabaseAnonKey = "",
                 googleWebClientId = googleWebClientId.trim(),
             )
         }
