@@ -739,15 +739,13 @@ class MimoreMainViewModel @Inject constructor(
         completeAppOnboardingFull()
     }
 
-    fun updateSupabaseConfig(
-        supabaseUrl: String,
-        supabaseAnonKey: String,
+    fun updateNeonAuthConfig(
+        neonAuthUrl: String,
         googleWebClientId: String,
     ) {
         securePreferences.updateConfig {
             it.copy(
-                neonAuthUrl = supabaseUrl.trim().trimEnd('/'),
-                supabaseAnonKey = "",
+                neonAuthUrl = neonAuthUrl.trim().trimEnd('/'),
                 googleWebClientId = googleWebClientId.trim(),
             )
         }
