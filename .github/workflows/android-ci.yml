@@ -19,8 +19,11 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Install Backend Dependencies
+        run: npm install --prefix backend --no-audit --no-fund
+
       - name: Run Backend Unit Tests
-        run: node --test backend/test/providerRouter.test.mjs
+        run: node --test backend/test/*.test.mjs
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
