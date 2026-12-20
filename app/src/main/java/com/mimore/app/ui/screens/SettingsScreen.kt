@@ -317,13 +317,13 @@ fun SettingsScreen(
                     MimoreSettingsRow(
                         title = "Usage",
                         subtitle = "${usageSnapshot.dailyUsed} of ${usageSnapshot.dailyLimit} today · ${usageSnapshot.hourlyUsed} of ${usageSnapshot.hourlyLimit} this hour",
-                        trailing = "Free",
+                        trailing = if (usageSnapshot.plan.equals("pro", ignoreCase = true)) "Pro" else "Free",
                         onClick = onOpenUsage,
                     )
                     MimoreGroupDivider()
                     MimoreSettingsRow(
                         title = "Mimore Pro",
-                        subtitle = if (preferences.proWaitlistJoined) "On the waitlist" else "Higher limits coming soon",
+                        subtitle = "Free: 3/hour · 10/day · 15 steps. Pro: 5/hour · 30/day · 30 steps.",
                         trailing = if (preferences.proWaitlistJoined) "Joined" else "Waitlist",
                         trailingTone = if (preferences.proWaitlistJoined) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
                         onClick = onOpenPro,
@@ -382,17 +382,17 @@ fun SettingsScreen(
                                 color = p.primaryText,
                             )
                             Text(
-                                "${preferences.maxStepsCap} / 20",
+                                "${preferences.maxStepsCap.coerceAtMost(usageSnapshot.maxStepsPerTask)} / ${usageSnapshot.maxStepsPerTask}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = p.secondaryText,
                             )
                         }
                         Slider(
-                            value = preferences.maxStepsCap.toFloat(),
+                            value = preferences.maxStepsCap.coerceIn(5, usageSnapshot.maxStepsPerTask).toFloat(),
                             onValueChange = { v ->
-                                onUpdatePreferences { it.copy(maxStepsCap = v.roundToInt().coerceIn(5, 20)) }
+                                onUpdatePreferences { it.copy(maxStepsCap = v.roundToInt().coerceIn(5, usageSnapshot.maxStepsPerTask)) }
                             },
-                            valueRange = 5f..20f,
+                            valueRange = 5f..usageSnapshot.maxStepsPerTask.toFloat(),
                             thumb = {
                                 Box(
                                     modifier = Modifier
