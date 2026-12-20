@@ -291,7 +291,7 @@ class MimoreMainViewModel @Inject constructor(
                 }
                 is ReservationOutcome.Allowed -> {
                     _usageLimitNotice.value = null
-                    MimoreAgentForegroundService.startGoal(context, goal)
+                    MimoreAgentForegroundService.startGoal(context, goal, maxSteps = outcome.maxSteps)
                 }
             }
         }
