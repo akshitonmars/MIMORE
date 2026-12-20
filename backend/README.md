@@ -22,8 +22,8 @@ In Firebase Console, enable **Email/Password** under **Authentication -> Sign-in
 The public, unauthenticated manifest is available at:
 
 ```
-GET /v1/app/update?versionCode=11&distribution=direct
-GET /v1/app/update?versionCode=11&distribution=play
+GET /v1/app/update?versionCode=13&distribution=direct
+GET /v1/app/update?versionCode=13&distribution=play
 ```
 
 It is intentionally public so the app can check for updates before sign-in. The endpoint returns the latest version code/name, minimum supported version, release notes, and distribution-specific update destination. It does not deliver or install APKs itself.
