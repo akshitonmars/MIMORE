@@ -460,7 +460,6 @@ class MainActivity : ComponentActivity() {
                                 onSignIn = { email, pw -> viewModel.signInWithEmail(email, pw) { popSubpage() } },
                                 onSignUp = { email, pw, name -> viewModel.signUpWithEmail(email, pw, name) { popSubpage() } },
                                 onRecoverPassword = viewModel::sendPasswordRecovery,
-                                onGoogleSignIn = { viewModel.startGoogleSignIn(this@MainActivity) },
                                 onClearMessages = viewModel::clearAuthMessages,
                                 onBack = ::popSubpage,
                             )
@@ -530,7 +529,6 @@ class MainActivity : ComponentActivity() {
                             onSignIn = viewModel::signInWithEmail,
                             onSignUp = viewModel::signUpWithEmail,
                             onRecoverPassword = viewModel::sendPasswordRecovery,
-                            onGoogleSignIn = { viewModel.startGoogleSignIn(this@MainActivity) },
                             onClearAuthMessages = viewModel::clearAuthMessages,
                             onSaveProfile = { name, username -> viewModel.updateProfileDetails(name, username) },
                             onUpdatePhoto = viewModel::updateProfilePhoto,
@@ -559,7 +557,6 @@ class MainActivity : ComponentActivity() {
                                 viewModel.signUpWithEmail(email, password, displayName)
                             },
                             onRecoverPassword = viewModel::sendPasswordRecovery,
-                            onGoogleSignIn = { viewModel.startGoogleSignIn(this@MainActivity) },
                             onClearMessages = viewModel::clearAuthMessages,
                             onBack = {},
                             showBack = false,

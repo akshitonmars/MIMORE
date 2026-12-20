@@ -88,7 +88,6 @@ fun AppOnboardingScreen(
     onSignIn: (String, String, () -> Unit) -> Unit,
     onSignUp: (String, String, String, () -> Unit) -> Unit,
     onRecoverPassword: (String) -> Unit,
-    onGoogleSignIn: () -> Unit,
     onClearAuthMessages: () -> Unit,
     onSaveProfile: (String, String) -> Unit,
     onUpdatePhoto: (Uri) -> Unit,
@@ -271,7 +270,6 @@ fun AppOnboardingScreen(
                                     onSignIn = { onSignIn(email, password) { step = 2 } },
                                     onSignUp = { onSignUp(email, password, authName) { step = 2 } },
                                     onRecoverPassword = { onRecoverPassword(email) },
-                                    onGoogleSignIn = onGoogleSignIn,
                                 )
                             }
                         }

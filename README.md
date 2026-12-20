@@ -11,8 +11,8 @@ A calm, monochrome native Android OS assistant built with **Kotlin**, **Jetpack 
 - **`ui/` & `data/`** — 4-section swipeable `HorizontalPager` (`Command`, `Library` with explicit user capture controls, `Actions` expandable step timeline, and `Settings`), Room (`VipRuleEntity`, `TaskLogEntity`, `LibraryItemEntity`), Android 12+ Splash Screen, and custom monochrome app icon.
 
 ## Authentication
-- Firebase Authentication handles Google and email/password sign-in. The Android Firebase app config is in `app/google-services.json`.
-- Enable **Email/Password** and **Google** under Firebase Console → Authentication → Sign-in method.
+- Firebase Authentication handles email/password sign-in and password recovery. The Android Firebase app config is in `app/google-services.json`.
+- Enable **Email/Password** under Firebase Console → Authentication → Sign-in method.
 - The backend verifies Firebase ID tokens and uses Neon Postgres only for application data. Firebase UIDs are mapped deterministically to UUIDs for existing Postgres table compatibility.
 
 ## Setup
