@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -259,18 +260,19 @@ class NeonAuthClient @Inject constructor(
                         val cookie = cookies.map { it.substringBefore(";").trim() }
                             .filter { it.contains("=") }
                             .joinToString("; ")
-                        if (cookie.isBlank() && jwtHeader.isBlank()) {
+                        // Set-Auth-Jwt is an output header from Neon Auth, not a
+                        // credential accepted by /get-session. That endpoint must
+                        // be called with the session cookie returned by sign-in.
+                        if (cookie.isBlank()) {
                             throw IllegalStateException(
-                                "Google sign-in was accepted but Neon Auth returned neither user data nor a session cookie. Please retry."
+                                "Google sign-in did not return a readable user or session cookie. " +
+                                    "Neon Auth returned keys: ${runCatching { json.decodeFromString<JsonObject>(body).keys.joinToString() }.getOrDefault("unknown")}."
                             )
                         }
                         val sessionRequest = Request.Builder()
                             .url("${cfg.neonAuthUrl}/get-session")
                             .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
-                            .apply {
-                                if (cookie.isNotBlank()) addHeader("Cookie", cookie)
-                                if (jwtHeader.isNotBlank()) addHeader("set-auth-jwt", jwtHeader)
-                            }
+                            .addHeader("Cookie", cookie)
                             .get()
                             .build()
                         client.newCall(sessionRequest).execute().use { sessionResponse ->
@@ -686,6 +688,32 @@ class NeonAuthClient @Inject constructor(
         return this
     }
 
+    /**
+     * Finds a named object anywhere in a Better Auth / Neon Auth JSON envelope.
+     * Handles direct Better Auth responses and SDK-style data/result wrappers.
+     */
+    private fun findNestedObject(root: JsonObject, key: String): JsonObject? {
+        val direct = root[key] as? JsonObject
+        if (direct != null) return direct
+
+        for (value in root.values) {
+            when (value) {
+                is JsonObject -> {
+                    val nested = findNestedObject(value, key)
+                    if (nested != null) return nested
+                }
+                is JsonArray -> {
+                    for (item in value) {
+                        val nested = (item as? JsonObject)?.let { findNestedObject(it, key) }
+                        if (nested != null) return nested
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return null
+    }
+
     private fun persistNeonSession(
         responseBody: String,
         setCookieHeaders: List<String>,
@@ -694,17 +722,14 @@ class NeonAuthClient @Inject constructor(
     ): AuthUserProfile? {
         val root = runCatching { json.decodeFromString<JsonObject>(responseBody) }
             .getOrElse { throw IllegalStateException("Neon Auth returned an unreadable response.") }
-        val data = root["data"] as? JsonObject ?: root
-        val rootSession = root["session"] as? JsonObject
-        val dataSession = data["session"] as? JsonObject
-        val session = dataSession ?: rootSession ?: data
-        val user = (data["user"] as? JsonObject)
-            ?: (root["user"] as? JsonObject)
-            ?: (dataSession?.get("user") as? JsonObject)
-            ?: (rootSession?.get("user") as? JsonObject)
-            ?: ((root["result"] as? JsonObject)?.get("user") as? JsonObject)
+        // Better Auth normally returns { redirect, token, user }, while Neon SDK
+        // wrappers may add one or more { data } / { result } envelopes. Walk the
+        // JSON object tree instead of assuming a single response shape.
+        val session = findNestedObject(root, "session") ?: root
+        val user = findNestedObject(root, "user")
             ?: throw IllegalStateException(
-                "Neon Auth response did not include a user (top-level keys: ${root.keys.joinToString()}; data keys: ${data.keys.joinToString()})."
+                "Neon Auth returned a successful response without a user object " +
+                    "(top-level keys: ${root.keys.joinToString()})."
             )
 
         fun field(obj: JsonObject, vararg names: String): String {
