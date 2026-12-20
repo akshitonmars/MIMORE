@@ -185,7 +185,6 @@ data class AppPreferencesState(
     val authProvider: String = "",
     val authCreatedAt: String = "",
     val neonAuthUrl: String = "",
-    val googleWebClientId: String = BuildConfig.GOOGLE_WEB_CLIENT_ID,
     val proWaitlistJoined: Boolean = false,
     val proWaitlistStatus: String = "",
     val proWaitlistJoinedAt: String = "",
@@ -348,7 +347,6 @@ class SecurePreferences @Inject constructor(
     private fun readConfig(): AppPreferencesState {
         val storedUrl = prefs.getString(KEY_BACKEND_URL, "")?.trim().orEmpty()
         val effectiveUrl = storedUrl.ifEmpty { BuildConfig.MIMORE_BACKEND_URL.trim() }
-        val storedGoogleClientId = prefs.getString(KEY_GOOGLE_WEB_CLIENT_ID, "")?.trim().orEmpty()
         val hasVoiceprint = !prefs.getString(KEY_VOICEPRINT_VECTOR, null).isNullOrBlank()
         val migratedV2 = prefs.getBoolean(KEY_VOICE_V2_DEFAULT_APPLIED, false)
         val cloudTts = if (!migratedV2) {
@@ -399,7 +397,6 @@ class SecurePreferences @Inject constructor(
             authProvider = prefs.getString(KEY_AUTH_PROVIDER, "") ?: "",
             authCreatedAt = prefs.getString(KEY_AUTH_CREATED_AT, "") ?: "",
             neonAuthUrl = "",
-            googleWebClientId = storedGoogleClientId.ifEmpty { BuildConfig.GOOGLE_WEB_CLIENT_ID.trim() },
             proWaitlistJoined = prefs.getBoolean(KEY_PRO_WAITLIST_JOINED, false),
             proWaitlistStatus = prefs.getString(KEY_PRO_WAITLIST_STATUS, "") ?: "",
             proWaitlistJoinedAt = prefs.getString(KEY_PRO_WAITLIST_JOINED_AT, "") ?: "",
@@ -445,7 +442,6 @@ class SecurePreferences @Inject constructor(
             .putString(KEY_AUTH_PROVIDER, config.authProvider.trim())
             .putString(KEY_AUTH_CREATED_AT, config.authCreatedAt.trim())
             
-            .putString(KEY_GOOGLE_WEB_CLIENT_ID, config.googleWebClientId.trim())
             .putBoolean(KEY_PRO_WAITLIST_JOINED, config.proWaitlistJoined)
             .putString(KEY_PRO_WAITLIST_STATUS, config.proWaitlistStatus.trim())
             .putString(KEY_PRO_WAITLIST_JOINED_AT, config.proWaitlistJoinedAt.trim())
@@ -496,7 +492,6 @@ class SecurePreferences @Inject constructor(
         private const val KEY_AUTH_REFRESH_TOKEN = "auth_refresh_token"
         private const val KEY_AUTH_EXPIRES_AT_MS = "auth_expires_at_ms"
         private const val KEY_AUTH_PKCE_VERIFIER = "auth_pkce_verifier"
-        private const val KEY_GOOGLE_WEB_CLIENT_ID = "google_web_client_id_v2"
         private const val KEY_PRO_WAITLIST_JOINED = "pro_waitlist_joined"
         private const val KEY_PRO_WAITLIST_STATUS = "pro_waitlist_status"
         private const val KEY_PRO_WAITLIST_JOINED_AT = "pro_waitlist_joined_at"
