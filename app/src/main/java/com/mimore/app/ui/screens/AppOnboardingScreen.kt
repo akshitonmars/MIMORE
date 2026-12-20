@@ -89,7 +89,6 @@ fun AppOnboardingScreen(
     onSignUp: (String, String, String, () -> Unit) -> Unit,
     onRecoverPassword: (String) -> Unit,
     onGoogleSignIn: () -> Unit,
-    onContinueLocal: () -> Unit,
     onClearAuthMessages: () -> Unit,
     onSaveProfile: (String, String) -> Unit,
     onUpdatePhoto: (Uri) -> Unit,
@@ -273,10 +272,6 @@ fun AppOnboardingScreen(
                                     onSignUp = { onSignUp(email, password, authName) { step = 2 } },
                                     onRecoverPassword = { onRecoverPassword(email) },
                                     onGoogleSignIn = onGoogleSignIn,
-                                    onContinueLocal = {
-                                        onContinueLocal()
-                                        step = 2
-                                    },
                                 )
                             }
                         }
@@ -575,7 +570,7 @@ fun AppOnboardingScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (step > 0) {
+                if (step > 0 && (step != 1 || preferences.isSignedIn)) {
                     MimoreSecondaryButton(
                         text = "Back",
                         onClick = { step = (step - 1).coerceAtLeast(0) },
@@ -589,15 +584,16 @@ fun AppOnboardingScreen(
                         onClick = { step = 1 },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    1 -> MimorePrimaryButton(
-                        text = if (preferences.isSignedIn) "Continue" else "Skip for now",
-                        onClick = {
-                            if (!preferences.isSignedIn) onContinueLocal()
-                            step = 2
-                        },
-                        useAccent = preferences.isSignedIn,
-                        modifier = Modifier.weight(1f),
-                    )
+                    1 -> if (preferences.isSignedIn) {
+                        MimorePrimaryButton(
+                            text = "Continue",
+                            onClick = { step = 2 },
+                            useAccent = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
                     2 -> MimorePrimaryButton(
                         text = if (profileName.isNotBlank() || profileUsername.isNotBlank()) "Continue" else "Skip",
                         onClick = {
