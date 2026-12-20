@@ -1,6 +1,6 @@
 import { verifyClientAuth } from '../_lib/auth.js';
 import { getNeonSql, verifyNeonUser } from '../_lib/neon.js';
-import { FREE_PLAN_LIMITS, normalizeTimezone } from '../_lib/usagePolicy.js';
+import { limitsForPlan, normalizeTimezone } from '../_lib/usagePolicy.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
@@ -15,21 +15,26 @@ export default async function handler(req, res) {
 
   const timezone = normalizeTimezone(body.timezone);
   const goalPreview = String(body.goal || '').trim().slice(0, 120);
-  const maxSteps = Math.min(
-    FREE_PLAN_LIMITS.maxStepsPerTask,
-    Math.max(1, Number(body.maxSteps || FREE_PLAN_LIMITS.maxStepsPerTask)),
-  );
 
   try {
     const sql = getNeonSql();
+    const [profile] = await sql`
+      SELECT plan FROM public.profiles WHERE id = ${auth.user.id}::uuid LIMIT 1
+    `;
+    const limits = limitsForPlan(profile?.plan);
+    const maxSteps = Math.min(
+      limits.maxStepsPerTask,
+      Math.max(1, Number(body.maxSteps || limits.maxStepsPerTask)),
+    );
+
     const [row] = await sql`
       SELECT public.reserve_task_slot(
         ${auth.user.id}::uuid,
         ${clientRequestId},
         ${timezone},
         ${goalPreview},
-        ${FREE_PLAN_LIMITS.hourlyLimit},
-        ${FREE_PLAN_LIMITS.dailyLimit},
+        ${limits.hourlyLimit},
+        ${limits.dailyLimit},
         ${maxSteps}
       ) AS result
     `;
@@ -40,8 +45,8 @@ export default async function handler(req, res) {
 
     if (result.allowed === false) {
       const message = result.reason === 'daily_limit'
-        ? `You've used all ${FREE_PLAN_LIMITS.dailyLimit} tasks for today. Your allowance resets at midnight.`
-        : `Free plan allows ${FREE_PLAN_LIMITS.hourlyLimit} task per rolling hour.`;
+        ? `You've used all ${limits.dailyLimit} tasks for today. Your allowance resets at midnight.`
+        : `${limits.plan === 'pro' ? 'Pro' : 'Free'} plan allows ${limits.hourlyLimit} tasks per rolling hour.`;
       return res.status(429).json({ ok: false, ...result, message });
     }
     return res.status(200).json({ ok: true, enforcement: 'server_atomic', ...result });
