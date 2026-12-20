@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FREE_PLAN_LIMITS,
-  PRO_PLANNED_LIMITS,
+  PRO_PLAN_LIMITS,
   ROLLING_HOUR_MS,
   checkReservationAllowed,
   computeNextLocalMidnightMs,
@@ -11,19 +11,20 @@ import {
 } from '../api/v1/_lib/usagePolicy.js';
 import { extractBearerToken, firebaseUidToUuid, getNeonConfig, verifyNeonUser } from '../api/v1/_lib/neon.js';
 
-test('Free plan limits remain 1 per rolling hour, 5 per day and 20 steps', () => {
-  assert.equal(FREE_PLAN_LIMITS.hourlyLimit, 1);
-  assert.equal(FREE_PLAN_LIMITS.dailyLimit, 5);
-  assert.equal(FREE_PLAN_LIMITS.maxStepsPerTask, 20);
-  assert.equal(PRO_PLANNED_LIMITS.available, false);
-  assert.equal(PRO_PLANNED_LIMITS.maxStepsPerTask, 30);
+test('Free and Pro plans expose the current task, daily, and step limits', () => {
+  assert.equal(FREE_PLAN_LIMITS.hourlyLimit, 3);
+  assert.equal(FREE_PLAN_LIMITS.dailyLimit, 10);
+  assert.equal(FREE_PLAN_LIMITS.maxStepsPerTask, 15);
+  assert.equal(PRO_PLAN_LIMITS.hourlyLimit, 5);
+  assert.equal(PRO_PLAN_LIMITS.dailyLimit, 30);
+  assert.equal(PRO_PLAN_LIMITS.maxStepsPerTask, 30);
 });
 
-test('rolling 60-minute window blocks a second task and reports the next eligible time', () => {
+test('rolling 60-minute window blocks a fourth Free task and reports the next eligible time', () => {
   const nowMs = Date.parse('2026-12-19T10:30:00.000Z');
   const firstStart = nowMs - 20 * 60 * 1000;
   const decision = checkReservationAllowed({
-    events: [{ client_request_id: 'req-1', startedMs: firstStart, local_date: '2026-12-19', status: 'completed' }],
+    events: [0, 1, 2].map((idx) => ({ client_request_id: `req-${idx}`, startedMs: firstStart + idx * 1000, local_date: '2026-12-19', status: 'completed' })),
     clientRequestId: 'req-2',
     nowMs,
     timeZone: 'UTC',
@@ -35,7 +36,7 @@ test('rolling 60-minute window blocks a second task and reports the next eligibl
 
 test('daily limit uses the supplied local timezone', () => {
   const nowMs = Date.parse('2026-12-19T18:00:00.000Z');
-  const events = [0, 2, 4, 6, 8].map((hrsAgo, idx) => ({
+  const events = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18].map((hrsAgo, idx) => ({
     client_request_id: `req-${idx}`,
     startedMs: nowMs - hrsAgo * 60 * 60 * 1000 - 70 * 60 * 1000,
     local_date: formatLocalDate(nowMs, 'Asia/Kolkata'),
@@ -44,7 +45,7 @@ test('daily limit uses the supplied local timezone', () => {
   const decision = checkReservationAllowed({ events, clientRequestId: 'req-6', nowMs, timeZone: 'Asia/Kolkata' });
   assert.equal(decision.allowed, false);
   assert.equal(decision.reason, 'daily_limit');
-  assert.equal(decision.snapshot.dailyUsed, 5);
+  assert.equal(decision.snapshot.dailyUsed, 10);
   assert.equal(new Date(computeNextLocalMidnightMs(nowMs, 'Asia/Kolkata')).toISOString(), '2026-12-19T18:30:00.000Z');
 });
 
@@ -67,12 +68,14 @@ test('usage snapshot separates successful and failed task counts', () => {
       { startedMs: nowMs - 3 * 3600 * 1000, local_date: '2026-12-19', status: 'completed' },
       { startedMs: nowMs - 2 * 3600 * 1000, local_date: '2026-12-19', status: 'failed' },
       { startedMs: nowMs - 10 * 60 * 1000, local_date: '2026-12-19', status: 'running' },
+      { startedMs: nowMs - 20 * 60 * 1000, local_date: '2026-12-19', status: 'running' },
+      { startedMs: nowMs - 30 * 60 * 1000, local_date: '2026-12-19', status: 'running' },
     ],
     nowMs,
     timeZone: 'UTC',
   });
-  assert.equal(snapshot.dailyUsed, 3);
-  assert.equal(snapshot.dailyRemaining, 2);
+  assert.equal(snapshot.dailyUsed, 5);
+  assert.equal(snapshot.dailyRemaining, 7);
   assert.equal(snapshot.completedTasks, 1);
   assert.equal(snapshot.failedTasks, 1);
   assert.equal(snapshot.limitReason, 'hourly_limit');
