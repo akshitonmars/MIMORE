@@ -187,7 +187,7 @@ fun ProfileScreen(
                     )
                 }
                 MimoreStatusBadge(
-                    label = if (preferences.isSignedIn) "Free plan" else "Local profile",
+                    label = if (!preferences.isSignedIn) "Local profile" else if (usageSnapshot.plan.equals("pro", ignoreCase = true)) "Mimore Pro" else "Free plan",
                     tone = MimoreBadgeTone.ACCENT,
                 )
             }
@@ -269,7 +269,7 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Free plan",
+                            text = if (usageSnapshot.plan.equals("pro", ignoreCase = true)) "Mimore Pro" else "Free plan",
                             style = MaterialTheme.typography.titleMedium,
                             color = p.primaryText,
                         )
@@ -283,7 +283,7 @@ fun ProfileScreen(
                         progress = usageSnapshot.dailyUsed.toFloat() / usageSnapshot.dailyLimit.coerceAtLeast(1),
                     )
                     Text(
-                        text = "1 task/hour · 5 tasks/day · up to 20 steps/task",
+                        text = "${usageSnapshot.hourlyLimit} tasks/hour · ${usageSnapshot.dailyLimit} tasks/day · up to ${usageSnapshot.maxStepsPerTask} steps/task",
                         style = MaterialTheme.typography.labelSmall,
                         color = p.mutedText,
                     )
