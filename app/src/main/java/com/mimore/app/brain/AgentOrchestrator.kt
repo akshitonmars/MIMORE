@@ -116,7 +116,7 @@ class AgentOrchestrator @Inject constructor(
             return false
         }
         activeJob?.cancel()
-        val cappedSteps = configSource.currentConfig().maxStepsCap.coerceIn(1, 20)
+        val cappedSteps = configSource.currentConfig().maxStepsCap.coerceIn(1, 30)
         activeJob = scope.launch {
             runTaskLoop(
                 goal = saved.goal,
