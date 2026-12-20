@@ -217,6 +217,13 @@ class NeonAuthClient @Inject constructor(
         return GoogleIdTokenCredential.createFrom(credential.data).idToken
     }
 
+    /**
+     * Compatibility handler for old browser OAuth deep links. Current Google sign-in is native
+     * Credential Manager ID-token sign-in and does not use a browser callback.
+     */
+    suspend fun handleOAuthCallback(callbackUri: Uri): Result<AuthUserProfile> =
+        Result.failure(IllegalStateException("This sign-in link is no longer supported. Open Mimore and use Continue with Google."))
+
     suspend fun signInWithGoogleIdToken(idToken: String, nonce: String? = null): Result<AuthUserProfile> =
         withContext(Dispatchers.IO) {
             val cfg = securePreferences.currentConfig()
