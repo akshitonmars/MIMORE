@@ -229,7 +229,7 @@ class MainActivity : ComponentActivity() {
                                         append("Version ")
                                         append(update.latestVersionName.ifBlank { update.latestVersionCode.toString() })
                                         if (update.releaseNotes.isNotBlank()) {
-                                            append("\\n\\n")
+                                            append("\n\n")
                                             append(update.releaseNotes)
                                         }
                                         if (updateInstallMessage != null) {
