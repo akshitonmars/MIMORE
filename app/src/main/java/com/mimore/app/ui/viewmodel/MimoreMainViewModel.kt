@@ -277,7 +277,7 @@ class MimoreMainViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            val maxSteps = securePreferences.currentConfig().maxStepsCap.coerceIn(5, UsagePolicy.FREE_LIMITS.maxStepsPerTask)
+            val maxSteps = securePreferences.currentConfig().maxStepsCap.coerceIn(5, usageSnapshot.value.maxStepsPerTask)
             when (val outcome = usageManager.reserveTaskSlot(goal = goal, maxSteps = maxSteps)) {
                 is ReservationOutcome.Blocked -> {
                     _usageLimitNotice.value = UsageLimitNotice(
