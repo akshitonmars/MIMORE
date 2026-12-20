@@ -34,7 +34,7 @@ Configure these variables in the Vercel project:
 - `MIMORE_ANDROID_LATEST_VERSION_NAME` and `MIMORE_ANDROID_RELEASE_NOTES`.
 - `MIMORE_ANDROID_RELEASE_CHANNEL=stable`.
 - `MIMORE_ANDROID_APK_URL` — HTTPS URL to the signed APK for direct distribution.
-- `MIMORE_ANDROID_APK_SHA256` — optional 64-character SHA-256 digest for APK integrity verification.
+- `MIMORE_ANDROID_APK_SHA256` — required 64-character SHA-256 digest before a direct APK update is advertised.
 - `MIMORE_ANDROID_PLAY_STORE_URL` — optional Play listing override.
 - `MIMORE_ANDROID_FORCE_UPDATE=false` — use only for an urgent release.
 
