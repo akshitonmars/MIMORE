@@ -70,9 +70,9 @@ CREATE OR REPLACE FUNCTION public.reserve_task_slot(
   p_client_request_id text,
   p_timezone text DEFAULT 'UTC',
   p_goal_preview text DEFAULT '',
-  p_hourly_limit integer DEFAULT 1,
-  p_daily_limit integer DEFAULT 5,
-  p_max_steps integer DEFAULT 20
+  p_hourly_limit integer DEFAULT 3,
+  p_daily_limit integer DEFAULT 10,
+  p_max_steps integer DEFAULT 15
 )
 RETURNS jsonb
 LANGUAGE plpgsql
