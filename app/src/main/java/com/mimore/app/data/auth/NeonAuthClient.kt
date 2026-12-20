@@ -1,13 +1,19 @@
 package com.mimore.app.data.auth
 
+import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import com.mimore.app.data.prefs.SecurePreferences
 import com.mimore.app.data.usage.UsageDailyBucket
 import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.data.usage.UsageSnapshot
 import com.mimore.app.data.usage.LimitReason
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -160,42 +166,84 @@ class NeonAuthClient @Inject constructor(
     }
 
     /**
-     * Uses a native Google ID token with Better Auth. Production requires Mimore's own Google OAuth client.
+     * Starts Google's native Credential Manager flow and exchanges the returned ID token with Neon Auth.
+     * The Web OAuth client ID is the token audience; Android OAuth validates package + signing SHA-1.
      */
-    suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUserProfile> = withContext(Dispatchers.IO) {
+    suspend fun signInWithGoogle(activity: Activity): Result<AuthUserProfile> {
         val cfg = securePreferences.currentConfig()
-        if (!cfg.hasNeonAuthConfig) return@withContext Result.failure(IllegalStateException("Neon Auth URL is not configured."))
-        if (idToken.isBlank()) return@withContext Result.failure(IllegalArgumentException("Google ID token is missing."))
-        val payload = buildJsonObject {
-            put("provider", "google")
-            put("idToken", buildJsonObject { put("token", idToken.trim()) })
+        if (!cfg.hasNeonAuthConfig) {
+            return Result.failure(IllegalStateException("Neon Auth is not configured in this build."))
         }
-        runCatching {
-            val req = Request.Builder()
-                .url("${cfg.neonAuthUrl}/sign-in/social")
-                .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
-                .addHeader("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IllegalStateException(parseAuthError(body, "Google sign-in failed (${resp.code})"))
-                persistNeonSession(body, resp.headers("Set-Cookie"), "google")
-                    ?: throw IllegalStateException("Google sign-in returned no Neon Auth session.")
+        val webClientId = cfg.googleWebClientId.trim()
+        if (webClientId.isBlank()) {
+            return Result.failure(IllegalStateException("Google sign-in is not configured in this build. Update the Google Web Client ID."))
+        }
+
+        return try {
+            val nonceBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            val nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(nonceBytes)
+            val idToken = try {
+                requestGoogleIdToken(activity, webClientId, filterByAuthorizedAccounts = true, nonce = nonce)
+            } catch (_: NoCredentialException) {
+                requestGoogleIdToken(activity, webClientId, filterByAuthorizedAccounts = false, nonce = nonce)
+            }
+            signInWithGoogleIdToken(idToken, nonce)
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    private suspend fun requestGoogleIdToken(
+        activity: Activity,
+        webClientId: String,
+        filterByAuthorizedAccounts: Boolean,
+        nonce: String,
+    ): String {
+        val option = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(filterByAuthorizedAccounts)
+            .setServerClientId(webClientId)
+            .setNonce(nonce)
+            .setAutoSelectEnabled(false)
+            .build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(option)
+            .build()
+        val credential = CredentialManager.create(activity).getCredential(activity, request).credential
+        if (credential !is CustomCredential ||
+            credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+        ) {
+            throw IllegalStateException("Google returned an unsupported credential. Try another account.")
+        }
+        return GoogleIdTokenCredential.createFrom(credential.data).idToken
+    }
+
+    suspend fun signInWithGoogleIdToken(idToken: String, nonce: String? = null): Result<AuthUserProfile> =
+        withContext(Dispatchers.IO) {
+            val cfg = securePreferences.currentConfig()
+            if (!cfg.hasNeonAuthConfig) return@withContext Result.failure(IllegalStateException("Neon Auth URL is not configured."))
+            if (idToken.isBlank()) return@withContext Result.failure(IllegalArgumentException("Google ID token is missing."))
+            val payload = buildJsonObject {
+                put("provider", "google")
+                put("idToken", buildJsonObject {
+                    put("token", idToken.trim())
+                    if (!nonce.isNullOrBlank()) put("nonce", nonce)
+                })
+            }
+            runCatching {
+                val req = Request.Builder()
+                    .url("${cfg.neonAuthUrl}/sign-in/social")
+                    .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw IllegalStateException(parseAuthError(body, "Google sign-in failed (${resp.code})"))
+                    persistNeonSession(body, resp.headers("Set-Cookie"), "google")
+                        ?: throw IllegalStateException("Google sign-in returned no Neon Auth session.")
+                }
             }
         }
-    }
-
-    /**
-     * Google OAuth is withheld until Mimore's production OAuth client and native callback flow are configured.
-     */
-    fun buildGoogleOAuthIntent(): Result<Intent> = Result.failure(
-        IllegalStateException("Google sign-in is not configured for production yet. Configure Mimore's own Google OAuth client in Neon Auth. Email sign-in is available.")
-    )
-
-    suspend fun handleOAuthCallback(callbackUri: Uri): Result<AuthUserProfile> = withContext(Dispatchers.IO) {
-        Result.failure(IllegalStateException("Google OAuth callback exchange is not configured for this build."))
-    }
 
     suspend fun sendPasswordRecovery(email: String): Result<Unit> = withContext(Dispatchers.IO) {
         val cfg = securePreferences.currentConfig()
