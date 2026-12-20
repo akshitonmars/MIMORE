@@ -720,7 +720,7 @@ class NeonAuthClient @Inject constructor(
         fallbackProvider: String,
         authJwtHeader: String = "",
     ): AuthUserProfile? {
-        val root = runCatching { json.decodeFromString<JsonObject>(responseBody) }
+        val parsed = runCatching { json.parseToJsonElement(responseBody) }
             .getOrElse { error ->
                 val trimmed = responseBody.trimStart()
                 val bodyType = when {
@@ -739,6 +739,9 @@ class NeonAuthClient @Inject constructor(
                         "Parser: $parserHint"
                 )
             }
+        // Some Neon Auth responses legitimately contain JSON null instead of an object.
+        // Treat that as an absent direct session and let the caller try get-session.
+        val root = parsed as? JsonObject ?: return null
         // Better Auth normally returns { redirect, token, user }, while Neon SDK
         // wrappers may add one or more { data } / { result } envelopes. Walk the
         // JSON object tree instead of assuming a single response shape.
