@@ -214,6 +214,11 @@ class NeonAuthClient @Inject constructor(
     suspend fun handleOAuthCallback(callbackUri: Uri): Result<AuthUserProfile> =
         Result.failure(IllegalStateException("This sign-in link is no longer supported. Open Mimore and use Continue with Google."))
 
+    suspend fun signOut() = withContext(Dispatchers.IO) {
+        firebaseAuth.signOut()
+        securePreferences.clearAuthSession()
+    }
+
     @Suppress("UNUSED_PARAMETER")
     suspend fun signInWithGoogleIdToken(idToken: String, nonce: String? = null): Result<AuthUserProfile> =
         withContext(Dispatchers.IO) {
