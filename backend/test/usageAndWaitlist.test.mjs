@@ -42,7 +42,7 @@ test('daily limit uses the supplied local timezone', () => {
     local_date: formatLocalDate(nowMs, 'Asia/Kolkata'),
     status: idx === 4 ? 'failed' : 'completed',
   }));
-  const decision = checkReservationAllowed({ events, clientRequestId: 'req-6', nowMs, timeZone: 'Asia/Kolkata' });
+  const decision = checkReservationAllowed({ events, clientRequestId: 'req-11', nowMs, timeZone: 'Asia/Kolkata' });
   assert.equal(decision.allowed, false);
   assert.equal(decision.reason, 'daily_limit');
   assert.equal(decision.snapshot.dailyUsed, 10);
