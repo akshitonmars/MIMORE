@@ -31,8 +31,8 @@ android {
         applicationId = "com.mimore.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.4.2"
+        versionCode = 10
+        versionName = "0.4.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -41,6 +41,7 @@ android {
         val neonAuthUrl = resolveConfigValue("neon.auth.url", "NEON_AUTH_URL")
             .ifEmpty { "https://ep-ancient-tooth-bice6f5g.neonauth.c-5.ap-southeast-1.aws.neon.tech/neondb/auth" }
         val googleWebClientId = resolveConfigValue("google.web.client.id", "GOOGLE_WEB_CLIENT_ID")
+            .ifEmpty { "127666362228-qo8cfhequjtvph3a35ke8vo27etecb63.apps.googleusercontent.com" }
 
         buildConfigField(
             "String",
@@ -116,6 +117,9 @@ dependencies {
     implementation(libs.androidx.lifecycle.service)
     implementation(libs.androidx.savedstate.ktx)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
