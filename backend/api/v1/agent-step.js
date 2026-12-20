@@ -1,7 +1,7 @@
 import { verifyClientAuth } from './_lib/auth.js';
 import { executeWithOrchestration } from './_lib/providerRouter.js';
 import { limitsForPlan } from './_lib/usagePolicy.js';
-import { extractBearerToken, verifyNeonUser } from './_lib/neon.js';
+import { extractBearerToken, getNeonSql, verifyNeonUser } from './_lib/neon.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
@@ -20,7 +20,6 @@ export default async function handler(req, res) {
     const auth = await verifyNeonUser(req);
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     try {
-      const { getNeonSql } = await import('./_lib/neon.js');
       const sql = getNeonSql();
       const [profile] = await sql`
         SELECT plan FROM public.profiles WHERE id = ${auth.user.id}::uuid LIMIT 1
