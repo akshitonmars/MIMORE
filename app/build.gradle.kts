@@ -39,9 +39,6 @@ android {
 
         val backendUrl = resolveConfigValue("mimore.backend.url", "MIMORE_BACKEND_URL")
             .ifEmpty { "https://backend-xi-three-47.vercel.app" }
-        val googleWebClientId = resolveConfigValue("google.web.client.id", "GOOGLE_WEB_CLIENT_ID")
-            .ifEmpty { "219241420388-sv5onkog45s0bn4jtn876h6emm4l952u.apps.googleusercontent.com" }
-
         buildConfigField(
             "String",
             "MIMORE_BACKEND_URL",
@@ -51,11 +48,6 @@ android {
             "String",
             "FIREBASE_PROJECT_ID",
             "\"mimore-47ec3\"",
-        )
-        buildConfigField(
-            "String",
-            "GOOGLE_WEB_CLIENT_ID",
-            "\"$googleWebClientId\"",
         )
     }
 
@@ -116,9 +108,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.service)
     implementation(libs.androidx.savedstate.ktx)
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.credentials)
-    implementation(libs.androidx.credentials.play.services.auth)
-    implementation(libs.googleid)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
 
