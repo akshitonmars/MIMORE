@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+import com.google.android.play.core.appupdate.AppUpdateOptions
 import com.google.android.play.core.install.InstallStateUpdatedListener
 import com.google.android.play.core.install.model.AppUpdateType
 import com.google.android.play.core.install.model.InstallStatus
@@ -117,7 +118,7 @@ object MimoreUpdateManager {
                     }
                 }
                 runCatching {
-                    manager.startUpdateFlowForResult(info, activity, selectedType, 4107)
+                    manager.startUpdateFlowForResult(info, activity, AppUpdateOptions.newBuilder(selectedType).build(), 4107)
                 }.onFailure {
                     openPlayListing(activity, fallbackUrl)
                 }
