@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -214,7 +215,11 @@ fun Modifier.springyPressScale(
     pressedScale: Float = 0.97f,
 ): Modifier = composed {
     val reducedMotion = rememberReducedMotion()
+    val haptics = LocalHapticFeedback.current
     val pressed by interactionSource.collectIsPressedAsState()
+    LaunchedEffect(pressed) {
+        if (pressed) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
     val scale by animateFloatAsState(
         targetValue = if (pressed && !reducedMotion) pressedScale else 1f,
         animationSpec = spring(
@@ -346,6 +351,14 @@ fun MimoreIconBottomNav(
                             label = "nav_icon_tint",
                         )
                         val interaction = remember { MutableInteractionSource() }
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (isSelected) 1.10f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                            label = "nav_icon_scale",
+                        )
                         Box(
                             modifier = Modifier
                                 .width(itemWidth)
@@ -360,10 +373,11 @@ fun MimoreIconBottomNav(
                                     indication = null,
                                     role = Role.Tab,
                                 ) {
-                                    if (!isSelected) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
                                     onSelectTab(tab)
+                                }
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -390,13 +404,13 @@ private fun NavGlyph(
         MimoreTab.COMMANDS -> {
             // Mimore's own porcupine mark — unmistakable brand character, zero sparkle
             MimorePorcupineMark(
-                size = if (active) 22.dp else 20.dp,
+                size = if (active) 26.dp else 21.dp,
                 tint = tint,
             )
         }
         MimoreTab.LIBRARY -> {
             val strokeWidthDp = if (active) 1.85.dp else 1.55.dp
-            Canvas(modifier = Modifier.size(20.dp).clipToBounds()) {
+            Canvas(modifier = Modifier.size(if (active) 24.dp else 21.dp).clipToBounds()) {
                 val stroke = Stroke(width = strokeWidthDp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 val w = size.width
                 val h = size.height
@@ -433,7 +447,7 @@ private fun NavGlyph(
         }
         MimoreTab.PRIVACY -> {
             val strokeWidthDp = if (active) 1.85.dp else 1.55.dp
-            Canvas(modifier = Modifier.size(20.dp).clipToBounds()) {
+            Canvas(modifier = Modifier.size(if (active) 24.dp else 21.dp).clipToBounds()) {
                 val stroke = Stroke(width = strokeWidthDp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 val w = size.width
                 val h = size.height
