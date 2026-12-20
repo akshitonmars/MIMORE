@@ -280,6 +280,18 @@ class NeonAuthClient @Inject constructor(
                             if (!sessionResponse.isSuccessful) {
                                 throw IllegalStateException(parseAuthError(sessionBody, "Google session lookup failed (${sessionResponse.code})."))
                             }
+                            if (sessionBody.trim() == "null" || sessionBody.isBlank()) {
+                                val cookieNames = cookie.split(";")
+                                    .map { it.substringBefore("=").trim() }
+                                    .filter { it.isNotBlank() }
+                                    .distinct()
+                                    .joinToString()
+                                throw IllegalStateException(
+                                    "Neon Auth /get-session returned ${if (sessionBody.isBlank()) "an empty body" else "JSON null"} " +
+                                        "(HTTP ${sessionResponse.code}). Session cookie names sent: ${cookieNames.ifBlank { "none" }}. " +
+                                        "The sign-in response did not establish a session that Neon Auth can read."
+                                )
+                            }
                             persistNeonSession(
                                 sessionBody,
                                 sessionResponse.headers("Set-Cookie").ifEmpty { cookies },
