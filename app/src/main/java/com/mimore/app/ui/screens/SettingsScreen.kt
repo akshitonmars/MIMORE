@@ -75,7 +75,6 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onUpdatePreferences: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
-    onUpdateNeonAuthConfig: (url: String, googleClientId: String) -> Unit,
     onCheckBackendHealth: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenAuth: () -> Unit,
