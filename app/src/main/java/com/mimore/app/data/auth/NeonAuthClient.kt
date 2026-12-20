@@ -244,6 +244,7 @@ class NeonAuthClient @Inject constructor(
                     // Without this, Managed Auth may issue only verifier/challenge cookies,
                     // which cannot establish a native session.
                     .addHeader("x-skip-oauth-proxy", "true")
+                    .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
                     .addHeader("Content-Type", "application/json")
                     .post(payload.toString().toRequestBody(jsonMediaType))
                     .build()
