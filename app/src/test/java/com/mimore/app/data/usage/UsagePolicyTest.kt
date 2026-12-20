@@ -77,7 +77,7 @@ class UsagePolicyTest {
         val events = (0 until 10).map { idx ->
             event("req-$idx", now - (idx * 2L + 2L) * 3_600_000L, ist, if (idx == 4) "failed" else "completed")
         }
-        val outcome = UsagePolicy.checkLocalReservation(events, "req-6", now, ist)
+        val outcome = UsagePolicy.checkLocalReservation(events, "req-11", now, ist)
         assertTrue(outcome is ReservationOutcome.Blocked)
         val blocked = outcome as ReservationOutcome.Blocked
         assertEquals(LimitReason.DAILY_LIMIT, blocked.reason)
