@@ -112,15 +112,16 @@ class UsageManager @Inject constructor(
         return when (val localOutcome = UsagePolicy.checkLocalReservation(localEvents, requestId, nowMs, zoneId, activeLimits)) {
             is ReservationOutcome.Blocked -> localOutcome
             is ReservationOutcome.Allowed -> {
+                val effectiveMaxSteps = maxSteps.coerceIn(1, activeLimits.maxStepsPerTask)
                 if (!localOutcome.duplicate) {
-                    recordLocalStart(requestId, goal, nowMs, zoneId, localOutcome.maxSteps)
+                    recordLocalStart(requestId, goal, nowMs, zoneId, effectiveMaxSteps)
                 }
                 activeClientRequestId = requestId
                 val updated = UsagePolicy.evaluate(
                     usageDao.listSince(sinceMs), nowMs, zoneId,
                     limits = activeLimits, syncedWithServer = false,
                 )
-                localOutcome.copy(snapshot = updated)
+                localOutcome.copy(maxSteps = if (localOutcome.duplicate) localOutcome.maxSteps else effectiveMaxSteps, snapshot = updated)
             }
         }
     }
