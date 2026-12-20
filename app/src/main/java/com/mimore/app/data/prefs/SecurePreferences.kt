@@ -412,7 +412,7 @@ class SecurePreferences @Inject constructor(
             .putBoolean(KEY_ALLOW_CAPTURE_COMPARISONS, config.allowCaptureComparisons)
             .putBoolean(KEY_ALLOW_CAPTURE_FACTS, config.allowCaptureFacts)
             .putBoolean(KEY_ASK_BEFORE_LIBRARY_SAVE, config.askBeforeSavingToLibrary)
-            .putInt(KEY_MAX_STEPS_CAP, config.maxStepsCap.coerceIn(5, 20))
+            .putInt(KEY_MAX_STEPS_CAP, config.maxStepsCap.coerceIn(5, 30))
             .putBoolean(KEY_STRICT_LEVEL3_CONFIRM, config.strictLevel3Confirm)
             .putString(KEY_VOICE_PERSONA, config.voicePersona.wireValue)
             .putString(KEY_VOICE_LANG_STYLE, config.voiceLanguageStyle.wireValue)
