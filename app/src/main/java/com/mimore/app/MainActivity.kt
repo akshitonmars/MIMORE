@@ -557,7 +557,6 @@ class MainActivity : ComponentActivity() {
                                 viewModel.signUpWithEmail(email, password, displayName)
                             },
                             onRecoverPassword = viewModel::sendPasswordRecovery,
-                            onGoogleSignIn = { viewModel.startGoogleSignIn(this@MainActivity) },
                             onClearMessages = viewModel::clearAuthMessages,
                             onBack = {},
                             showBack = false,
