@@ -230,8 +230,11 @@ class NeonAuthClient @Inject constructor(
             val cfg = securePreferences.currentConfig()
             if (!cfg.hasNeonAuthConfig) return@withContext Result.failure(IllegalStateException("Neon Auth URL is not configured."))
             if (idToken.isBlank()) return@withContext Result.failure(IllegalArgumentException("Google ID token is missing."))
+            val nativeOrigin = authOrigin(cfg.neonAuthUrl)
             val payload = buildJsonObject {
                 put("provider", "google")
+                // Keep the callback absolute for Managed Auth's native request path.
+                put("callbackURL", nativeOrigin)
                 put("idToken", buildJsonObject {
                     put("token", idToken.trim())
                     if (!nonce.isNullOrBlank()) put("nonce", nonce)
@@ -244,7 +247,9 @@ class NeonAuthClient @Inject constructor(
                     // Without this, Managed Auth may issue only verifier/challenge cookies,
                     // which cannot establish a native session.
                     .addHeader("x-skip-oauth-proxy", "true")
-                    .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
+                    // Match Better Auth's native-client request convention using the trusted HTTPS origin.
+                    .addHeader("expo-origin", nativeOrigin)
+                    .addHeader("Origin", nativeOrigin)
                     .addHeader("Content-Type", "application/json")
                     .post(payload.toString().toRequestBody(jsonMediaType))
                     .build()
