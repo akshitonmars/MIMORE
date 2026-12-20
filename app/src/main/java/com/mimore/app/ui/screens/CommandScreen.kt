@@ -1,6 +1,7 @@
 package com.mimore.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -32,6 +33,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -97,13 +101,31 @@ private data class SuggestedActionItem(
     val kind: String,
 )
 
-private val SUGGESTED_ACTIONS = listOf(
-    SuggestedActionItem("Find a file", "Find my latest train tickets PDF in Downloads", "search"),
-    SuggestedActionItem("Compare prices", "Compare bread prices on Blinkit and Zepto without ordering", "price"),
-    SuggestedActionItem("Recent receipts", "Find recent receipts in Downloads and list them for me", "folder"),
-    SuggestedActionItem("Share a photo", "Open Gallery and help me share my latest photo on WhatsApp", "image"),
-    SuggestedActionItem("Nearby coffee", "Open Google Maps and find coffee shops nearby", "pin"),
-)
+private fun suggestedActionsFromHistory(sessions: List<TaskSessionUi>): List<SuggestedActionItem> =
+    sessions.asSequence()
+        .mapNotNull { session ->
+            val prompt = session.goal.trim()
+            if (prompt.isBlank()) return@mapNotNull null
+            val normalized = prompt.lowercase(Locale.ROOT)
+            val kind = when {
+                listOf("file", "download", "pdf", "document", "receipt").any(normalized::contains) -> "folder"
+                listOf("compare", "price", "cost", "cheaper", "deal").any(normalized::contains) -> "price"
+                listOf("share", "send", "whatsapp", "message").any(normalized::contains) -> "image"
+                listOf("map", "nearby", "location", "route", "restaurant", "coffee").any(normalized::contains) -> "pin"
+                else -> "search"
+            }
+            val label = when (kind) {
+                "folder" -> "Find a file"
+                "price" -> "Compare prices"
+                "image" -> "Share or message"
+                "pin" -> "Explore nearby"
+                else -> prompt.take(24).let { if (prompt.length > 24) "$it…" else it }
+            }
+            SuggestedActionItem(label = label, prompt = prompt, kind = kind)
+        }
+        .distinctBy { it.prompt.lowercase(Locale.ROOT) }
+        .take(5)
+        .toList()
 
 @Composable
 fun CommandScreen(
@@ -156,6 +178,26 @@ fun CommandScreen(
             in 12..16 -> "Good afternoon."
             in 17..21 -> "Good evening."
             else -> "Up late?"
+        }
+    }
+    val heroSubtitles = remember {
+        listOf(
+            "What should we handle on your phone?",
+            "One thought is enough. Mimore can take it from here.",
+            "Find it, compare it, send it — just ask.",
+            "Your phone, ready when you are.",
+        )
+    }
+    var heroSubtitleIndex by remember { mutableIntStateOf(0) }
+    var quickSettingsExpanded by remember { mutableStateOf(false) }
+    val suggestedActions = remember(visibleRecents) {
+        suggestedActionsFromHistory(visibleRecents)
+    }
+
+    LaunchedEffect(heroSubtitles) {
+        while (true) {
+            delay(4200L)
+            heroSubtitleIndex = (heroSubtitleIndex + 1) % heroSubtitles.size
         }
     }
 
@@ -249,12 +291,18 @@ fun CommandScreen(
                     textAlign = TextAlign.Center,
                 )
 
-                Text(
-                    text = "What should we handle on your phone?",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = p.secondaryText,
-                    textAlign = TextAlign.Center,
-                )
+                Crossfade(
+                    targetState = heroSubtitles[heroSubtitleIndex],
+                    animationSpec = tween(320),
+                    label = "hero_subheading",
+                ) { subtitle ->
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = p.secondaryText,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
 
             // Quiet tactile Pro waitlist notice
@@ -398,49 +446,36 @@ fun CommandScreen(
 
             Spacer(modifier = Modifier.weight(1f).height(20.dp))
 
-            // Tactile recent commands card + edge-to-edge scrolling suggestion chips
-            // Kept mounted during IME transitions so focus/deselect never triggers layout jumps
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = MimoreSpacing.screenMargin)
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Recent",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.secondaryText,
-                    )
-                    Text(
-                        text = "${usageSnapshot.dailyRemaining} of ${usageSnapshot.dailyLimit} left today",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.mutedText,
-                        modifier = Modifier
-                            .clickable(onClick = onOpenUsage)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
-                }
-
-                if (visibleRecents.isEmpty()) {
-                    Surface(
-                        color = p.surface,
-                        shape = RoundedCornerShape(MimoreSpacing.cardRadius),
-                        shadowElevation = if (p.isDark) 0.dp else 1.5.dp,
+            // History suggestions are useful when idle; keep the focused composer clean.
+            AnimatedVisibility(
+                visible = !isComposerFocused && visibleRecents.isNotEmpty(),
+                enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+                exit = fadeOut(tween(140)) + shrinkVertically(tween(140)),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = MimoreSpacing.screenMargin),
+                            .padding(horizontal = MimoreSpacing.screenMargin)
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Commands you run will show up here for quick repeat access.",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "Recent",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.secondaryText,
+                        )
+                        Text(
+                            text = "${usageSnapshot.dailyRemaining} of ${usageSnapshot.dailyLimit} left today",
+                            style = MaterialTheme.typography.labelMedium,
                             color = p.mutedText,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier
+                                .clickable(onClick = onOpenUsage)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
                         )
                     }
-                } else {
+
                     Surface(
                         color = p.surface,
                         shape = RoundedCornerShape(MimoreSpacing.cardRadius),
@@ -465,28 +500,28 @@ fun CommandScreen(
                             }
                         }
                     }
-                }
 
-                Spacer(Modifier.height(12.dp))
-
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = MimoreSpacing.screenMargin),
-                ) {
-                    items(SUGGESTED_ACTIONS, key = { it.label }) { item ->
-                        SuggestionPill(
-                            item = item,
-                            onClick = {
-                                focusManager.clearFocus()
-                                onRunGoal(item.prompt)
-                            },
-                        )
+                    if (suggestedActions.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = MimoreSpacing.screenMargin),
+                        ) {
+                            items(suggestedActions, key = { "${it.label}:${it.prompt}" }) { item ->
+                                SuggestionPill(
+                                    item = item,
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        onRunGoal(item.prompt)
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             Spacer(Modifier.height(12.dp))
-        }
 
         // Tactile elevated bottom composer — constant elevation & border width for 0-jank focus
         val borderColor by animateColorAsState(
@@ -505,7 +540,7 @@ fun CommandScreen(
                 color = p.elevatedSurface,
                 shape = RoundedCornerShape(24.dp),
                 border = BorderStroke(0.9.dp, borderColor),
-                shadowElevation = if (p.isDark) 3.dp else 4.dp,
+                shadowElevation = 0.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -514,31 +549,58 @@ fun CommandScreen(
                         .padding(start = 16.dp, end = 12.dp, top = 13.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 4.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (goalInput.isEmpty()) {
-                            Text(
-                                text = "Ask Mimore to do something…",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = p.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 4.dp),
+                        ) {
+                            if (goalInput.isEmpty()) {
+                                Text(
+                                    text = "Ask Mimore to do something…",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = p.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = goalInput,
+                                onValueChange = onGoalChange,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.primaryText),
+                                cursorBrush = SolidColor(p.accent),
+                                minLines = 1,
+                                maxLines = 4,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { isComposerFocused = it.isFocused },
                             )
                         }
-                        BasicTextField(
-                            value = goalInput,
-                            onValueChange = onGoalChange,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.primaryText),
-                            cursorBrush = SolidColor(p.accent),
-                            minLines = 1,
-                            maxLines = 4,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { isComposerFocused = it.isFocused },
-                        )
+                        if (isComposerFocused) {
+                            val collapseInteraction = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .springyPressScale(collapseInteraction, pressedScale = 0.90f)
+                                    .clickable(
+                                        interactionSource = collapseInteraction,
+                                        indication = null,
+                                        onClick = { focusManager.clearFocus() },
+                                    )
+                                    .semantics { contentDescription = "Hide keyboard" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "⌄",
+                                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 25.sp),
+                                    color = p.secondaryText,
+                                )
+                            }
+                        }
                     }
 
                     Row(
@@ -550,41 +612,69 @@ fun CommandScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Surface(
-                                color = if (preferences.allowLibraryCapture) p.accentSubtle else p.secondaryBackground,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { onToggleMemory(!preferences.allowLibraryCapture) },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            val addInteraction = remember { MutableInteractionSource() }
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(p.secondaryBackground)
+                                        .springyPressScale(addInteraction, pressedScale = 0.90f)
+                                        .clickable(
+                                            interactionSource = addInteraction,
+                                            indication = null,
+                                            onClick = { quickSettingsExpanded = true },
+                                        )
+                                        .semantics { contentDescription = "Quick settings" },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(if (preferences.allowLibraryCapture) p.accent else p.mutedText),
-                                    )
                                     Text(
-                                        text = if (preferences.allowLibraryCapture) "Saving to Library" else "Not saving",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (preferences.allowLibraryCapture) p.accent else p.mutedText,
+                                        text = "+",
+                                        style = MaterialTheme.typography.headlineSmall.copy(fontSize = 27.sp),
+                                        color = p.primaryText,
                                     )
                                 }
-                            }
 
-                            if (isComposerFocused) {
-                                Text(
-                                    text = "Done",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = p.secondaryText,
-                                    modifier = Modifier
-                                        .clickable { focusManager.clearFocus() }
-                                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                                )
+                                DropdownMenu(
+                                    expanded = quickSettingsExpanded,
+                                    onDismissRequest = { quickSettingsExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Save to Library") },
+                                        trailingIcon = {
+                                            Text(
+                                                if (preferences.allowLibraryCapture) "On" else "Off",
+                                                color = if (preferences.allowLibraryCapture) p.accent else p.mutedText,
+                                            )
+                                        },
+                                        onClick = {
+                                            quickSettingsExpanded = false
+                                            onToggleMemory(!preferences.allowLibraryCapture)
+                                        },
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text("Model")
+                                                Text(
+                                                    "Automatic routing",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = p.mutedText,
+                                                )
+                                            }
+                                        },
+                                        trailingIcon = {
+                                            Text(
+                                                "Auto",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = p.secondaryText,
+                                            )
+                                        },
+                                        enabled = false,
+                                        onClick = {},
+                                    )
+                                }
                             }
                         }
 
