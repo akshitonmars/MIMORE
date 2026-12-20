@@ -367,7 +367,7 @@ class SecurePreferences @Inject constructor(
             allowCaptureComparisons = prefs.getBoolean(KEY_ALLOW_CAPTURE_COMPARISONS, true),
             allowCaptureFacts = prefs.getBoolean(KEY_ALLOW_CAPTURE_FACTS, true),
             askBeforeSavingToLibrary = prefs.getBoolean(KEY_ASK_BEFORE_LIBRARY_SAVE, false),
-            maxStepsCap = prefs.getInt(KEY_MAX_STEPS_CAP, 15).coerceIn(5, 20),
+            maxStepsCap = prefs.getInt(KEY_MAX_STEPS_CAP, 15).coerceIn(5, 30),
             strictLevel3Confirm = prefs.getBoolean(KEY_STRICT_LEVEL3_CONFIRM, true),
             voicePersona = VoicePersona.fromWire(prefs.getString(KEY_VOICE_PERSONA, null)),
             voiceLanguageStyle = VoiceLanguageStyle.fromWire(prefs.getString(KEY_VOICE_LANG_STYLE, null)),
