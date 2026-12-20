@@ -1,6 +1,6 @@
 -- Mimore Neon migration 001
 -- Application data is accessed only by the trusted Mimore API server.
--- Identity is provided by Neon Auth (Better Auth); no Supabase auth schema dependency.
+-- Identity is provided by Firebase Authentication; Postgres remains the application data store.
 
 CREATE TABLE IF NOT EXISTS public.profiles (
   id uuid PRIMARY KEY,
@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   display_name text NOT NULL DEFAULT '',
   username text UNIQUE,
   avatar_url text,
-  auth_provider text NOT NULL DEFAULT 'neon_auth',
+  auth_provider text NOT NULL DEFAULT 'firebase',
   plan text NOT NULL DEFAULT 'free' CHECK (plan IN ('free','pro')),
   timezone text NOT NULL DEFAULT 'UTC',
   theme_preference text NOT NULL DEFAULT 'warm_dark'

@@ -6,6 +6,5 @@
 # MIMORE_KEY_ALIAS=mimore
 # MIMORE_KEY_PASSWORD=your-key-password
 
-# Public Neon Auth base URL only; never put the Neon database connection string in Android.
-# neon.auth.url=https://YOUR_ENDPOINT.neonauth.REGION.aws.neon.tech/neondb/auth
-# google.web.client.id=YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com
+# Optional override for the Firebase Web OAuth client ID already configured in app/google-services.json.
+# google.web.client.id=219241420388-sv5onkog45s0bn4jtn876h6emm4l952u.apps.googleusercontent.com

@@ -3,35 +3,37 @@ package com.mimore.app.data.auth
 import android.app.Activity
 import android.content.Context
 import android.net.Uri
-import com.mimore.app.data.prefs.SecurePreferences
-import com.mimore.app.data.usage.UsageDailyBucket
-import com.mimore.app.data.usage.UsagePolicy
-import com.mimore.app.data.usage.UsageSnapshot
-import com.mimore.app.data.usage.LimitReason
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
+import com.mimore.app.data.prefs.SecurePreferences
+import com.mimore.app.data.usage.LimitReason
+import com.mimore.app.data.usage.UsageDailyBucket
+import com.mimore.app.data.usage.UsagePolicy
+import com.mimore.app.data.usage.UsageSnapshot
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.security.MessageDigest
-import java.security.SecureRandom
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Base64
@@ -77,120 +79,115 @@ sealed interface ServerReservationResult {
 }
 
 /**
- * Neon Auth session client + Mimore Backend account/usage/waitlist client.
- * Uses only existing OkHttp + kotlinx.serialization dependencies and never fabricates server success.
+ * Firebase Authentication client plus the Mimore backend account/usage/waitlist client.
+ * Neon remains the Postgres data store; this class makes no requests to Neon Auth.
  */
 @Singleton
 class NeonAuthClient @Inject constructor(
     @ApplicationContext private val context: Context,
     private val securePreferences: SecurePreferences,
 ) {
+    private val firebaseAuth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
         explicitNulls = false
     }
-
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
-
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    init {
+        // Remove stale Neon Auth credentials after upgrading to Firebase Authentication.
+        val stored = securePreferences.currentConfig()
+        if (stored.authUserId.isNotBlank() && !stored.authProvider.startsWith("firebase")) {
+            securePreferences.clearAuthSession()
+        }
+    }
+
+    val isFirebaseAuthConfigured: Boolean
+        get() = securePreferences.currentConfig().hasFirebaseAuthConfig
+
+    // Compatibility alias for call sites not yet renamed.
     val isNeonAuthConfigured: Boolean
-        get() = securePreferences.currentConfig().hasNeonAuthConfig
+        get() = isFirebaseAuthConfigured
 
     val isSignedIn: Boolean
-        get() = securePreferences.currentConfig().isSignedIn && securePreferences.getAuthAccessToken().isNotBlank()
+        get() = firebaseAuth.currentUser != null ||
+            (securePreferences.currentConfig().isSignedIn &&
+                securePreferences.currentConfig().authProvider.startsWith("firebase"))
 
     suspend fun signUpWithEmail(
         email: String,
         password: String,
         displayName: String = "",
     ): Result<AuthUserProfile?> = withContext(Dispatchers.IO) {
-        val cfg = securePreferences.currentConfig()
-        if (!cfg.hasNeonAuthConfig) {
-            return@withContext Result.failure(IllegalStateException("Neon Auth URL is not configured. Set neon.auth.url in local.properties or Settings."))
-        }
         val cleanEmail = email.trim()
-        if (cleanEmail.isEmpty() || password.length < 8) {
-            return@withContext Result.failure(IllegalArgumentException("Enter a valid email and a password of at least 8 characters."))
+        if (cleanEmail.isBlank() || password.length < 8) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Enter a valid email and a password of at least 8 characters.")
+            )
         }
-        val payload = buildJsonObject {
-            put("email", cleanEmail)
-            put("password", password)
-            if (displayName.isNotBlank()) put("name", displayName.trim())
-        }
-        runCatching {
-            val req = Request.Builder()
-                .url("${cfg.neonAuthUrl}/sign-up/email")
-                .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
-                .addHeader("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IllegalStateException(parseAuthError(body, "Sign up failed (${resp.code})"))
-                persistNeonSession(body, resp.headers("Set-Cookie"), "email")
+        try {
+            val user = firebaseAuth.createUserWithEmailAndPassword(cleanEmail, password)
+                .await().user ?: throw IllegalStateException("Firebase did not return the new account.")
+            if (displayName.isNotBlank()) {
+                user.updateProfile(
+                    UserProfileChangeRequest.Builder().setDisplayName(displayName.trim()).build()
+                ).await()
             }
-        }
-    }
-
-    suspend fun signInWithEmail(
-        email: String,
-        password: String,
-    ): Result<AuthUserProfile> = withContext(Dispatchers.IO) {
-        val cfg = securePreferences.currentConfig()
-        if (!cfg.hasNeonAuthConfig) {
-            return@withContext Result.failure(IllegalStateException("Neon Auth URL is not configured. Set neon.auth.url in local.properties or Settings."))
-        }
-        val payload = buildJsonObject {
-            put("email", email.trim())
-            put("password", password)
-        }
-        runCatching {
-            val req = Request.Builder()
-                .url("${cfg.neonAuthUrl}/sign-in/email")
-                .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
-                .addHeader("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IllegalStateException(parseAuthError(body, "Sign in failed (${resp.code})"))
-                persistNeonSession(body, resp.headers("Set-Cookie"), "email")
-                    ?: throw IllegalStateException("Neon Auth did not return an access token.")
-            }
-        }
-    }
-
-    /**
-     * Starts Google's native Credential Manager flow and exchanges the returned ID token with Neon Auth.
-     * The Web OAuth client ID is the token audience; Android OAuth validates package + signing SHA-1.
-     */
-    suspend fun signInWithGoogle(activity: Activity): Result<AuthUserProfile> {
-        val cfg = securePreferences.currentConfig()
-        if (!cfg.hasNeonAuthConfig) {
-            return Result.failure(IllegalStateException("Neon Auth is not configured in this build."))
-        }
-        val webClientId = cfg.googleWebClientId.trim()
-        if (webClientId.isBlank()) {
-            return Result.failure(IllegalStateException("Google sign-in is not configured in this build. Update the Google Web Client ID."))
-        }
-
-        return try {
-            val nonceBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-            val nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(nonceBytes)
-            val idToken = try {
-                requestGoogleIdToken(activity, webClientId, filterByAuthorizedAccounts = true, nonce = nonce)
-            } catch (_: NoCredentialException) {
-                requestGoogleIdToken(activity, webClientId, filterByAuthorizedAccounts = false, nonce = nonce)
-            }
-            signInWithGoogleIdToken(idToken, nonce)
+            user.sendEmailVerification().await()
+            firebaseAuth.signOut()
+            securePreferences.clearAuthSession()
+            Result.success(null)
         } catch (error: Exception) {
-            Result.failure(error)
+            firebaseAuth.signOut()
+            securePreferences.clearAuthSession()
+            Result.failure(IllegalStateException(firebaseError(error, "Account creation failed."), error))
+        }
+    }
+
+    suspend fun signInWithEmail(email: String, password: String): Result<AuthUserProfile> =
+        withContext(Dispatchers.IO) {
+            if (email.isBlank() || password.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Enter your email and password."))
+            }
+            try {
+                val user = firebaseAuth.signInWithEmailAndPassword(email.trim(), password)
+                    .await().user ?: throw IllegalStateException("Firebase did not return a signed-in account.")
+                user.reload().await()
+                if (!user.isEmailVerified) {
+                    firebaseAuth.signOut()
+                    securePreferences.clearAuthSession()
+                    return@withContext Result.failure(
+                        IllegalStateException("Verify your email address using the link we sent, then sign in again.")
+                    )
+                }
+                Result.success(persistFirebaseUser(user, "firebase_email"))
+            } catch (error: Exception) {
+                firebaseAuth.signOut()
+                securePreferences.clearAuthSession()
+                Result.failure(IllegalStateException(firebaseError(error, "Sign in failed."), error))
+            }
+        }
+
+    suspend fun signInWithGoogle(activity: Activity): Result<AuthUserProfile> {
+        val webClientId = securePreferences.currentConfig().googleWebClientId.trim()
+        if (webClientId.isBlank()) {
+            return Result.failure(IllegalStateException("Google sign-in is not configured. Check the Firebase Android configuration."))
+        }
+        return try {
+            val idToken = try {
+                requestGoogleIdToken(activity, webClientId, filterByAuthorizedAccounts = true)
+            } catch (_: NoCredentialException) {
+                requestGoogleIdToken(activity, webClientId, filterByAuthorizedAccounts = false)
+            }
+            signInWithGoogleIdToken(idToken)
+        } catch (error: Exception) {
+            Result.failure(IllegalStateException(firebaseError(error, "Google sign-in could not be completed."), error))
         }
     }
 
@@ -198,17 +195,13 @@ class NeonAuthClient @Inject constructor(
         activity: Activity,
         webClientId: String,
         filterByAuthorizedAccounts: Boolean,
-        nonce: String,
     ): String {
         val option = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(filterByAuthorizedAccounts)
             .setServerClientId(webClientId)
-            .setNonce(nonce)
             .setAutoSelectEnabled(false)
             .build()
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(option)
-            .build()
+        val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
         val credential = CredentialManager.create(activity).getCredential(activity, request).credential
         if (credential !is CustomCredential ||
             credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -218,179 +211,117 @@ class NeonAuthClient @Inject constructor(
         return GoogleIdTokenCredential.createFrom(credential.data).idToken
     }
 
-    /**
-     * Compatibility handler for old browser OAuth deep links. Current Google sign-in is native
-     * Credential Manager ID-token sign-in and does not use a browser callback.
-     */
     suspend fun handleOAuthCallback(callbackUri: Uri): Result<AuthUserProfile> =
         Result.failure(IllegalStateException("This sign-in link is no longer supported. Open Mimore and use Continue with Google."))
 
+    @Suppress("UNUSED_PARAMETER")
     suspend fun signInWithGoogleIdToken(idToken: String, nonce: String? = null): Result<AuthUserProfile> =
         withContext(Dispatchers.IO) {
-            val cfg = securePreferences.currentConfig()
-            if (!cfg.hasNeonAuthConfig) return@withContext Result.failure(IllegalStateException("Neon Auth URL is not configured."))
-            if (idToken.isBlank()) return@withContext Result.failure(IllegalArgumentException("Google ID token is missing."))
-            val nativeOrigin = authOrigin(cfg.neonAuthUrl)
-            val payload = buildJsonObject {
-                put("provider", "google")
-                // Keep the callback absolute for Managed Auth's native request path.
-                put("callbackURL", nativeOrigin)
-                put("idToken", buildJsonObject {
-                    put("token", idToken.trim())
-                    if (!nonce.isNullOrBlank()) put("nonce", nonce)
-                })
+            if (idToken.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Google ID token is missing."))
             }
-            runCatching {
-                val req = Request.Builder()
-                    .url("${cfg.neonAuthUrl}/sign-in/social")
-                    // Native ID-token sign-in must bypass the browser OAuth proxy.
-                    // Without this, Managed Auth may issue only verifier/challenge cookies,
-                    // which cannot establish a native session.
-                    .addHeader("x-skip-oauth-proxy", "true")
-                    // Match Better Auth's native-client request convention using the trusted HTTPS origin.
-                    .addHeader("expo-origin", nativeOrigin)
-                    .addHeader("Origin", nativeOrigin)
-                    .addHeader("Content-Type", "application/json")
-                    .post(payload.toString().toRequestBody(jsonMediaType))
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) throw IllegalStateException(parseAuthError(body, "Google sign-in failed (${resp.code})"))
-                    val cookies = resp.headers("Set-Cookie")
-                    val jwtHeader = resp.header("set-auth-jwt").orEmpty()
-                    val direct = runCatching {
-                        persistNeonSession(body, cookies, "google", jwtHeader)
-                    }
-                    if (direct.isSuccess && direct.getOrNull() != null) {
-                        direct.getOrThrow()!!
-                    } else {
-                        // Neon Auth may establish the cookie/JWT session while returning a reduced
-                        // social-sign-in payload. Resolve the authoritative user from get-session.
-                        // Only a real Better Auth session cookie can authenticate /get-session.
-                        // Verifier/challenge cookies are OAuth-flow state, not user sessions.
-                        val cookie = cookies.map { it.substringBefore(";").trim() }
-                            .filter { entry ->
-                                val name = entry.substringBefore("=").trim()
-                                entry.contains("=") && name.endsWith("session_token")
-                            }
-                            .joinToString("; ")
-                        // Set-Auth-Jwt is an output header from Neon Auth, not a
-                        // credential accepted by /get-session. That endpoint must
-                        // be called with the session cookie returned by sign-in.
-                        if (cookie.isBlank()) {
-                            throw IllegalStateException(
-                                "Google sign-in did not return a readable user or session cookie. " +
-                                    "Neon Auth returned keys: ${runCatching { json.decodeFromString<JsonObject>(body).keys.joinToString() }.getOrDefault("unknown")}."
-                            )
-                        }
-                        val sessionRequest = Request.Builder()
-                            .url("${cfg.neonAuthUrl}/get-session")
-                            .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
-                            .addHeader("Cookie", cookie)
-                            .get()
-                            .build()
-                        client.newCall(sessionRequest).execute().use { sessionResponse ->
-                            val sessionBody = sessionResponse.body?.string().orEmpty()
-                            if (!sessionResponse.isSuccessful) {
-                                throw IllegalStateException(parseAuthError(sessionBody, "Google session lookup failed (${sessionResponse.code})."))
-                            }
-                            if (sessionBody.trim() == "null" || sessionBody.isBlank()) {
-                                val cookieNames = cookie.split(";")
-                                    .map { it.substringBefore("=").trim() }
-                                    .filter { it.isNotBlank() }
-                                    .distinct()
-                                    .joinToString()
-                                throw IllegalStateException(
-                                    "Neon Auth /get-session returned ${if (sessionBody.isBlank()) "an empty body" else "JSON null"} " +
-                                        "(HTTP ${sessionResponse.code}). Session cookie names sent: ${cookieNames.ifBlank { "none" }}. " +
-                                        "The sign-in response did not establish a session that Neon Auth can read."
-                                )
-                            }
-                            persistNeonSession(
-                                sessionBody,
-                                sessionResponse.headers("Set-Cookie").ifEmpty { cookies },
-                                "google",
-                                sessionResponse.header("set-auth-jwt") ?: jwtHeader,
-                            ) ?: throw IllegalStateException(
-                                "Google sign-in completed, but Neon Auth could not return the signed-in user. Check the Neon Auth session response."
-                            )
-                        }
-                    }
-                }
+            try {
+                val credential = GoogleAuthProvider.getCredential(idToken.trim(), null)
+                val user = firebaseAuth.signInWithCredential(credential).await().user
+                    ?: throw IllegalStateException("Firebase did not return a signed-in Google account.")
+                Result.success(persistFirebaseUser(user, "firebase_google"))
+            } catch (error: Exception) {
+                firebaseAuth.signOut()
+                securePreferences.clearAuthSession()
+                Result.failure(IllegalStateException(firebaseError(error, "Google sign-in failed."), error))
             }
         }
 
     suspend fun sendPasswordRecovery(email: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val cfg = securePreferences.currentConfig()
-        if (!cfg.hasNeonAuthConfig) return@withContext Result.failure(IllegalStateException("Neon Auth URL is not configured."))
         val cleanEmail = email.trim()
-        if (cleanEmail.isBlank()) return@withContext Result.failure(IllegalArgumentException("Enter your email address first."))
-        val payload = buildJsonObject { put("email", cleanEmail) }
-        runCatching {
-            val req = Request.Builder()
-                .url("${cfg.neonAuthUrl}/request-password-reset")
-                .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
-                .addHeader("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IllegalStateException(parseAuthError(body, "Password reset failed (${resp.code})"))
-            }
+        if (cleanEmail.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Enter your email address first."))
         }
+        runCatching { firebaseAuth.sendPasswordResetEmail(cleanEmail).await() }
+            .fold(
+                onSuccess = { Result.success(Unit) },
+                onFailure = { Result.failure(IllegalStateException(firebaseError(it, "Password reset failed."), it)) },
+            )
     }
 
     suspend fun ensureFreshAccessToken(): String? = withContext(Dispatchers.IO) {
-        val cfg = securePreferences.currentConfig()
-        val access = securePreferences.getAuthAccessToken()
-        if (!cfg.hasNeonAuthConfig || access.isBlank()) return@withContext null
-        if (jwtExpiryMs(access) > System.currentTimeMillis() + 60_000L) return@withContext access
-        val cookie = securePreferences.getAuthRefreshToken()
-        if (cookie.isBlank()) return@withContext null
+        val user = firebaseAuth.currentUser ?: return@withContext null
         runCatching {
-            val req = Request.Builder()
-                .url("${cfg.neonAuthUrl}/get-session")
-                .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
-                .addHeader("Cookie", cookie)
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string().orEmpty()
-                val token = resp.header("set-auth-jwt") ?: extractAccessToken(body) ?: return@use null
-                securePreferences.saveAuthSession(
-                    accessToken = token,
-                    refreshToken = cookie,
-                    expiresAtMs = jwtExpiryMs(token),
-                    userId = cfg.authUserId,
-                    email = cfg.profileEmail,
-                    provider = cfg.authProvider.ifBlank { "email" },
-                    createdAt = cfg.authCreatedAt,
-                    displayName = cfg.profileDisplayName,
-                    avatarUrl = cfg.profilePhotoUri,
-                )
-                token
-            }
+            val tokenResult = user.getIdToken(false).await()
+            val token = tokenResult.token?.takeIf { it.isNotBlank() } ?: return@runCatching null
+            securePreferences.saveAuthSession(
+                accessToken = token,
+                refreshToken = "",
+                expiresAtMs = tokenResult.expirationTimestamp,
+                userId = user.uid,
+                email = user.email.orEmpty(),
+                provider = securePreferences.currentConfig().authProvider.ifBlank { "firebase_email" },
+                createdAt = user.metadata?.creationTimestamp?.takeIf { it > 0L }
+                    ?.let { Instant.ofEpochMilli(it).toString() }.orEmpty(),
+                displayName = user.displayName,
+                avatarUrl = user.photoUrl?.toString(),
+            )
+            token
         }.getOrNull()
     }
 
-    suspend fun signOut(): Result<Unit> = withContext(Dispatchers.IO) {
-        val cfg = securePreferences.currentConfig()
-        val cookie = securePreferences.getAuthRefreshToken()
-        if (cfg.hasNeonAuthConfig && cookie.isNotBlank()) {
-            runCatching {
-                val req = Request.Builder()
-                    .url("${cfg.neonAuthUrl}/sign-out")
-                    .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
-                    .addHeader("Cookie", cookie)
-                    .post("{}".toRequestBody(jsonMediaType))
-                    .build()
-                client.newCall(req).execute().close()
-            }
-        }
-        securePreferences.clearAuthSession()
-        Result.success(Unit)
+    private suspend fun persistFirebaseUser(user: FirebaseUser, provider: String): AuthUserProfile {
+        val tokenResult = user.getIdToken(false).await()
+        val token = tokenResult.token?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Firebase did not issue an ID token.")
+        val createdAt = user.metadata?.creationTimestamp?.takeIf { it > 0L }
+            ?.let { Instant.ofEpochMilli(it).toString() }.orEmpty()
+        val displayName = user.displayName.orEmpty()
+        val avatarUrl = user.photoUrl?.toString().orEmpty()
+        securePreferences.saveAuthSession(
+            accessToken = token,
+            refreshToken = "",
+            expiresAtMs = tokenResult.expirationTimestamp,
+            userId = user.uid,
+            email = user.email.orEmpty(),
+            provider = provider,
+            createdAt = createdAt,
+            displayName = displayName,
+            avatarUrl = avatarUrl,
+        )
+        return AuthUserProfile(
+            id = user.uid,
+            email = user.email.orEmpty(),
+            displayName = displayName,
+            username = "",
+            avatarUrl = avatarUrl,
+            authProvider = provider,
+            plan = "free",
+            createdAt = createdAt,
+        )
     }
+
+    private fun firebaseError(error: Throwable, fallback: String): String {
+        val raw = error.message.orEmpty()
+        return when {
+            raw.contains("CONFIGURATION_NOT_FOUND", true) ->
+                "Firebase Authentication is not enabled for this project. Enable Email/Password and Google in Firebase Console."
+            raw.contains("OPERATION_NOT_ALLOWED", true) ->
+                "This sign-in method is disabled in Firebase Authentication settings."
+            raw.contains("INVALID_LOGIN_CREDENTIALS", true) || raw.contains("INVALID_PASSWORD", true) ->
+                "Incorrect email or password."
+            raw.contains("EMAIL_EXISTS", true) || raw.contains("email address is already in use", true) ->
+                "An account already exists with this email address. Sign in instead."
+            raw.contains("WEAK_PASSWORD", true) ->
+                "Choose a stronger password with at least 8 characters."
+            raw.contains("network", true) || raw.contains("timeout", true) ->
+                "Network connection unavailable. Check your internet connection and try again."
+            raw.isNotBlank() -> raw
+            else -> fallback
+        }
+    }
+
+    private fun jwtExpiryMs(token: String): Long = runCatching {
+        val part = token.split(".").getOrNull(1) ?: return@runCatching 0L
+        val decoded = String(Base64.getUrlDecoder().decode(part), Charsets.UTF_8)
+        val payload = json.decodeFromString<JsonObject>(decoded)
+        (payload["exp"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L) * 1000L
+    }.getOrDefault(0L)
 
     suspend fun fetchAccountProfile(): Result<AuthUserProfile> = withContext(Dispatchers.IO) {
         val token = ensureFreshAccessToken()
@@ -500,6 +431,7 @@ class NeonAuthClient @Inject constructor(
                 if (!resp.isSuccessful) {
                     throw IllegalStateException(parseAuthError(body, "Account deletion failed (${resp.code})"))
                 }
+                firebaseAuth.signOut()
                 securePreferences.clearAuthSession()
             }
         }
@@ -713,138 +645,6 @@ class NeonAuthClient @Inject constructor(
         }
         return this
     }
-
-    /**
-     * Finds a named object anywhere in a Better Auth / Neon Auth JSON envelope.
-     * Handles direct Better Auth responses and SDK-style data/result wrappers.
-     */
-    private fun findNestedObject(root: JsonObject, key: String): JsonObject? {
-        val direct = root[key] as? JsonObject
-        if (direct != null) return direct
-
-        for (value in root.values) {
-            when (value) {
-                is JsonObject -> {
-                    val nested = findNestedObject(value, key)
-                    if (nested != null) return nested
-                }
-                is JsonArray -> {
-                    for (item in value) {
-                        val nested = (item as? JsonObject)?.let { findNestedObject(it, key) }
-                        if (nested != null) return nested
-                    }
-                }
-                else -> Unit
-            }
-        }
-        return null
-    }
-
-    private fun persistNeonSession(
-        responseBody: String,
-        setCookieHeaders: List<String>,
-        fallbackProvider: String,
-        authJwtHeader: String = "",
-    ): AuthUserProfile? {
-        val parsed = runCatching { json.parseToJsonElement(responseBody) }
-            .getOrElse { error ->
-                val trimmed = responseBody.trimStart()
-                val bodyType = when {
-                    responseBody.isBlank() -> "empty body"
-                    trimmed.startsWith("<") -> "HTML/XML (possibly a proxy, redirect, or error page)"
-                    trimmed.startsWith("{") || trimmed.startsWith("[") -> "JSON-like body"
-                    else -> "plain text or binary body"
-                }
-                val parserHint = error.message
-                    ?.lineSequence()
-                    ?.firstOrNull()
-                    ?.take(120)
-                    ?: "JSON parser rejected the response"
-                throw IllegalStateException(
-                    "Neon Auth returned an unreadable response ($bodyType, ${responseBody.length} characters). " +
-                        "Parser: $parserHint"
-                )
-            }
-        // Some Neon Auth responses legitimately contain JSON null instead of an object.
-        // Treat that as an absent direct session and let the caller try get-session.
-        val root = parsed as? JsonObject ?: return null
-        // Better Auth normally returns { redirect, token, user }, while Neon SDK
-        // wrappers may add one or more { data } / { result } envelopes. Walk the
-        // JSON object tree instead of assuming a single response shape.
-        val session = findNestedObject(root, "session") ?: root
-        val user = findNestedObject(root, "user")
-            ?: throw IllegalStateException(
-                "Neon Auth returned a successful response without a user object " +
-                    "(top-level keys: ${root.keys.joinToString()})."
-            )
-
-        fun field(obj: JsonObject, vararg names: String): String {
-            for (name in names) {
-                val value = obj[name]?.jsonPrimitive?.contentOrNull
-                if (!value.isNullOrBlank()) return value
-            }
-            return ""
-        }
-
-        val token = field(session, "access_token", "accessToken", "token")
-            .ifBlank { field(root, "access_token", "accessToken", "token") }
-            .ifBlank { authJwtHeader.trim() }
-        if (token.isBlank()) return null
-        val userId = field(user, "id")
-        if (userId.isBlank()) throw IllegalStateException("Neon Auth response did not include a user ID.")
-        val email = field(user, "email")
-        val displayName = field(user, "name", "displayName")
-        val avatar = field(user, "image", "avatar_url", "picture")
-        val cookie = setCookieHeaders.map { it.substringBefore(";").trim() }
-            .filter { entry ->
-                val name = entry.substringBefore("=").trim()
-                entry.contains("=") && name.endsWith("session_token")
-            }
-            .joinToString("; ")
-
-        securePreferences.saveAuthSession(
-            accessToken = token,
-            refreshToken = cookie,
-            expiresAtMs = jwtExpiryMs(token),
-            userId = userId,
-            email = email,
-            provider = fallbackProvider,
-            createdAt = field(user, "createdAt", "created_at"),
-            displayName = displayName,
-            avatarUrl = avatar,
-        )
-        return AuthUserProfile(
-            id = userId,
-            email = email,
-            displayName = displayName,
-            username = "",
-            avatarUrl = avatar,
-            authProvider = fallbackProvider,
-            plan = "free",
-            createdAt = field(user, "createdAt", "created_at"),
-        )
-    }
-
-    private fun extractAccessToken(body: String): String? = runCatching {
-        val root = json.decodeFromString<JsonObject>(body)
-        val data = root["data"] as? JsonObject ?: root
-        val session = data["session"] as? JsonObject ?: root["session"] as? JsonObject ?: data
-        (session["access_token"] ?: session["accessToken"] ?: root["access_token"])
-            ?.jsonPrimitive?.contentOrNull
-    }.getOrNull()
-
-    private fun authOrigin(baseUrl: String): String {
-        val uri = Uri.parse(baseUrl)
-        return "${uri.scheme}://${uri.host}"
-    }
-
-    private fun jwtExpiryMs(token: String): Long = runCatching {
-        val part = token.split(".").getOrNull(1) ?: return@runCatching 0L
-        val decoded = String(Base64.getUrlDecoder().decode(part), Charsets.UTF_8)
-        val payload = json.decodeFromString<JsonObject>(decoded)
-        val exp = payload["exp"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
-        exp * 1000L
-    }.getOrDefault(0L)
 
     private fun parseAuthError(body: String, fallback: String): String {
         return runCatching {

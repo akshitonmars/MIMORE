@@ -742,12 +742,7 @@ class MimoreMainViewModel @Inject constructor(
         neonAuthUrl: String,
         googleWebClientId: String,
     ) {
-        securePreferences.updateConfig {
-            it.copy(
-                neonAuthUrl = neonAuthUrl.trim().trimEnd('/'),
-                googleWebClientId = googleWebClientId.trim(),
-            )
-        }
+        securePreferences.updateConfig { it.copy(googleWebClientId = googleWebClientId.trim()) }
     }
 
     fun buildDefaultAssistantIntent(): Intent = assistantRoleHelper.buildSetDefaultAssistantIntent()

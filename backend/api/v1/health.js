@@ -34,7 +34,8 @@ export default async function handler(req, res) {
   return res.status(200).json({
     ok: true,
     version: '2.2.0',
-    neon_auth_ready: Boolean(neonCfg.authUrl && neonCfg.jwksUrl),
+    firebase_auth_ready: Boolean(neonCfg.firebaseProjectId),
+    neon_auth_ready: Boolean(neonCfg.firebaseProjectId), // Backwards compatibility for older Android health models
     neon_database_ready: Boolean(neonCfg.databaseUrl),
     account_services_ready: neonCfg.configured,
     waitlist_ready: neonCfg.configured,

@@ -154,7 +154,7 @@ fun AuthFormContent(
     onGoogleSignIn: () -> Unit,
 ) {
     val p = MimoreTheme.palette
-    val configured = preferences.hasNeonAuthConfig
+    val configured = preferences.hasFirebaseAuthConfig
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(

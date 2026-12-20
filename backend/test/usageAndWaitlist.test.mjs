@@ -9,7 +9,7 @@ import {
   evaluateUsageSnapshot,
   formatLocalDate,
 } from '../api/v1/_lib/usagePolicy.js';
-import { extractBearerToken, getNeonConfig, verifyNeonUser } from '../api/v1/_lib/neon.js';
+import { extractBearerToken, firebaseUidToUuid, getNeonConfig, verifyNeonUser } from '../api/v1/_lib/neon.js';
 
 test('Free plan limits remain 1 per rolling hour, 5 per day and 20 steps', () => {
   assert.equal(FREE_PLAN_LIMITS.hourlyLimit, 1);
@@ -78,7 +78,7 @@ test('usage snapshot separates successful and failed task counts', () => {
   assert.equal(snapshot.limitReason, 'hourly_limit');
 });
 
-test('Neon config reports missing database and auth settings honestly', async () => {
+test('Firebase Auth config reports missing backend settings honestly', async () => {
   const cfg = getNeonConfig({});
   assert.equal(cfg.configured, false);
   const auth = await verifyNeonUser({ headers: {} }, {});
@@ -86,4 +86,12 @@ test('Neon config reports missing database and auth settings honestly', async ()
   assert.equal(auth.configured, false);
   assert.equal(auth.status, 503);
   assert.equal(extractBearerToken({ headers: { authorization: 'Bearer abc.def' } }), 'abc.def');
+});
+
+
+test('Firebase UIDs map to stable UUID database identities', () => {
+  const first = firebaseUidToUuid('firebase-user-123');
+  assert.equal(first, firebaseUidToUuid('firebase-user-123'));
+  assert.notEqual(first, firebaseUidToUuid('firebase-user-456'));
+  assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 });

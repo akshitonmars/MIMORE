@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.google.services)
 }
 
 import java.util.Properties
@@ -38,10 +39,8 @@ android {
 
         val backendUrl = resolveConfigValue("mimore.backend.url", "MIMORE_BACKEND_URL")
             .ifEmpty { "https://backend-xi-three-47.vercel.app" }
-        val neonAuthUrl = resolveConfigValue("neon.auth.url", "NEON_AUTH_URL")
-            .ifEmpty { "https://ep-ancient-tooth-bice6f5g.neonauth.c-5.ap-southeast-1.aws.neon.tech/neondb/auth" }
         val googleWebClientId = resolveConfigValue("google.web.client.id", "GOOGLE_WEB_CLIENT_ID")
-            .ifEmpty { "127666362228-qo8cfhequjtvph3a35ke8vo27etecb63.apps.googleusercontent.com" }
+            .ifEmpty { "219241420388-sv5onkog45s0bn4jtn876h6emm4l952u.apps.googleusercontent.com" }
 
         buildConfigField(
             "String",
@@ -50,8 +49,8 @@ android {
         )
         buildConfigField(
             "String",
-            "NEON_AUTH_URL",
-            "\"$neonAuthUrl\"",
+            "FIREBASE_PROJECT_ID",
+            "\"mimore-47ec3\"",
         )
         buildConfigField(
             "String",
@@ -120,6 +119,8 @@ dependencies {
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.googleid)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
@@ -132,6 +133,7 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.hilt.android)

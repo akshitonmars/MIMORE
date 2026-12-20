@@ -1,5 +1,5 @@
 import { verifyClientAuth } from '../_lib/auth.js';
-import { getNeonConfig, getNeonSql, verifyNeonUser } from '../_lib/neon.js';
+import { getNeonSql, verifyNeonUser } from '../_lib/neon.js';
 
 function profileFallback(user) {
   return {
@@ -14,6 +14,7 @@ function profileFallback(user) {
     notifications_enabled: true,
     onboarding_completed: false,
     created_at: user.created_at || null,
+    auth_provider: 'firebase',
   };
 }
 
@@ -38,7 +39,7 @@ export default async function handler(req, res) {
         ${user.email || null},
         ${user.user_metadata?.full_name || user.user_metadata?.name || ''},
         ${user.user_metadata?.avatar_url || user.user_metadata?.picture || null},
-        'neon_auth'
+        'firebase'
       )
       ON CONFLICT (id) DO UPDATE
       SET email = COALESCE(EXCLUDED.email, public.profiles.email)
@@ -53,7 +54,7 @@ export default async function handler(req, res) {
           id: user.id,
           email: user.email || '',
           createdAt: user.created_at || null,
-          authProvider: 'neon_auth',
+          authProvider: 'firebase',
         },
         profile: profile || profileFallback(user),
       });
@@ -86,27 +87,29 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, profile: updated });
     }
 
-    const cfg = getNeonConfig();
-    const apiKey = String(process.env.NEON_API_KEY || '').trim();
-    const projectId = String(process.env.NEON_PROJECT_ID || '').trim();
-    const branchId = String(process.env.NEON_BRANCH_ID || '').trim();
-    if (!apiKey || !projectId || !branchId) {
+    const apiKey = String(process.env.FIREBASE_WEB_API_KEY || '').trim();
+    if (!apiKey) {
       return res.status(503).json({
         ok: false,
-        error: 'Account deletion is not configured. Set the Neon management API credentials on the backend.',
+        error: 'Account deletion is not configured. Set FIREBASE_WEB_API_KEY on the backend.',
       });
     }
 
-    const deleteUrl = `https://console.neon.tech/api/v2/projects/${encodeURIComponent(projectId)}/branches/${encodeURIComponent(branchId)}/auth/users/${encodeURIComponent(user.id)}`;
-    const deleteResponse = await fetch(deleteUrl, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${apiKey}` },
-    });
-    if (!deleteResponse.ok && deleteResponse.status !== 404) {
-      const message = await deleteResponse.text().catch(() => '');
+    const deleteResponse = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:delete?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: auth.token }),
+      },
+    );
+    if (!deleteResponse.ok) {
+      const body = await deleteResponse.json().catch(() => ({}));
       return res.status(502).json({
         ok: false,
-        error: `Neon Auth account deletion failed (HTTP ${deleteResponse.status}). ${message.slice(0, 200)}`,
+        error: body.error?.message === 'USER_NOT_FOUND'
+          ? 'Firebase account was already deleted.'
+          : `Firebase account deletion failed (HTTP ${deleteResponse.status}).`,
       });
     }
 
@@ -119,7 +122,7 @@ export default async function handler(req, res) {
     const conflict = /unique|duplicate key/i.test(message);
     return res.status(conflict ? 409 : 500).json({
       ok: false,
-      error: conflict ? 'That username is already taken.' : 'Neon account service is temporarily unavailable.',
+      error: conflict ? 'That username is already taken.' : 'Account service is temporarily unavailable.',
     });
   }
 }

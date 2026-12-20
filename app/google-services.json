@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "219241420388",
+    "project_id": "mimore-47ec3",
+    "storage_bucket": "mimore-47ec3.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:219241420388:android:1176866631629e50f87171",
+        "android_client_info": {
+          "package_name": "com.mimore.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "219241420388-sv5onkog45s0bn4jtn876h6emm4l952u.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDPrvlVUNeBc-6kfbSQMxmSDJolRPMPhNk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "219241420388-sv5onkog45s0bn4jtn876h6emm4l952u.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
