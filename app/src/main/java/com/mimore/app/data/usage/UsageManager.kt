@@ -64,7 +64,7 @@ class UsageManager @Inject constructor(
         val sinceMs = nowMs - 32L * 24L * 60L * 60L * 1000L
         val localEvents = usageDao.listSince(sinceMs)
 
-        // Check backend atomically first when authenticated with Supabase.
+        // Check backend atomically first when authenticated with Firebase.
         if (authClient.isSignedIn) {
             when (val serverRes = authClient.reserveTaskSlotOnServer(requestId, goal, maxSteps)) {
                 is ServerReservationResult.Blocked -> {
