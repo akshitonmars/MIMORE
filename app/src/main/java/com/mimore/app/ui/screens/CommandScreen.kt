@@ -523,6 +523,8 @@ fun CommandScreen(
 
             Spacer(Modifier.height(12.dp))
 
+        }
+
         // Tactile elevated bottom composer — constant elevation & border width for 0-jank focus
         val borderColor by animateColorAsState(
             targetValue = if (isComposerFocused) p.accent.copy(alpha = 0.72f) else p.border,
