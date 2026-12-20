@@ -1,17 +1,9 @@
 package com.mimore.app.data.auth
 
-import android.app.Activity
 import android.content.Context
 import android.net.Uri
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.NoCredentialException
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
 import com.mimore.app.data.prefs.SecurePreferences
 import com.mimore.app.data.usage.LimitReason
@@ -174,43 +166,6 @@ class NeonAuthClient @Inject constructor(
             }
         }
 
-    suspend fun signInWithGoogle(activity: Activity): Result<AuthUserProfile> {
-        val webClientId = securePreferences.currentConfig().googleWebClientId.trim()
-        if (webClientId.isBlank()) {
-            return Result.failure(IllegalStateException("Google sign-in is not configured. Check the Firebase Android configuration."))
-        }
-        return try {
-            val idToken = try {
-                requestGoogleIdToken(activity, webClientId, filterByAuthorizedAccounts = true)
-            } catch (_: NoCredentialException) {
-                requestGoogleIdToken(activity, webClientId, filterByAuthorizedAccounts = false)
-            }
-            signInWithGoogleIdToken(idToken)
-        } catch (error: Exception) {
-            Result.failure(IllegalStateException(firebaseError(error, "Google sign-in could not be completed."), error))
-        }
-    }
-
-    private suspend fun requestGoogleIdToken(
-        activity: Activity,
-        webClientId: String,
-        filterByAuthorizedAccounts: Boolean,
-    ): String {
-        val option = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(filterByAuthorizedAccounts)
-            .setServerClientId(webClientId)
-            .setAutoSelectEnabled(false)
-            .build()
-        val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
-        val credential = CredentialManager.create(activity).getCredential(activity, request).credential
-        if (credential !is CustomCredential ||
-            credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-        ) {
-            throw IllegalStateException("Google returned an unsupported credential. Try another account.")
-        }
-        return GoogleIdTokenCredential.createFrom(credential.data).idToken
-    }
-
     suspend fun handleOAuthCallback(callbackUri: Uri): Result<AuthUserProfile> =
         Result.failure(IllegalStateException("This sign-in link is no longer supported. Open Mimore and use Continue with Google."))
 
@@ -218,24 +173,6 @@ class NeonAuthClient @Inject constructor(
         firebaseAuth.signOut()
         securePreferences.clearAuthSession()
     }
-
-    @Suppress("UNUSED_PARAMETER")
-    suspend fun signInWithGoogleIdToken(idToken: String, nonce: String? = null): Result<AuthUserProfile> =
-        withContext(Dispatchers.IO) {
-            if (idToken.isBlank()) {
-                return@withContext Result.failure(IllegalArgumentException("Google ID token is missing."))
-            }
-            try {
-                val credential = GoogleAuthProvider.getCredential(idToken.trim(), null)
-                val user = firebaseAuth.signInWithCredential(credential).await().user
-                    ?: throw IllegalStateException("Firebase did not return a signed-in Google account.")
-                Result.success(persistFirebaseUser(user, "firebase_google"))
-            } catch (error: Exception) {
-                firebaseAuth.signOut()
-                securePreferences.clearAuthSession()
-                Result.failure(IllegalStateException(firebaseError(error, "Google sign-in failed."), error))
-            }
-        }
 
     suspend fun sendPasswordRecovery(email: String): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanEmail = email.trim()
