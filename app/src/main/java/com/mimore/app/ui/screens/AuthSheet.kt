@@ -58,9 +58,9 @@ fun AuthScreen(
     onSignUp: (email: String, password: String, displayName: String) -> Unit,
     onRecoverPassword: (email: String) -> Unit,
     onGoogleSignIn: () -> Unit,
-    onContinueLocal: (() -> Unit)? = null,
     onClearMessages: () -> Unit,
     onBack: () -> Unit,
+    showBack: Boolean = true,
 ) {
     val p = MimoreTheme.palette
     var mode by remember { mutableStateOf(AuthMode.SIGN_IN) }
@@ -83,14 +83,23 @@ fun AuthScreen(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-            MimoreSubpageHeader(
-                title = when (mode) {
-                    AuthMode.SIGN_IN -> "Sign in"
-                    AuthMode.SIGN_UP -> "Create account"
-                    AuthMode.RECOVER -> "Reset password"
-                },
-                onBack = onBack,
-            )
+            if (showBack) {
+                MimoreSubpageHeader(
+                    title = when (mode) {
+                        AuthMode.SIGN_IN -> "Sign in"
+                        AuthMode.SIGN_UP -> "Create account"
+                        AuthMode.RECOVER -> "Reset password"
+                    },
+                    onBack = onBack,
+                )
+            } else {
+                Text(
+                    text = "MIMORE",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = p.primaryText,
+                    modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin, vertical = 18.dp),
+                )
+            }
 
             Column(
                 modifier = Modifier
@@ -119,7 +128,6 @@ fun AuthScreen(
                     onSignUp = { onSignUp(email, password, displayName) },
                     onRecoverPassword = { onRecoverPassword(email) },
                     onGoogleSignIn = onGoogleSignIn,
-                    onContinueLocal = onContinueLocal,
                 )
             }
         }
@@ -144,7 +152,6 @@ fun AuthFormContent(
     onSignUp: () -> Unit,
     onRecoverPassword: () -> Unit,
     onGoogleSignIn: () -> Unit,
-    onContinueLocal: (() -> Unit)? = null,
 ) {
     val p = MimoreTheme.palette
     val configured = preferences.hasNeonAuthConfig
@@ -186,7 +193,7 @@ fun AuthFormContent(
                     color = p.primaryText,
                 )
                 Text(
-                    text = "Set your project URL and anon key in Settings → App → Account backend to enable email and Google sign-in.",
+                    text = "Account services are temporarily unavailable. Check your connection and try again.",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.secondaryText,
                 )
@@ -271,7 +278,7 @@ fun AuthFormContent(
             value = password,
             onValueChange = onPasswordChange,
             label = "Password",
-            placeholder = "At least 6 characters",
+            placeholder = "At least 8 characters",
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             visualTransformation = if (revealPassword) VisualTransformation.None else PasswordVisualTransformation(),
             trailing = {
@@ -294,7 +301,7 @@ fun AuthFormContent(
             AuthMode.RECOVER -> "Send reset link"
         },
         loading = authState.loading,
-        enabled = email.isNotBlank() && (mode == AuthMode.RECOVER || password.length >= 6),
+        enabled = email.isNotBlank() && (mode == AuthMode.RECOVER || password.length >= 8),
         onClick = {
             when (mode) {
                 AuthMode.SIGN_IN -> onSignIn()
@@ -357,17 +364,4 @@ fun AuthFormContent(
         }
     }
 
-    if (onContinueLocal != null) {
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "Continue without an account",
-            style = MaterialTheme.typography.bodySmall,
-            color = p.mutedText,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onContinueLocal)
-                .padding(vertical = 10.dp),
-        )
-    }
 }
