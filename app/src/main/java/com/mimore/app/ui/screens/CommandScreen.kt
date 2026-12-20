@@ -72,7 +72,6 @@ import com.mimore.app.ui.components.MimoreFolderIcon
 import com.mimore.app.ui.components.MimoreImageIcon
 import com.mimore.app.ui.components.MimoreMenuHistoryIcon
 import com.mimore.app.ui.components.MimorePinIcon
-import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimorePrimaryButton
 import com.mimore.app.ui.components.MimorePromoBanner
 import com.mimore.app.ui.components.MimoreSearchIcon
@@ -199,7 +198,7 @@ fun CommandScreen(
                 text = "Mimore",
                 fontFamily = NewsreaderFontFamily,
                 fontWeight = FontWeight.Medium,
-                fontSize = 24.sp,
+                fontSize = 30.sp,
                 letterSpacing = (-0.4).sp,
                 color = p.primaryText,
                 modifier = Modifier.align(Alignment.Center),
@@ -239,11 +238,6 @@ fun CommandScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                MimorePorcupineMark(
-                    size = 44.dp,
-                    tint = p.accent,
-                )
-
                 Text(
                     text = heroGreeting,
                     fontFamily = NewsreaderFontFamily,
