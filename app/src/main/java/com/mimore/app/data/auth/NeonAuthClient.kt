@@ -240,7 +240,10 @@ class NeonAuthClient @Inject constructor(
             runCatching {
                 val req = Request.Builder()
                     .url("${cfg.neonAuthUrl}/sign-in/social")
-                    .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
+                    // Native ID-token sign-in must bypass the browser OAuth proxy.
+                    // Without this, Managed Auth may issue only verifier/challenge cookies,
+                    // which cannot establish a native session.
+                    .addHeader("x-skip-oauth-proxy", "true")
                     .addHeader("Content-Type", "application/json")
                     .post(payload.toString().toRequestBody(jsonMediaType))
                     .build()
@@ -257,8 +260,13 @@ class NeonAuthClient @Inject constructor(
                     } else {
                         // Neon Auth may establish the cookie/JWT session while returning a reduced
                         // social-sign-in payload. Resolve the authoritative user from get-session.
+                        // Only a real Better Auth session cookie can authenticate /get-session.
+                        // Verifier/challenge cookies are OAuth-flow state, not user sessions.
                         val cookie = cookies.map { it.substringBefore(";").trim() }
-                            .filter { it.contains("=") }
+                            .filter { entry ->
+                                val name = entry.substringBefore("=").trim()
+                                entry.contains("=") && name.endsWith("session_token")
+                            }
                             .joinToString("; ")
                         // Set-Auth-Jwt is an output header from Neon Auth, not a
                         // credential accepted by /get-session. That endpoint must
@@ -782,7 +790,10 @@ class NeonAuthClient @Inject constructor(
         val displayName = field(user, "name", "displayName")
         val avatar = field(user, "image", "avatar_url", "picture")
         val cookie = setCookieHeaders.map { it.substringBefore(";").trim() }
-            .filter { it.contains("=") }
+            .filter { entry ->
+                val name = entry.substringBefore("=").trim()
+                entry.contains("=") && name.endsWith("session_token")
+            }
             .joinToString("; ")
 
         securePreferences.saveAuthSession(
