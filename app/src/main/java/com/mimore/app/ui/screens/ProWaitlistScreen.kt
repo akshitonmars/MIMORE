@@ -93,18 +93,18 @@ fun ProWaitlistScreen(
             // Tactile comparison card
             MimoreSurfaceCard {
                 Column {
-                    ComparisonRow("Limit", "Free", "Pro (planned)", isHeader = true)
+                    ComparisonRow("Limit", "Free", "Pro", isHeader = true)
                     HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                    ComparisonRow("Per hour", "1 task", "3 tasks*")
+                    ComparisonRow("Per hour", "3 tasks", "5 tasks")
                     HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                    ComparisonRow("Per day", "5 tasks", "10 tasks*")
+                    ComparisonRow("Per day", "10 tasks", "30 tasks")
                     HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                    ComparisonRow("Steps per task", "Up to 20", "Up to 30*")
+                    ComparisonRow("Steps per task", "Up to 15", "Up to 30")
                     HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
                     ComparisonRow("Price", "Free", "TBD")
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "*Planned limits may change before launch. Current client and backend support up to 20 steps per task.",
+                        text = "Pro limits apply to accounts with an active Pro entitlement. Pricing and activation details will be announced separately.",
                         style = MaterialTheme.typography.labelSmall,
                         color = p.mutedText,
                     )
@@ -117,8 +117,8 @@ fun ProWaitlistScreen(
                     style = MaterialTheme.typography.labelMedium,
                     color = p.secondaryText,
                 )
-                BenefitBullet("More hourly and daily capacity for regular tasks.")
-                BenefitBullet("Extended 30-step runs once routing and client support ship.")
+                BenefitBullet("5 tasks per rolling hour and 30 tasks per day.")
+                BenefitBullet("Up to 30 AI steps per task.")
                 BenefitBullet("Early invites sent by email before public launch.")
             }
 

@@ -74,17 +74,20 @@ object UsagePolicy {
 
     val FREE_LIMITS = UsagePlanLimits(
         planName = "free",
-        hourlyLimit = 1,
-        dailyLimit = 5,
-        maxStepsPerTask = 20,
-    )
-
-    val PRO_PLANNED_LIMITS = UsagePlanLimits(
-        planName = "pro",
         hourlyLimit = 3,
         dailyLimit = 10,
+        maxStepsPerTask = 15,
+    )
+
+    val PRO_LIMITS = UsagePlanLimits(
+        planName = "pro",
+        hourlyLimit = 5,
+        dailyLimit = 30,
         maxStepsPerTask = 30,
     )
+
+    fun limitsForPlan(plan: String?): UsagePlanLimits =
+        if (plan.equals("pro", ignoreCase = true)) PRO_LIMITS else FREE_LIMITS
 
     fun localDateString(epochMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
         return Instant.ofEpochMilli(epochMs).atZone(zoneId).toLocalDate().toString()
@@ -195,7 +198,7 @@ object UsagePolicy {
                 val eligibleAt = snapshot.nextEligibleAtMs ?: (nowMs + ROLLING_HOUR_MS)
                 ReservationOutcome.Blocked(
                     reason = LimitReason.HOURLY_LIMIT,
-                    message = "Free plan allows ${limits.hourlyLimit} task per rolling hour. Next task opens at ${formatClockTime(eligibleAt, zoneId)}.",
+                    message = "${if (limits.planName == "pro") "Pro" else "Free"} plan allows ${limits.hourlyLimit} tasks per rolling hour. Next task opens at ${formatClockTime(eligibleAt, zoneId)}.",
                     nextEligibleAtMs = eligibleAt,
                     resetAtMs = snapshot.dailyResetAtMs,
                     snapshot = snapshot,

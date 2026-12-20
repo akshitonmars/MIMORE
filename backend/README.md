@@ -17,6 +17,16 @@ Set environment variables in Vercel Dashboard (`Project Settings -> Environment 
 
 In Firebase Console, enable **Email/Password** under **Authentication -> Sign-in method**. The backend validates Firebase ID tokens; Neon Auth is not used.
 
+## Usage plans
+
+Usage is enforced server-side per authenticated account:
+- Free: 3 tasks per rolling 60 minutes, 10 tasks per local calendar day, and up to 15 AI steps per task.
+- Pro: 5 tasks per rolling 60 minutes, 30 tasks per local calendar day, and up to 30 AI steps per task.
+- Retries with the same task request ID are idempotent and do not reserve another task.
+- Daily allowances reset at midnight in the user's submitted timezone.
+
+The account's `profiles.plan` value selects the server-side plan. New accounts default to `free`; Pro access is granted only to accounts whose plan is set to `pro`.
+
 ## Android update manifest
 
 The public, unauthenticated manifest is available at:

@@ -15,8 +15,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Coordinates Free-plan usage enforcement:
- * - Prefers atomic backend reservation via Supabase when signed in.
+ * Coordinates plan-aware usage enforcement:
+ * - Prefers atomic backend reservation via Neon when signed in.
  * - Falls back cleanly to Room local_usage_events so offline/local usage stays accurate.
  * - Guarantees idempotency (duplicate taps never double-charge) and never bills retries.
  */
@@ -31,7 +31,12 @@ class UsageManager @Inject constructor(
     val recentEvents: Flow<List<LocalUsageEventEntity>> = usageDao.observeRecent(200)
 
     val localSnapshot: Flow<UsageSnapshot> = recentEvents.map { events ->
-        UsagePolicy.evaluate(events = events, nowMs = System.currentTimeMillis(), zoneId = ZoneId.systemDefault())
+        UsagePolicy.evaluate(
+            events = events,
+            nowMs = System.currentTimeMillis(),
+            zoneId = ZoneId.systemDefault(),
+            limits = UsagePolicy.limitsForPlan(_serverSnapshot.value?.plan),
+        )
     }
 
     @Volatile
@@ -59,11 +64,15 @@ class UsageManager @Inject constructor(
         val sinceMs = nowMs - 32L * 24L * 60L * 60L * 1000L
         val localEvents = usageDao.listSince(sinceMs)
 
-        // Check backend atomically first when authenticated with Supabase.
+        // Check backend atomically first when authenticated with Firebase.
         if (authClient.isSignedIn) {
             when (val serverRes = authClient.reserveTaskSlotOnServer(requestId, goal, maxSteps)) {
                 is ServerReservationResult.Blocked -> {
-                    val snap = UsagePolicy.evaluate(localEvents, nowMs, zoneId, syncedWithServer = true).copy(
+                    val snap = UsagePolicy.evaluate(
+                        localEvents, nowMs, zoneId,
+                        limits = UsagePolicy.limitsForPlan(_serverSnapshot.value?.plan),
+                        syncedWithServer = true,
+                    ).copy(
                         limitReason = serverRes.reason,
                         nextEligibleAtMs = serverRes.nextEligibleAtMs,
                         dailyResetAtMs = serverRes.resetAtMs,
@@ -99,15 +108,20 @@ class UsageManager @Inject constructor(
             }
         }
 
-        return when (val localOutcome = UsagePolicy.checkLocalReservation(localEvents, requestId, nowMs, zoneId)) {
+        val activeLimits = UsagePolicy.limitsForPlan(_serverSnapshot.value?.plan)
+        return when (val localOutcome = UsagePolicy.checkLocalReservation(localEvents, requestId, nowMs, zoneId, activeLimits)) {
             is ReservationOutcome.Blocked -> localOutcome
             is ReservationOutcome.Allowed -> {
+                val effectiveMaxSteps = maxSteps.coerceIn(1, activeLimits.maxStepsPerTask)
                 if (!localOutcome.duplicate) {
-                    recordLocalStart(requestId, goal, nowMs, zoneId, localOutcome.maxSteps)
+                    recordLocalStart(requestId, goal, nowMs, zoneId, effectiveMaxSteps)
                 }
                 activeClientRequestId = requestId
-                val updated = UsagePolicy.evaluate(usageDao.listSince(sinceMs), nowMs, zoneId, syncedWithServer = false)
-                localOutcome.copy(snapshot = updated)
+                val updated = UsagePolicy.evaluate(
+                    usageDao.listSince(sinceMs), nowMs, zoneId,
+                    limits = activeLimits, syncedWithServer = false,
+                )
+                localOutcome.copy(maxSteps = if (localOutcome.duplicate) localOutcome.maxSteps else effectiveMaxSteps, snapshot = updated)
             }
         }
     }
@@ -145,7 +159,7 @@ class UsageManager @Inject constructor(
                 timezoneId = zoneId.id,
                 status = "running",
                 stepsUsed = 0,
-                maxSteps = maxSteps.coerceIn(1, UsagePolicy.FREE_LIMITS.maxStepsPerTask),
+                maxSteps = maxSteps.coerceIn(1, UsagePolicy.PRO_LIMITS.maxStepsPerTask),
                 startedAtMs = nowMs,
             ),
         )

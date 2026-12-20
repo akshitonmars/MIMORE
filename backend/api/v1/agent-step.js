@@ -1,7 +1,7 @@
 import { verifyClientAuth } from './_lib/auth.js';
 import { executeWithOrchestration } from './_lib/providerRouter.js';
-import { FREE_PLAN_LIMITS } from './_lib/usagePolicy.js';
-import { extractBearerToken, verifyNeonUser } from './_lib/neon.js';
+import { limitsForPlan } from './_lib/usagePolicy.js';
+import { extractBearerToken, getNeonSql, verifyNeonUser } from './_lib/neon.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
@@ -12,26 +12,34 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Missing required fields: goal and prunedScreenText' });
   }
 
-  // Production can require an authenticated Neon Auth JWT on every agent step.
+  // Resolve the account's plan for every step so a client cannot raise its own cap.
+  const hasBearer = Boolean(extractBearerToken(req));
   const enforceAuth = String(process.env.MIMORE_ENFORCE_AUTH || '').toLowerCase() === 'true';
-  if (enforceAuth || extractBearerToken(req)) {
+  let plan = 'free';
+  if (hasBearer || enforceAuth) {
     const auth = await verifyNeonUser(req);
-    if (!auth.ok && (enforceAuth || extractBearerToken(req))) {
-      return res.status(auth.status).json({ error: auth.error });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
+    try {
+      const sql = getNeonSql();
+      const [profile] = await sql`
+        SELECT plan FROM public.profiles WHERE id = ${auth.user.id}::uuid LIMIT 1
+      `;
+      plan = profile?.plan === 'pro' ? 'pro' : 'free';
+    } catch {
+      return res.status(503).json({ error: 'Unable to verify your Mimore plan.' });
     }
   }
 
-  // Preserve the current Free plan execution ceiling.
+  const limits = limitsForPlan(plan);
   const requestedStep = Number(payload.step || 0);
-  if (Number.isFinite(requestedStep) && requestedStep > FREE_PLAN_LIMITS.maxStepsPerTask) {
+  if (Number.isFinite(requestedStep) && requestedStep > limits.maxStepsPerTask) {
     return res.status(403).json({
-      error: `Free plan supports up to ${FREE_PLAN_LIMITS.maxStepsPerTask} AI steps per task.`,
+      error: `${limits.plan === 'pro' ? 'Pro' : 'Free'} plan supports up to ${limits.maxStepsPerTask} AI steps per task.`,
       code: 'step_limit_exceeded',
     });
   }
-  if (Number(payload.maxSteps || 0) > FREE_PLAN_LIMITS.maxStepsPerTask) {
-    payload.maxSteps = FREE_PLAN_LIMITS.maxStepsPerTask;
-  }
+  const requestedMaxSteps = Number(payload.maxSteps || limits.maxStepsPerTask);
+  payload.maxSteps = Math.min(limits.maxStepsPerTask, Math.max(1, requestedMaxSteps));
 
   const outcome = await executeWithOrchestration(payload);
   if (outcome.ok) return res.status(outcome.statusCode).json(outcome.body);

@@ -2,18 +2,22 @@ export const ROLLING_HOUR_MS = 60 * 60 * 1000;
 
 export const FREE_PLAN_LIMITS = {
   plan: 'free',
-  hourlyLimit: 1,
-  dailyLimit: 5,
-  maxStepsPerTask: 20,
-};
-
-export const PRO_PLANNED_LIMITS = {
-  plan: 'pro',
   hourlyLimit: 3,
   dailyLimit: 10,
-  maxStepsPerTask: 30,
-  available: false,
+  maxStepsPerTask: 15,
 };
+
+export const PRO_PLAN_LIMITS = {
+  plan: 'pro',
+  hourlyLimit: 5,
+  dailyLimit: 30,
+  maxStepsPerTask: 30,
+  available: true,
+};
+
+export function limitsForPlan(plan) {
+  return String(plan || '').toLowerCase() === 'pro' ? PRO_PLAN_LIMITS : FREE_PLAN_LIMITS;
+}
 
 export function normalizeTimezone(tz) {
   const candidate = String(tz || '').trim() || 'UTC';
@@ -164,7 +168,7 @@ export function checkReservationAllowed({
     return {
       allowed: false,
       reason: 'hourly_limit',
-      message: `Free plan allows ${limits.hourlyLimit} task per rolling hour. Next task opens soon.`,
+      message: `${limits.plan === 'pro' ? 'Pro' : 'Free'} plan allows ${limits.hourlyLimit} tasks per rolling hour. Next task opens soon.`,
       snapshot,
     };
   }

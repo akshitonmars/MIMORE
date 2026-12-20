@@ -367,7 +367,7 @@ class SecurePreferences @Inject constructor(
             allowCaptureComparisons = prefs.getBoolean(KEY_ALLOW_CAPTURE_COMPARISONS, true),
             allowCaptureFacts = prefs.getBoolean(KEY_ALLOW_CAPTURE_FACTS, true),
             askBeforeSavingToLibrary = prefs.getBoolean(KEY_ASK_BEFORE_LIBRARY_SAVE, false),
-            maxStepsCap = prefs.getInt(KEY_MAX_STEPS_CAP, 15).coerceIn(5, 20),
+            maxStepsCap = prefs.getInt(KEY_MAX_STEPS_CAP, 15).coerceIn(5, 30),
             strictLevel3Confirm = prefs.getBoolean(KEY_STRICT_LEVEL3_CONFIRM, true),
             voicePersona = VoicePersona.fromWire(prefs.getString(KEY_VOICE_PERSONA, null)),
             voiceLanguageStyle = VoiceLanguageStyle.fromWire(prefs.getString(KEY_VOICE_LANG_STYLE, null)),
@@ -412,7 +412,7 @@ class SecurePreferences @Inject constructor(
             .putBoolean(KEY_ALLOW_CAPTURE_COMPARISONS, config.allowCaptureComparisons)
             .putBoolean(KEY_ALLOW_CAPTURE_FACTS, config.allowCaptureFacts)
             .putBoolean(KEY_ASK_BEFORE_LIBRARY_SAVE, config.askBeforeSavingToLibrary)
-            .putInt(KEY_MAX_STEPS_CAP, config.maxStepsCap.coerceIn(5, 20))
+            .putInt(KEY_MAX_STEPS_CAP, config.maxStepsCap.coerceIn(5, 30))
             .putBoolean(KEY_STRICT_LEVEL3_CONFIRM, config.strictLevel3Confirm)
             .putString(KEY_VOICE_PERSONA, config.voicePersona.wireValue)
             .putString(KEY_VOICE_LANG_STYLE, config.voiceLanguageStyle.wireValue)
