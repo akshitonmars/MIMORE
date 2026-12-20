@@ -1,5 +1,6 @@
 package com.mimore.app.ui.viewmodel
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -391,22 +392,24 @@ class MimoreMainViewModel @Inject constructor(
         }
     }
 
-    fun startGoogleSignIn() {
-        authClient.buildGoogleOAuthIntent().fold(
-            onSuccess = { intent ->
-                runCatching { context.startActivity(intent) }
-                    .onFailure {
-                        _authUiState.value = _authUiState.value.copy(
-                            errorMessage = "Could not open browser for Google sign-in.",
-                        )
-                    }
-            },
-            onFailure = { err ->
-                _authUiState.value = _authUiState.value.copy(
-                    errorMessage = err.message ?: "Google sign-in is not configured in this build yet.",
-                )
-            },
-        )
+    fun startGoogleSignIn(activity: Activity) {
+        viewModelScope.launch {
+            _authUiState.value = _authUiState.value.copy(loading = true, errorMessage = null, infoMessage = null)
+            authClient.signInWithGoogle(activity).fold(
+                onSuccess = {
+                    _authUiState.value = _authUiState.value.copy(loading = false, infoMessage = "Signed in with Google.")
+                    authClient.fetchAccountProfile()
+                    usageManager.refreshFromServer()
+                    authClient.fetchProWaitlistStatus()
+                },
+                onFailure = { error ->
+                    _authUiState.value = _authUiState.value.copy(
+                        loading = false,
+                        errorMessage = error.message?.takeIf { it.isNotBlank() } ?: "Google sign-in could not be completed.",
+                    )
+                },
+            )
+        }
     }
 
     fun handleOAuthCallback(uri: Uri, onSuccess: () -> Unit = {}) {
@@ -429,10 +432,6 @@ class MimoreMainViewModel @Inject constructor(
                 },
             )
         }
-    }
-
-    fun continueInLocalMode() {
-        securePreferences.updateConfig { it.copy(localModeAccepted = true) }
     }
 
     fun updateProfileDetails(
