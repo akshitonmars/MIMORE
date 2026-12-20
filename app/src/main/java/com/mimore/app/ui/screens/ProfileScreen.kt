@@ -313,8 +313,8 @@ fun ProfileScreen(
                 MimoreGroupDivider()
                 MimoreSettingsRow(
                     title = "Mimore Pro",
-                    trailing = if (preferences.proWaitlistJoined) "Joined" else "Waitlist",
-                    trailingTone = if (preferences.proWaitlistJoined) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
+                    trailing = if (usageSnapshot.plan.equals("pro", ignoreCase = true)) "Active" else if (preferences.proWaitlistJoined) "Joined" else "Waitlist",
+                    trailingTone = if (usageSnapshot.plan.equals("pro", ignoreCase = true) || preferences.proWaitlistJoined) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
                     onClick = onOpenPro,
                 )
                 MimoreGroupDivider()
