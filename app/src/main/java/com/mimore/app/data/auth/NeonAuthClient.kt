@@ -511,7 +511,7 @@ class NeonAuthClient @Inject constructor(
         val payload = buildJsonObject {
             put("clientRequestId", clientRequestId)
             put("goal", goal.take(120))
-            put("maxSteps", maxSteps.coerceIn(1, UsagePolicy.FREE_LIMITS.maxStepsPerTask))
+            put("maxSteps", maxSteps.coerceIn(1, UsagePolicy.PRO_LIMITS.maxStepsPerTask))
             put("timezone", ZoneId.systemDefault().id)
         }
         runCatching {
@@ -529,7 +529,7 @@ class NeonAuthClient @Inject constructor(
                             ServerReservationResult.Allowed(
                                 clientRequestId = clientRequestId,
                                 duplicate = parsed.duplicate,
-                                maxSteps = parsed.maxSteps.coerceIn(1, 20),
+                                maxSteps = parsed.maxSteps.coerceIn(1, 30),
                                 enforcement = parsed.enforcement.ifBlank { "server" },
                             )
                         } else {
@@ -653,10 +653,10 @@ class NeonAuthClient @Inject constructor(
     private data class ServerUsageSnapshotDto(
         val plan: String = "free",
         val dailyUsed: Int = 0,
-        val dailyLimit: Int = 5,
+        val dailyLimit: Int = 10,
         val hourlyUsed: Int = 0,
-        val hourlyLimit: Int = 1,
-        val maxStepsPerTask: Int = 20,
+        val hourlyLimit: Int = 3,
+        val maxStepsPerTask: Int = 15,
         val dailyResetAt: String? = null,
         val nextEligibleAt: String? = null,
         val limitReason: String? = null,
@@ -682,7 +682,7 @@ class NeonAuthClient @Inject constructor(
         val reason: String? = null,
         val message: String = "",
         val enforcement: String = "",
-        @SerialName("max_steps") val maxSteps: Int = 20,
+        @SerialName("max_steps") val maxSteps: Int = 15,
         @SerialName("next_eligible_at") val nextEligibleAt: String? = null,
         @SerialName("reset_at") val resetAt: String? = null,
     )
