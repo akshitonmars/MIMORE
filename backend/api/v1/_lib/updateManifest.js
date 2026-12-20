@@ -61,6 +61,13 @@ export function buildUpdateManifest({ env = process.env, query = {} } = {}) {
     };
   }
 
+  if (distribution === 'direct' && updateAvailable && !/^[a-f0-9]{64}$/.test(apkSha256)) {
+    return {
+      status: 503,
+      body: { error: 'Direct APK update is missing its SHA-256 checksum' },
+    };
+  }
+
   return {
     status: 200,
     body: {
