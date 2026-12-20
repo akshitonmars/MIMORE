@@ -67,3 +67,12 @@ test('invalid distribution and version inputs are rejected', () => {
   assert.equal(buildUpdateManifest({ env, query: { versionCode: '11', distribution: 'other' } }).status, 400);
   assert.equal(buildUpdateManifest({ env, query: { versionCode: '0' } }).status, 400);
 });
+
+test('direct update requires a valid SHA-256 checksum', () => {
+  const result = buildUpdateManifest({
+    env: { ...env, MIMORE_ANDROID_APK_SHA256: '' },
+    query: { versionCode: '11', distribution: 'direct' },
+  });
+  assert.equal(result.status, 503);
+  assert.match(result.body.error, /SHA-256/);
+});
