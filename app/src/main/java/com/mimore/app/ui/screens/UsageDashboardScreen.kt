@@ -88,7 +88,7 @@ fun UsageDashboardScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Free plan",
+                        text = if (usageSnapshot.plan.equals("pro", ignoreCase = true)) "Mimore Pro" else "Free plan",
                         style = MaterialTheme.typography.headlineLarge,
                         color = p.primaryText,
                     )
@@ -107,6 +107,12 @@ fun UsageDashboardScreen(
                     tone = if (usageSnapshot.canStartTask) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.WARNING,
                 )
             }
+
+            Text(
+                text = "${usageSnapshot.hourlyLimit} tasks/hour · ${usageSnapshot.dailyLimit} tasks/day · ${usageSnapshot.maxStepsPerTask} steps/task",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.secondaryText,
+            )
 
             // Tactile quota cards
             MimoreSurfaceCard {
