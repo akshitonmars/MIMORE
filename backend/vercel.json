@@ -16,6 +16,7 @@
     { "source": "/v1/usage", "destination": "/api/v1/usage/index" },
     { "source": "/v1/usage/reserve", "destination": "/api/v1/usage/reserve" },
     { "source": "/v1/usage/complete", "destination": "/api/v1/usage/complete" },
-    { "source": "/v1/waitlist/pro", "destination": "/api/v1/waitlist/pro" }
+    { "source": "/v1/waitlist/pro", "destination": "/api/v1/waitlist/pro" },
+    { "source": "/v1/app/update", "destination": "/api/v1/app/update" }
   ]
 }
