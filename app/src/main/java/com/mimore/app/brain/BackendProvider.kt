@@ -474,14 +474,14 @@ class BackendProvider @Inject constructor(
         }.recoverCatching { throw AgentPromptBuilder.mapThrowable(providerName, it) }
     }
 
-    private fun buildHeaders(token: String): Map<String, String> {
+    private suspend fun buildHeaders(token: String): Map<String, String> {
         val headers = linkedMapOf<String, String>()
         val trimmed = token.trim()
         if (trimmed.isNotEmpty()) {
             headers["X-Mimore-Client-Token"] = trimmed
             headers["X-Mimore-Client-Key"] = trimmed
         }
-        val bearer = configSource.getBearerAuthToken().trim()
+        val bearer = configSource.getFreshBearerAuthToken().trim()
         if (bearer.isNotEmpty()) {
             headers["Authorization"] = "Bearer $bearer"
         }

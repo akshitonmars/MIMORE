@@ -93,7 +93,6 @@ fun SettingsScreen(
 ) {
     val p = MimoreTheme.palette
     var showServerSection by remember { mutableStateOf(false) }
-    var showNeonAuthSection by remember { mutableStateOf(false) }
     var showVipSheet by remember { mutableStateOf(false) }
     var showAddVip by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
@@ -103,8 +102,6 @@ fun SettingsScreen(
     var clientTokenInput by remember(preferences.clientAccessToken) { mutableStateOf(preferences.clientAccessToken) }
     var revealToken by remember { mutableStateOf(false) }
 
-    var neonAuthUrlInput by remember(preferences.neonAuthUrl) { mutableStateOf(preferences.neonAuthUrl) }
-    var googleClientInput by remember(preferences.googleWebClientId) { mutableStateOf(preferences.googleWebClientId) }
 
     var vipSender by remember { mutableStateOf("") }
     var vipTrigger by remember { mutableStateOf("") }
@@ -531,7 +528,7 @@ fun SettingsScreen(
                                     if (h.providers.openrouter) add("OpenRouter")
                                 }.joinToString(", ")
                                 Text(
-                                    text = "Providers: ${engines.ifEmpty { "None" }} · Neon Auth: ${if (h.neonAuthReady) "Ready" else "Missing env vars"}",
+                                    text = "Providers: ${engines.ifEmpty { "None" }} · Firebase Auth: ${if (h.neonAuthReady) "Ready" else "Missing configuration"}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = p.secondaryText,
                                 )
@@ -542,36 +539,12 @@ fun SettingsScreen(
                     }
                     MimoreGroupDivider()
                     MimoreSettingsRow(
-                        title = "Neon Auth",
-                        trailing = if (preferences.hasNeonAuthConfig) "Configured" else "Not set",
-                        trailingTone = if (preferences.hasNeonAuthConfig) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.WARNING,
-                        onClick = { showNeonAuthSection = !showNeonAuthSection },
+                        title = "Firebase Authentication",
+                        subtitle = "Google and email accounts are managed securely by Firebase.",
+                        trailing = if (preferences.hasFirebaseAuthConfig) "Configured" else "Unavailable",
+                        trailingTone = if (preferences.hasFirebaseAuthConfig) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.WARNING,
+                        onClick = {},
                     )
-                    AnimatedVisibility(visible = showNeonAuthSection) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(p.secondaryBackground)
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            MimoreTextField(value = neonAuthUrlInput, onValueChange = { neonAuthUrlInput = it }, label = "Neon Auth URL", placeholder = "https://...neonauth.../neondb/auth")
-                            MimoreTextField(value = googleClientInput, onValueChange = { googleClientInput = it }, label = "Google Web Client ID (optional)", placeholder = "xxxx.apps.googleusercontent.com")
-                            MimorePrimaryButton(
-                                text = "Save config",
-                                onClick = {
-                                    onUpdateNeonAuthConfig(neonAuthUrlInput, googleClientInput)
-                                    showNeonAuthSection = false
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                text = "Stored encrypted on-device. Never enter a service_role key.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = p.mutedText,
-                            )
-                        }
-                    }
                 }
             }
 

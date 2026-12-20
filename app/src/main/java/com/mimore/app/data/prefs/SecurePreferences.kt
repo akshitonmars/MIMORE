@@ -5,11 +5,13 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.mimore.app.BuildConfig
+import com.google.firebase.auth.FirebaseAuth
 import com.mimore.app.ui.theme.ThemeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.tasks.await
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -182,14 +184,15 @@ data class AppPreferencesState(
     val authUserId: String = "",
     val authProvider: String = "",
     val authCreatedAt: String = "",
-    val neonAuthUrl: String = BuildConfig.NEON_AUTH_URL,
+    val neonAuthUrl: String = "",
     val googleWebClientId: String = BuildConfig.GOOGLE_WEB_CLIENT_ID,
     val proWaitlistJoined: Boolean = false,
     val proWaitlistStatus: String = "",
     val proWaitlistJoinedAt: String = "",
 ) {
     val hasBackendUrl: Boolean get() = backendBaseUrl.isNotBlank()
-    val hasNeonAuthConfig: Boolean get() = neonAuthUrl.isNotBlank()
+    val hasFirebaseAuthConfig: Boolean get() = BuildConfig.FIREBASE_PROJECT_ID.isNotBlank()
+    val hasNeonAuthConfig: Boolean get() = hasFirebaseAuthConfig
     val isSignedIn: Boolean get() = authUserId.isNotBlank()
     val effectiveDisplayName: String
         get() = profileDisplayName.ifBlank {
@@ -202,6 +205,7 @@ interface BackendConfigSource {
     fun currentConfig(): AppPreferencesState
     fun updateConfig(transform: (AppPreferencesState) -> AppPreferencesState)
     fun getBearerAuthToken(): String = ""
+    suspend fun getFreshBearerAuthToken(): String = getBearerAuthToken()
 }
 
 @Singleton
@@ -261,6 +265,27 @@ class SecurePreferences @Inject constructor(
     }
 
     override fun getBearerAuthToken(): String = getAuthAccessToken()
+
+    override suspend fun getFreshBearerAuthToken(): String {
+        val user = FirebaseAuth.getInstance().currentUser ?: return getAuthAccessToken()
+        return runCatching {
+            val tokenResult = user.getIdToken(false).await()
+            val token = tokenResult.token?.takeIf { it.isNotBlank() } ?: return@runCatching getAuthAccessToken()
+            val config = currentConfig()
+            saveAuthSession(
+                accessToken = token,
+                refreshToken = "",
+                expiresAtMs = tokenResult.expirationTimestamp,
+                userId = user.uid,
+                email = user.email.orEmpty(),
+                provider = config.authProvider.ifBlank { "firebase_email" },
+                createdAt = config.authCreatedAt,
+                displayName = user.displayName ?: config.profileDisplayName,
+                avatarUrl = user.photoUrl?.toString() ?: config.profilePhotoUri,
+            )
+            token
+        }.getOrDefault(getAuthAccessToken())
+    }
 
     fun getAuthAccessToken(): String = prefs.getString(KEY_AUTH_ACCESS_TOKEN, "") ?: ""
     fun getAuthRefreshToken(): String = prefs.getString(KEY_AUTH_REFRESH_TOKEN, "") ?: ""
@@ -323,7 +348,6 @@ class SecurePreferences @Inject constructor(
     private fun readConfig(): AppPreferencesState {
         val storedUrl = prefs.getString(KEY_BACKEND_URL, "")?.trim().orEmpty()
         val effectiveUrl = storedUrl.ifEmpty { BuildConfig.MIMORE_BACKEND_URL.trim() }
-        val storedNeonAuthUrl = prefs.getString(KEY_NEON_AUTH_URL, "")?.trim().orEmpty()
         val storedGoogleClientId = prefs.getString(KEY_GOOGLE_WEB_CLIENT_ID, "")?.trim().orEmpty()
         val hasVoiceprint = !prefs.getString(KEY_VOICEPRINT_VECTOR, null).isNullOrBlank()
         val migratedV2 = prefs.getBoolean(KEY_VOICE_V2_DEFAULT_APPLIED, false)
@@ -374,7 +398,7 @@ class SecurePreferences @Inject constructor(
             authUserId = prefs.getString(KEY_AUTH_USER_ID, "") ?: "",
             authProvider = prefs.getString(KEY_AUTH_PROVIDER, "") ?: "",
             authCreatedAt = prefs.getString(KEY_AUTH_CREATED_AT, "") ?: "",
-            neonAuthUrl = storedNeonAuthUrl.ifEmpty { BuildConfig.NEON_AUTH_URL.trim() },
+            neonAuthUrl = "",
             googleWebClientId = storedGoogleClientId.ifEmpty { BuildConfig.GOOGLE_WEB_CLIENT_ID.trim() },
             proWaitlistJoined = prefs.getBoolean(KEY_PRO_WAITLIST_JOINED, false),
             proWaitlistStatus = prefs.getString(KEY_PRO_WAITLIST_STATUS, "") ?: "",
@@ -420,7 +444,6 @@ class SecurePreferences @Inject constructor(
             .putString(KEY_AUTH_USER_ID, config.authUserId.trim())
             .putString(KEY_AUTH_PROVIDER, config.authProvider.trim())
             .putString(KEY_AUTH_CREATED_AT, config.authCreatedAt.trim())
-            .putString(KEY_NEON_AUTH_URL, config.neonAuthUrl.trim().trimEnd('/'))
             
             .putString(KEY_GOOGLE_WEB_CLIENT_ID, config.googleWebClientId.trim())
             .putBoolean(KEY_PRO_WAITLIST_JOINED, config.proWaitlistJoined)
@@ -473,8 +496,7 @@ class SecurePreferences @Inject constructor(
         private const val KEY_AUTH_REFRESH_TOKEN = "auth_refresh_token"
         private const val KEY_AUTH_EXPIRES_AT_MS = "auth_expires_at_ms"
         private const val KEY_AUTH_PKCE_VERIFIER = "auth_pkce_verifier"
-        private const val KEY_NEON_AUTH_URL = "neon_auth_url"
-        private const val KEY_GOOGLE_WEB_CLIENT_ID = "google_web_client_id"
+        private const val KEY_GOOGLE_WEB_CLIENT_ID = "google_web_client_id_v2"
         private const val KEY_PRO_WAITLIST_JOINED = "pro_waitlist_joined"
         private const val KEY_PRO_WAITLIST_STATUS = "pro_waitlist_status"
         private const val KEY_PRO_WAITLIST_JOINED_AT = "pro_waitlist_joined_at"
