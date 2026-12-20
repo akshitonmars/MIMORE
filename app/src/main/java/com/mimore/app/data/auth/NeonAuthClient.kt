@@ -721,7 +721,24 @@ class NeonAuthClient @Inject constructor(
         authJwtHeader: String = "",
     ): AuthUserProfile? {
         val root = runCatching { json.decodeFromString<JsonObject>(responseBody) }
-            .getOrElse { throw IllegalStateException("Neon Auth returned an unreadable response.") }
+            .getOrElse { error ->
+                val trimmed = responseBody.trimStart()
+                val bodyType = when {
+                    responseBody.isBlank() -> "empty body"
+                    trimmed.startsWith("<") -> "HTML/XML (possibly a proxy, redirect, or error page)"
+                    trimmed.startsWith("{") || trimmed.startsWith("[") -> "JSON-like body"
+                    else -> "plain text or binary body"
+                }
+                val parserHint = error.message
+                    ?.lineSequence()
+                    ?.firstOrNull()
+                    ?.take(120)
+                    ?: "JSON parser rejected the response"
+                throw IllegalStateException(
+                    "Neon Auth returned an unreadable response ($bodyType, ${responseBody.length} characters). " +
+                        "Parser: $parserHint"
+                )
+            }
         // Better Auth normally returns { redirect, token, user }, while Neon SDK
         // wrappers may add one or more { data } / { result } envelopes. Walk the
         // JSON object tree instead of assuming a single response shape.
