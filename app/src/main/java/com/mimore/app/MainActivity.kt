@@ -27,7 +27,10 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +52,9 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mimore.app.brain.AgentRuntimeState
 import com.mimore.app.tier0.NotificationHelper
+import com.mimore.app.updates.MimoreInstallResult
+import com.mimore.app.updates.MimoreUpdate
+import com.mimore.app.updates.MimoreUpdateManager
 import com.mimore.app.ui.components.AccessibilityDisclosureDialog
 import com.mimore.app.ui.components.MimoreIconBottomNav
 import com.mimore.app.ui.components.MimorePaperBackdrop
@@ -125,6 +131,10 @@ class MainActivity : ComponentActivity() {
                 val subpageStack = remember { mutableStateListOf<MimoreSubpage>() }
                 val topSubpage = subpageStack.lastOrNull()
                 var selectedTaskDetail by remember { mutableStateOf<TaskSessionUi?>(null) }
+                var pendingUpdate by remember { mutableStateOf<MimoreUpdate?>(null) }
+                var updateCheckAt by remember { mutableStateOf(0L) }
+                var installingUpdate by remember { mutableStateOf(false) }
+                var updateInstallMessage by remember { mutableStateOf<String?>(null) }
 
                 fun pushSubpage(page: MimoreSubpage) {
                     if (subpageStack.lastOrNull() != page) {
@@ -170,6 +180,15 @@ class MainActivity : ComponentActivity() {
 
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                     viewModel.refreshPermissions()
+                    val now = System.currentTimeMillis()
+                    if (pendingUpdate == null && now - updateCheckAt > 6 * 60 * 60 * 1000L) {
+                        updateCheckAt = now
+                        scope.launch {
+                            pendingUpdate = runCatching {
+                                MimoreUpdateManager.check(this@MainActivity, preferences.backendBaseUrl)
+                            }.getOrNull()
+                        }
+                    }
                 }
 
                 BackHandler(
@@ -189,6 +208,86 @@ class MainActivity : ComponentActivity() {
                         onAllow = viewModel::openAccessibilitySettings,
                         onOpenAppInfo = viewModel::openAppInfoSettings,
                         onDismiss = viewModel::dismissAccessibilityDisclosure,
+                    )
+                }
+
+                pendingUpdate?.let { update ->
+                    AlertDialog(
+                        onDismissRequest = {
+                            if (!update.forceUpdate && !installingUpdate) pendingUpdate = null
+                        },
+                        title = {
+                            Text(
+                                if (update.forceUpdate) "Mimore update required"
+                                else "Mimore update available",
+                            )
+                        },
+                        text = {
+                            Column {
+                                Text(
+                                    buildString {
+                                        append("Version ")
+                                        append(update.latestVersionName.ifBlank { update.latestVersionCode.toString() })
+                                        if (update.releaseNotes.isNotBlank()) {
+                                            append("\\n\\n")
+                                            append(update.releaseNotes)
+                                        }
+                                        if (updateInstallMessage != null) {
+                                            append("\\n\\n")
+                                            append(updateInstallMessage)
+                                        }
+                                    },
+                                )
+                                if (installingUpdate) {
+                                    androidx.compose.material3.CircularProgressIndicator()
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !installingUpdate,
+                                onClick = {
+                                    if (update.distribution == "play") {
+                                        MimoreUpdateManager.startPlayUpdate(
+                                            this@MainActivity,
+                                            update.forceUpdate,
+                                            update.playStoreUrl,
+                                        )
+                                    } else {
+                                        installingUpdate = true
+                                        updateInstallMessage = null
+                                        scope.launch {
+                                            try {
+                                                val result = MimoreUpdateManager.downloadAndInstall(
+                                                    this@MainActivity,
+                                                    update,
+                                                )
+                                                if (result == MimoreInstallResult.PermissionRequired) {
+                                                    updateInstallMessage =
+                                                        "Allow Mimore to install updates in Android settings, then return and tap Update."
+                                                } else {
+                                                    pendingUpdate = null
+                                                }
+                                            } catch (error: Throwable) {
+                                                updateInstallMessage = error.message ?: "The update could not be installed."
+                                            } finally {
+                                                installingUpdate = false
+                                            }
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(if (installingUpdate) "Downloading…" else "Update")
+                            }
+                        },
+                        dismissButton = {
+                            if (!update.forceUpdate) {
+                                TextButton(
+                                    enabled = !installingUpdate,
+                                    onClick = { pendingUpdate = null },
+                                ) { Text("Later") }
+                            }
+                        },
                     )
                 }
 
