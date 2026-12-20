@@ -548,11 +548,11 @@ fun AppOnboardingScreen(
                                 )
                                 MimoreSurfaceCard {
                                     Column(modifier = Modifier.fillMaxWidth()) {
-                                        AllowanceRow("Rolling hour", "1 task / hour")
+                                        AllowanceRow("Rolling hour", "3 tasks / hour")
                                         HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                                        AllowanceRow("Daily cap", "5 tasks / day")
+                                        AllowanceRow("Daily cap", "10 tasks / day")
                                         HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-                                        AllowanceRow("Steps per task", "Up to 20")
+                                        AllowanceRow("Steps per task", "Up to 15")
                                     }
                                 }
                             }
