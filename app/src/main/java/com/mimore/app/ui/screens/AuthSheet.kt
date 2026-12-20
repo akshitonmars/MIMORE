@@ -39,7 +39,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.ui.components.MimoreErrorBanner
-import com.mimore.app.ui.components.MimoreGoogleGIcon
 import com.mimore.app.ui.components.MimorePaperBackdrop
 import com.mimore.app.ui.components.MimorePrimaryButton
 import com.mimore.app.ui.components.MimoreSpacing
@@ -57,7 +56,6 @@ fun AuthScreen(
     onSignIn: (email: String, password: String) -> Unit,
     onSignUp: (email: String, password: String, displayName: String) -> Unit,
     onRecoverPassword: (email: String) -> Unit,
-    onGoogleSignIn: () -> Unit,
     onClearMessages: () -> Unit,
     onBack: () -> Unit,
     showBack: Boolean = true,
@@ -127,7 +125,6 @@ fun AuthScreen(
                     onSignIn = { onSignIn(email, password) },
                     onSignUp = { onSignUp(email, password, displayName) },
                     onRecoverPassword = { onRecoverPassword(email) },
-                    onGoogleSignIn = onGoogleSignIn,
                 )
             }
         }
@@ -151,7 +148,6 @@ fun AuthFormContent(
     onSignIn: () -> Unit,
     onSignUp: () -> Unit,
     onRecoverPassword: () -> Unit,
-    onGoogleSignIn: () -> Unit,
 ) {
     val p = MimoreTheme.palette
     val configured = preferences.hasFirebaseAuthConfig
@@ -217,42 +213,6 @@ fun AuthFormContent(
                 color = p.primaryText,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             )
-        }
-    }
-
-    if (mode != AuthMode.RECOVER) {
-        Surface(
-            color = p.surface,
-            shape = RoundedCornerShape(MimoreSpacing.buttonRadius),
-            border = BorderStroke(0.8.dp, p.border),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .clickable(enabled = !authState.loading, onClick = onGoogleSignIn),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MimoreGoogleGIcon(size = 18.dp)
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "Continue with Google",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                    color = p.primaryText,
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.6.dp, color = p.hairline)
-            Text("or", style = MaterialTheme.typography.labelSmall, color = p.mutedText)
-            HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.6.dp, color = p.hairline)
         }
     }
 
