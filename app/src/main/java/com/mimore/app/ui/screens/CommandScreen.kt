@@ -108,10 +108,10 @@ private fun suggestedActionsFromHistory(sessions: List<TaskSessionUi>): List<Sug
             if (prompt.isBlank()) return@mapNotNull null
             val normalized = prompt.lowercase(Locale.ROOT)
             val kind = when {
-                listOf("file", "download", "pdf", "document", "receipt").any(normalized::contains) -> "folder"
-                listOf("compare", "price", "cost", "cheaper", "deal").any(normalized::contains) -> "price"
-                listOf("share", "send", "whatsapp", "message").any(normalized::contains) -> "image"
-                listOf("map", "nearby", "location", "route", "restaurant", "coffee").any(normalized::contains) -> "pin"
+                listOf("file", "download", "pdf", "document", "receipt").any { keyword -> normalized.contains(keyword) } -> "folder"
+                listOf("compare", "price", "cost", "cheaper", "deal").any { keyword -> normalized.contains(keyword) } -> "price"
+                listOf("share", "send", "whatsapp", "message").any { keyword -> normalized.contains(keyword) } -> "image"
+                listOf("map", "nearby", "location", "route", "restaurant", "coffee").any { keyword -> normalized.contains(keyword) } -> "pin"
                 else -> "search"
             }
             val label = when (kind) {
