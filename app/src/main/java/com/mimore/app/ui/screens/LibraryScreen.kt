@@ -126,21 +126,23 @@ fun LibraryScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
             ) {
                 Text(
                     text = "Library",
                     style = MaterialTheme.typography.displaySmall,
                     color = p.primaryText,
+                    modifier = Modifier.align(Alignment.Center),
                 )
                 Text(
                     text = if (showAddComposer) "Cancel" else "+ Add note",
                     style = MaterialTheme.typography.labelLarge,
                     color = p.accent,
                     modifier = Modifier
+                        .align(Alignment.CenterEnd)
                         .clickable { showAddComposer = !showAddComposer }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
