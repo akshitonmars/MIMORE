@@ -1173,21 +1173,21 @@ fun MimoreSlidersIcon(tint: Color, size: Dp = 18.dp, modifier: Modifier = Modifi
 
 @Composable
 fun MimoreGoogleGIcon(size: Dp = 18.dp, modifier: Modifier = Modifier) {
-    val p = MimoreTheme.palette
     Canvas(modifier = modifier.size(size)) {
-        val stroke = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round)
+        val stroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
         val inset = this.size.width * 0.12f
         val arcSize = Size(this.size.width - inset * 2, this.size.height - inset * 2)
         val topLeft = Offset(inset, inset)
-        drawArc(Color(0xFF4285F4), -25f, 70f, false, topLeft, arcSize, style = stroke)
-        drawArc(Color(0xFF34A853), 45f, 100f, false, topLeft, arcSize, style = stroke)
-        drawArc(Color(0xFFFBBC05), 145f, 75f, false, topLeft, arcSize, style = stroke)
-        drawArc(Color(0xFFEA4335), 220f, 115f, false, topLeft, arcSize, style = stroke)
+        // Google G color order: blue right, green bottom, yellow left, red top.
+        drawArc(Color(0xFF4285F4), -45f, 86f, false, topLeft, arcSize, style = stroke)
+        drawArc(Color(0xFF34A853), 45f, 86f, false, topLeft, arcSize, style = stroke)
+        drawArc(Color(0xFFFBBC05), 135f, 86f, false, topLeft, arcSize, style = stroke)
+        drawArc(Color(0xFFEA4335), 225f, 86f, false, topLeft, arcSize, style = stroke)
         drawLine(
-            color = if (p.isDark) Color(0xFF609CFF) else Color(0xFF4285F4),
-            start = Offset(this.size.width * 0.50f, this.size.height * 0.50f),
-            end = Offset(this.size.width * 0.88f, this.size.height * 0.50f),
-            strokeWidth = 2.3.dp.toPx(),
+            color = Color(0xFF4285F4),
+            start = Offset(this.size.width * 0.49f, this.size.height * 0.50f),
+            end = Offset(this.size.width * 0.91f, this.size.height * 0.50f),
+            strokeWidth = 2.5.dp.toPx(),
             cap = StrokeCap.Round,
         )
     }
