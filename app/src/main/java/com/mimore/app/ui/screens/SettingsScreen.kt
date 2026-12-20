@@ -323,9 +323,13 @@ fun SettingsScreen(
                     MimoreGroupDivider()
                     MimoreSettingsRow(
                         title = "Mimore Pro",
-                        subtitle = "Free: 3/hour · 10/day · 15 steps. Pro: 5/hour · 30/day · 30 steps.",
-                        trailing = if (preferences.proWaitlistJoined) "Joined" else "Waitlist",
-                        trailingTone = if (preferences.proWaitlistJoined) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
+                        subtitle = if (usageSnapshot.plan.equals("pro", ignoreCase = true)) {
+                            "Active · 5/hour · 30/day · 30 steps/task"
+                        } else {
+                            "Free: 3/hour · 10/day · 15 steps. Pro: 5/hour · 30/day · 30 steps."
+                        },
+                        trailing = if (usageSnapshot.plan.equals("pro", ignoreCase = true)) "Active" else if (preferences.proWaitlistJoined) "Joined" else "Waitlist",
+                        trailingTone = if (usageSnapshot.plan.equals("pro", ignoreCase = true) || preferences.proWaitlistJoined) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
                         onClick = onOpenPro,
                     )
                 }
