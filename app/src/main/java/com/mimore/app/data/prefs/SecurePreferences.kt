@@ -182,7 +182,6 @@ data class AppPreferencesState(
     val authUserId: String = "",
     val authProvider: String = "",
     val authCreatedAt: String = "",
-    val localModeAccepted: Boolean = false,
     val neonAuthUrl: String = BuildConfig.NEON_AUTH_URL,
     val googleWebClientId: String = BuildConfig.GOOGLE_WEB_CLIENT_ID,
     val proWaitlistJoined: Boolean = false,
@@ -297,7 +296,6 @@ class SecurePreferences @Inject constructor(
                 authCreatedAt = createdAt.ifBlank { current.authCreatedAt },
                 profileDisplayName = displayName?.takeIf { it.isNotBlank() } ?: current.profileDisplayName,
                 profilePhotoUri = avatarUrl?.takeIf { it.isNotBlank() } ?: current.profilePhotoUri,
-                localModeAccepted = false,
             )
         }
     }
@@ -376,7 +374,6 @@ class SecurePreferences @Inject constructor(
             authUserId = prefs.getString(KEY_AUTH_USER_ID, "") ?: "",
             authProvider = prefs.getString(KEY_AUTH_PROVIDER, "") ?: "",
             authCreatedAt = prefs.getString(KEY_AUTH_CREATED_AT, "") ?: "",
-            localModeAccepted = prefs.getBoolean(KEY_LOCAL_MODE_ACCEPTED, false),
             neonAuthUrl = storedNeonAuthUrl.ifEmpty { BuildConfig.NEON_AUTH_URL.trim() },
             googleWebClientId = storedGoogleClientId.ifEmpty { BuildConfig.GOOGLE_WEB_CLIENT_ID.trim() },
             proWaitlistJoined = prefs.getBoolean(KEY_PRO_WAITLIST_JOINED, false),
@@ -423,7 +420,6 @@ class SecurePreferences @Inject constructor(
             .putString(KEY_AUTH_USER_ID, config.authUserId.trim())
             .putString(KEY_AUTH_PROVIDER, config.authProvider.trim())
             .putString(KEY_AUTH_CREATED_AT, config.authCreatedAt.trim())
-            .putBoolean(KEY_LOCAL_MODE_ACCEPTED, config.localModeAccepted)
             .putString(KEY_NEON_AUTH_URL, config.neonAuthUrl.trim().trimEnd('/'))
             
             .putString(KEY_GOOGLE_WEB_CLIENT_ID, config.googleWebClientId.trim())
@@ -477,7 +473,6 @@ class SecurePreferences @Inject constructor(
         private const val KEY_AUTH_REFRESH_TOKEN = "auth_refresh_token"
         private const val KEY_AUTH_EXPIRES_AT_MS = "auth_expires_at_ms"
         private const val KEY_AUTH_PKCE_VERIFIER = "auth_pkce_verifier"
-        private const val KEY_LOCAL_MODE_ACCEPTED = "local_mode_accepted"
         private const val KEY_NEON_AUTH_URL = "neon_auth_url"
         private const val KEY_GOOGLE_WEB_CLIENT_ID = "google_web_client_id"
         private const val KEY_PRO_WAITLIST_JOINED = "pro_waitlist_joined"
