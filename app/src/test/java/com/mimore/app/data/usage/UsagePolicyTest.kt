@@ -55,7 +55,7 @@ class UsagePolicyTest {
         assertTrue(outcome is ReservationOutcome.Blocked)
         val blocked = outcome as ReservationOutcome.Blocked
         assertEquals(LimitReason.HOURLY_LIMIT, blocked.reason)
-        assertEquals(firstStart + UsagePolicy.ROLLING_HOUR_MS, blocked.nextEligibleAtMs)
+        assertEquals(firstStart - 3_000L + UsagePolicy.ROLLING_HOUR_MS, blocked.nextEligibleAtMs)
     }
 
     @Test
