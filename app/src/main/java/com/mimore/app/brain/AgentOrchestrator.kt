@@ -96,7 +96,7 @@ class AgentOrchestrator @Inject constructor(
 
         activeJob?.cancel()
         val configuredCap = configSource.currentConfig().maxStepsCap
-        val cappedSteps = (maxSteps ?: configuredCap).coerceIn(1, 20)
+        val cappedSteps = (maxSteps ?: configuredCap).coerceIn(1, 30)
 
         activeJob = scope.launch {
             runTaskLoop(
