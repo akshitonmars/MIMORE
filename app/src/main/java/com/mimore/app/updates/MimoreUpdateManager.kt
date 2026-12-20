@@ -8,7 +8,9 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+import com.google.android.play.core.install.InstallStateUpdatedListener
 import com.google.android.play.core.install.model.AppUpdateType
+import com.google.android.play.core.install.model.InstallStatus
 import com.google.android.play.core.install.model.UpdateAvailability
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -89,6 +91,15 @@ object MimoreUpdateManager {
 
     fun startPlayUpdate(activity: Activity, force: Boolean, fallbackUrl: String?) {
         val manager = AppUpdateManagerFactory.create(activity)
+        lateinit var installListener: InstallStateUpdatedListener
+        installListener = InstallStateUpdatedListener { state ->
+            if (state.installStatus() == InstallStatus.DOWNLOADED) {
+                manager.completeUpdate().addOnCompleteListener {
+                    manager.unregisterListener(installListener)
+                }
+            }
+        }
+        manager.registerListener(installListener)
         manager.appUpdateInfo
             .addOnSuccessListener { info ->
                 if (info.updateAvailability() != UpdateAvailability.UPDATE_AVAILABLE) {
