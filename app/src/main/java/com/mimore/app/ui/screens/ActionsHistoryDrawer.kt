@@ -244,7 +244,7 @@ fun ActionsHistoryDrawer(
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = p.secondaryText,
                 )
-                if (filtered.isNotEmpty()) {
+                if (searchQuery.isBlank() && filtered.isNotEmpty()) {
                     Text(
                         text = "Clear",
                         style = MaterialTheme.typography.labelMedium,
