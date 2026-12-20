@@ -246,8 +246,48 @@ class NeonAuthClient @Inject constructor(
                 client.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) throw IllegalStateException(parseAuthError(body, "Google sign-in failed (${resp.code})"))
-                    persistNeonSession(body, resp.headers("Set-Cookie"), "google")
-                        ?: throw IllegalStateException("Google sign-in returned no Neon Auth session.")
+                    val cookies = resp.headers("Set-Cookie")
+                    val jwtHeader = resp.header("set-auth-jwt").orEmpty()
+                    val direct = runCatching {
+                        persistNeonSession(body, cookies, "google", jwtHeader)
+                    }
+                    if (direct.isSuccess && direct.getOrNull() != null) {
+                        direct.getOrThrow()!!
+                    } else {
+                        // Neon Auth may establish the cookie/JWT session while returning a reduced
+                        // social-sign-in payload. Resolve the authoritative user from get-session.
+                        val cookie = cookies.map { it.substringBefore(";").trim() }
+                            .filter { it.contains("=") }
+                            .joinToString("; ")
+                        if (cookie.isBlank() && jwtHeader.isBlank()) {
+                            throw IllegalStateException(
+                                "Google sign-in was accepted but Neon Auth returned neither user data nor a session cookie. Please retry."
+                            )
+                        }
+                        val sessionRequest = Request.Builder()
+                            .url("${cfg.neonAuthUrl}/get-session")
+                            .addHeader("Origin", authOrigin(cfg.neonAuthUrl))
+                            .apply {
+                                if (cookie.isNotBlank()) addHeader("Cookie", cookie)
+                                if (jwtHeader.isNotBlank()) addHeader("set-auth-jwt", jwtHeader)
+                            }
+                            .get()
+                            .build()
+                        client.newCall(sessionRequest).execute().use { sessionResponse ->
+                            val sessionBody = sessionResponse.body?.string().orEmpty()
+                            if (!sessionResponse.isSuccessful) {
+                                throw IllegalStateException(parseAuthError(sessionBody, "Google session lookup failed (${sessionResponse.code})."))
+                            }
+                            persistNeonSession(
+                                sessionBody,
+                                sessionResponse.headers("Set-Cookie").ifEmpty { cookies },
+                                "google",
+                                sessionResponse.header("set-auth-jwt") ?: jwtHeader,
+                            ) ?: throw IllegalStateException(
+                                "Google sign-in completed, but Neon Auth could not return the signed-in user. Check the Neon Auth session response."
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -650,13 +690,22 @@ class NeonAuthClient @Inject constructor(
         responseBody: String,
         setCookieHeaders: List<String>,
         fallbackProvider: String,
+        authJwtHeader: String = "",
     ): AuthUserProfile? {
         val root = runCatching { json.decodeFromString<JsonObject>(responseBody) }
             .getOrElse { throw IllegalStateException("Neon Auth returned an unreadable response.") }
         val data = root["data"] as? JsonObject ?: root
-        val session = data["session"] as? JsonObject ?: root["session"] as? JsonObject ?: data
-        val user = data["user"] as? JsonObject ?: root["user"] as? JsonObject
-            ?: throw IllegalStateException("Neon Auth response did not include a user.")
+        val rootSession = root["session"] as? JsonObject
+        val dataSession = data["session"] as? JsonObject
+        val session = dataSession ?: rootSession ?: data
+        val user = (data["user"] as? JsonObject)
+            ?: (root["user"] as? JsonObject)
+            ?: (dataSession?.get("user") as? JsonObject)
+            ?: (rootSession?.get("user") as? JsonObject)
+            ?: ((root["result"] as? JsonObject)?.get("user") as? JsonObject)
+            ?: throw IllegalStateException(
+                "Neon Auth response did not include a user (top-level keys: ${root.keys.joinToString()}; data keys: ${data.keys.joinToString()})."
+            )
 
         fun field(obj: JsonObject, vararg names: String): String {
             for (name in names) {
@@ -668,6 +717,7 @@ class NeonAuthClient @Inject constructor(
 
         val token = field(session, "access_token", "accessToken", "token")
             .ifBlank { field(root, "access_token", "accessToken", "token") }
+            .ifBlank { authJwtHeader.trim() }
         if (token.isBlank()) return null
         val userId = field(user, "id")
         if (userId.isBlank()) throw IllegalStateException("Neon Auth response did not include a user ID.")
