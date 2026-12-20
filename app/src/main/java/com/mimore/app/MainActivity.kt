@@ -317,7 +317,7 @@ class MainActivity : ComponentActivity() {
                     // Main Workspace with Left-Side Actions History Drawer (swipe or top-left icon)
                     ModalNavigationDrawer(
                         drawerState = drawerState,
-                        gesturesEnabled = preferences.appOnboardingCompleted && topSubpage == null,
+                        gesturesEnabled = preferences.appOnboardingCompleted && topSubpage == null && activeTab == MimoreTab.COMMANDS,
                         scrimColor = MimoreTheme.palette.scrim,
                         drawerContent = {
                             ActionsHistoryDrawer(
