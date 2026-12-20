@@ -2,7 +2,7 @@ import { verifyClientAuth } from '../_lib/auth.js';
 import { getNeonSql, verifyNeonUser } from '../_lib/neon.js';
 import {
   FREE_PLAN_LIMITS,
-  PRO_PLANNED_LIMITS,
+  limitsForPlan,
   evaluateUsageSnapshot,
   normalizeTimezone,
 } from '../_lib/usagePolicy.js';
@@ -28,11 +28,15 @@ export default async function handler(req, res) {
       LIMIT 500
     `;
 
+    const [profile] = await sql`
+      SELECT plan FROM public.profiles WHERE id = ${auth.user.id}::uuid LIMIT 1
+    `;
+    const limits = limitsForPlan(profile?.plan);
     const snapshot = evaluateUsageSnapshot({
       events,
       nowMs: Date.now(),
       timeZone: tz,
-      limits: FREE_PLAN_LIMITS,
+      limits,
     });
 
     const dailyMap = new Map();
@@ -52,7 +56,7 @@ export default async function handler(req, res) {
       configured: true,
       enforcement: 'server',
       snapshot,
-      plannedProLimits: PRO_PLANNED_LIMITS,
+      planLimits: { free: FREE_PLAN_LIMITS, pro: limitsForPlan('pro') },
       dailyHistory: Array.from(dailyMap.values()).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 14),
       recentEvents: events.slice(0, 20).map((ev) => ({
         id: ev.id,
