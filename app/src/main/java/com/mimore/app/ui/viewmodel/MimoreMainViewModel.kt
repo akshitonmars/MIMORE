@@ -717,13 +717,6 @@ class MimoreMainViewModel @Inject constructor(
         completeAppOnboardingFull()
     }
 
-    fun updateNeonAuthConfig(
-        neonAuthUrl: String,
-        googleWebClientId: String,
-    ) {
-        securePreferences.updateConfig { it.copy(googleWebClientId = googleWebClientId.trim()) }
-    }
-
     fun buildDefaultAssistantIntent(): Intent = assistantRoleHelper.buildSetDefaultAssistantIntent()
 
     fun openExtendUnlockSettings() {
