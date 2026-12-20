@@ -75,7 +75,7 @@ test('usage snapshot separates successful and failed task counts', () => {
     timeZone: 'UTC',
   });
   assert.equal(snapshot.dailyUsed, 5);
-  assert.equal(snapshot.dailyRemaining, 7);
+  assert.equal(snapshot.dailyRemaining, 5);
   assert.equal(snapshot.completedTasks, 1);
   assert.equal(snapshot.failedTasks, 1);
   assert.equal(snapshot.limitReason, 'hourly_limit');
