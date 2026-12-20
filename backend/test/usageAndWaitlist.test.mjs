@@ -25,7 +25,7 @@ test('rolling 60-minute window blocks a fourth Free task and reports the next el
   const firstStart = nowMs - 20 * 60 * 1000;
   const decision = checkReservationAllowed({
     events: [0, 1, 2].map((idx) => ({ client_request_id: `req-${idx}`, startedMs: firstStart + idx * 1000, local_date: '2026-12-19', status: 'completed' })),
-    clientRequestId: 'req-2',
+    clientRequestId: 'req-4',
     nowMs,
     timeZone: 'UTC',
   });
