@@ -5,11 +5,13 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.mimore.app.BuildConfig
+import com.google.firebase.auth.FirebaseAuth
 import com.mimore.app.ui.theme.ThemeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.tasks.await
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -203,6 +205,7 @@ interface BackendConfigSource {
     fun currentConfig(): AppPreferencesState
     fun updateConfig(transform: (AppPreferencesState) -> AppPreferencesState)
     fun getBearerAuthToken(): String = ""
+    suspend fun getFreshBearerAuthToken(): String = getBearerAuthToken()
 }
 
 @Singleton
@@ -262,6 +265,27 @@ class SecurePreferences @Inject constructor(
     }
 
     override fun getBearerAuthToken(): String = getAuthAccessToken()
+
+    override suspend fun getFreshBearerAuthToken(): String {
+        val user = FirebaseAuth.getInstance().currentUser ?: return getAuthAccessToken()
+        return runCatching {
+            val tokenResult = user.getIdToken(false).await()
+            val token = tokenResult.token?.takeIf { it.isNotBlank() } ?: return@runCatching getAuthAccessToken()
+            val config = currentConfig()
+            saveAuthSession(
+                accessToken = token,
+                refreshToken = "",
+                expiresAtMs = tokenResult.expirationTimestamp,
+                userId = user.uid,
+                email = user.email.orEmpty(),
+                provider = config.authProvider.ifBlank { "firebase_email" },
+                createdAt = config.authCreatedAt,
+                displayName = user.displayName ?: config.profileDisplayName,
+                avatarUrl = user.photoUrl?.toString() ?: config.profilePhotoUri,
+            )
+            token
+        }.getOrDefault(getAuthAccessToken())
+    }
 
     fun getAuthAccessToken(): String = prefs.getString(KEY_AUTH_ACCESS_TOKEN, "") ?: ""
     fun getAuthRefreshToken(): String = prefs.getString(KEY_AUTH_REFRESH_TOKEN, "") ?: ""
