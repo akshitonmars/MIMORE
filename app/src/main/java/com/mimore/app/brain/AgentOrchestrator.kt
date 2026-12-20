@@ -73,6 +73,9 @@ class AgentOrchestrator @Inject constructor(
     private var activeJob: Job? = null
 
     @Volatile
+    private var lastTaskMaxSteps: Int = 15
+
+    @Volatile
     private var lastBackgroundLearningJob: Job? = null
 
     @Volatile
@@ -97,6 +100,7 @@ class AgentOrchestrator @Inject constructor(
         activeJob?.cancel()
         val configuredCap = configSource.currentConfig().maxStepsCap
         val cappedSteps = (maxSteps ?: configuredCap).coerceIn(1, 30)
+        lastTaskMaxSteps = cappedSteps
 
         activeJob = scope.launch {
             runTaskLoop(
@@ -116,7 +120,7 @@ class AgentOrchestrator @Inject constructor(
             return false
         }
         activeJob?.cancel()
-        val cappedSteps = configSource.currentConfig().maxStepsCap.coerceIn(1, 30)
+        val cappedSteps = lastTaskMaxSteps.coerceIn(1, 30)
         activeJob = scope.launch {
             runTaskLoop(
                 goal = saved.goal,
