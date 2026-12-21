@@ -1,7 +1,16 @@
 package com.mimore.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,10 +42,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.ui.components.ChevronRightIcon
 import com.mimore.app.ui.components.MimoreAvatar
@@ -46,6 +57,7 @@ import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimoreSearchIcon
 import com.mimore.app.ui.components.MimoreSlidersIcon
 import com.mimore.app.ui.components.MimoreSpacing
+import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.theme.NewsreaderFontFamily
 import com.mimore.app.ui.viewmodel.TaskSessionUi
@@ -75,6 +87,7 @@ fun ActionsHistoryDrawer(
 ) {
     val p = MimoreTheme.palette
     var searchQuery by remember { mutableStateOf("") }
+    var isSearchFocused by remember { mutableStateOf(false) }
 
     val filtered = remember(sessions, searchQuery) {
         val base = sessions.filter { !it.goal.startsWith("VIP Notification", ignoreCase = true) }
@@ -108,15 +121,32 @@ fun ActionsHistoryDrawer(
             }
     }
 
+    val searchBorderColor by animateColorAsState(
+        targetValue = if (isSearchFocused) p.accent.copy(alpha = 0.58f) else p.hairline,
+        animationSpec = tween(160),
+        label = "drawer_search_border",
+    )
+    val searchIconTint by animateColorAsState(
+        targetValue = if (isSearchFocused) p.accent else p.mutedText,
+        animationSpec = tween(160),
+        label = "drawer_search_icon",
+    )
+
+    val closeInteraction = remember { MutableInteractionSource() }
+    val newCmdInteraction = remember { MutableInteractionSource() }
+    val proInteraction = remember { MutableInteractionSource() }
+    val profileInteraction = remember { MutableInteractionSource() }
+    val settingsInteraction = remember { MutableInteractionSource() }
+
     ModalDrawerSheet(
         modifier = Modifier
             .fillMaxHeight()
-            .widthIn(max = 304.dp),
+            .widthIn(max = 316.dp),
         drawerContainerColor = p.background,
         drawerContentColor = p.primaryText,
         drawerShape = RoundedCornerShape(
-            topEnd = MimoreSpacing.sheetRadius,
-            bottomEnd = MimoreSpacing.sheetRadius,
+            topEnd = 28.dp,
+            bottomEnd = 28.dp,
         ),
     ) {
         Column(
@@ -126,79 +156,102 @@ fun ActionsHistoryDrawer(
                 .navigationBarsPadding()
                 .padding(horizontal = MimoreSpacing.screenMargin, vertical = 14.dp),
         ) {
+            // Editorial brand header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
                     MimorePorcupineMark(size = 22.dp, tint = p.accent)
                     Text(
                         text = "Mimore",
                         fontFamily = NewsreaderFontFamily,
                         fontWeight = FontWeight.Medium,
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 24.sp,
+                            letterSpacing = (-0.3).sp,
+                        ),
                         color = p.primaryText,
                     )
                 }
+
                 Surface(
                     color = p.secondaryBackground,
                     shape = CircleShape,
+                    border = BorderStroke(0.7.dp, p.hairline),
                     modifier = Modifier
-                        .size(36.dp)
-                        .clickable(onClick = onClose),
+                        .size(34.dp)
+                        .springyPressScale(closeInteraction, pressedScale = 0.90f)
+                        .clickable(
+                            interactionSource = closeInteraction,
+                            indication = null,
+                            onClick = onClose,
+                        ),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        MimoreCloseIcon(tint = p.secondaryText, size = 15.dp)
+                        MimoreCloseIcon(tint = p.secondaryText, size = 14.dp)
                     }
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(20.dp))
 
+            // Primary action pill — tactile terracotta with crisp arrow cue
             Surface(
                 color = p.accent,
                 shape = RoundedCornerShape(16.dp),
-                shadowElevation = 0.dp,
+                shadowElevation = if (p.isDark) 0.dp else 2.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
-                    .clickable { onNewCommand(null) },
+                    .height(48.dp)
+                    .springyPressScale(newCmdInteraction, pressedScale = 0.97f)
+                    .clickable(
+                        interactionSource = newCmdInteraction,
+                        indication = null,
+                        onClick = { onNewCommand(null) },
+                    ),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 15.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(11.dp),
                 ) {
-                    MimorePlusIcon(tint = p.onAccent, size = 17.dp)
+                    MimorePlusIcon(tint = p.onAccent, size = 16.dp)
+                    Spacer(Modifier.size(10.dp))
                     Text(
                         text = "New command",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = p.onAccent,
+                        modifier = Modifier.weight(1f),
                     )
+                    ChevronRightIcon(tint = p.onAccent.copy(alpha = 0.72f), size = 13.dp)
                 }
             }
 
             Spacer(Modifier.height(10.dp))
 
+            // Elevated focus-aware search field
             Surface(
-                color = p.secondaryBackground,
-                shape = RoundedCornerShape(MimoreSpacing.fieldRadius),
+                color = p.elevatedSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.9.dp, searchBorderColor),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
+                    .height(44.dp),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
+                    modifier = Modifier.padding(horizontal = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    MimoreSearchIcon(tint = p.mutedText, size = 16.dp)
+                    MimoreSearchIcon(tint = searchIconTint, size = 15.dp)
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchQuery.isEmpty()) {
                             Text(
@@ -213,65 +266,93 @@ fun ActionsHistoryDrawer(
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = p.primaryText),
                             cursorBrush = SolidColor(p.accent),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { isSearchFocused = it.isFocused },
                         )
                     }
-                    if (searchQuery.isNotEmpty()) {
+                    AnimatedVisibility(
+                        visible = searchQuery.isNotEmpty(),
+                        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.85f, animationSpec = tween(140)),
+                        exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f, animationSpec = tween(120)),
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(24.dp)
                                 .clip(CircleShape)
+                                .background(p.secondaryBackground)
                                 .clickable { searchQuery = "" },
                             contentAlignment = Alignment.Center,
                         ) {
-                            MimoreCloseIcon(tint = p.mutedText, size = 13.dp)
+                            MimoreCloseIcon(tint = p.secondaryText, size = 11.dp)
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
 
+            // History header with live count pill + quiet clear action
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "Recent commands",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = p.secondaryText,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Text(
+                        text = "History",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = p.secondaryText,
+                    )
+                    if (filtered.isNotEmpty()) {
+                        Surface(
+                            color = p.secondaryBackground,
+                            shape = CircleShape,
+                        ) {
+                            Text(
+                                text = filtered.size.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = p.mutedText,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
                 if (searchQuery.isBlank() && filtered.isNotEmpty()) {
                     Text(
                         text = "Clear",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                         color = p.mutedText,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onClearHistory)
-                            .padding(horizontal = 5.dp, vertical = 3.dp),
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
                     )
                 }
             }
 
             Spacer(Modifier.height(8.dp))
 
+            // Scrollable grouped command history
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (filtered.isEmpty() && searchQuery.isBlank()) {
                     item(key = "empty-state") {
                         Column(
-                            modifier = Modifier.padding(start = 4.dp, end = 8.dp, top = 22.dp, bottom = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.padding(start = 2.dp, end = 8.dp, top = 16.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
                                 text = "A fresh start.",
-                                style = MaterialTheme.typography.titleMedium,
+                                fontFamily = NewsreaderFontFamily,
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
                                 color = p.primaryText,
                             )
                             Text(
@@ -289,12 +370,21 @@ fun ActionsHistoryDrawer(
                     }
                 } else if (filtered.isEmpty()) {
                     item(key = "no-results") {
-                        Text(
-                            text = "No matching commands.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = p.mutedText,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 18.dp),
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "No matching commands",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = p.primaryText,
+                            )
+                            Text(
+                                text = "Try a different keyword or clear the search.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.mutedText,
+                            )
+                        }
                     }
                 } else {
                     drawerSectionOrder.forEach { section ->
@@ -303,9 +393,12 @@ fun ActionsHistoryDrawer(
                             item(key = "section-$section") {
                                 Text(
                                     text = section,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.3.sp,
+                                    ),
                                     color = p.mutedText,
-                                    modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 5.dp),
+                                    modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
                                 )
                             }
                             items(sectionSessions, key = { it.taskId }) { session ->
@@ -323,79 +416,125 @@ fun ActionsHistoryDrawer(
             HorizontalDivider(thickness = 0.7.dp, color = p.hairline)
             Spacer(Modifier.height(10.dp))
 
+            // Unified Account & Pro Dock
             Surface(
-                color = p.accentSubtle,
-                shape = CircleShape,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenPro),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    Text(
-                        text = "PRO",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = p.accent,
-                    )
-                    Text(
-                        text = if (preferences.proWaitlistJoined) "On waitlist" else "Explore Pro",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.secondaryText,
-                    )
-                    ChevronRightIcon(tint = p.accent, size = 11.dp)
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(
+                color = p.elevatedSurface,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(0.75.dp, p.hairline),
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(MimoreSpacing.fieldRadius))
-                        .clickable(onClick = onOpenProfile)
-                        .padding(horizontal = 5.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MimoreAvatar(
-                        displayName = preferences.effectiveDisplayName,
-                        photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
-                        size = 36.dp,
-                    )
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text(
-                            text = preferences.effectiveDisplayName,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = p.primaryText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (preferences.isSignedIn) "Signed in" else "Local profile",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = p.mutedText,
-                            maxLines = 1,
-                        )
+                    Surface(
+                        color = p.accentSubtle,
+                        shape = RoundedCornerShape(13.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .springyPressScale(proInteraction, pressedScale = 0.97f)
+                            .clickable(
+                                interactionSource = proInteraction,
+                                indication = null,
+                                onClick = onOpenPro,
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                color = p.accent,
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    text = "PRO",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                    ),
+                                    color = p.onAccent,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                )
+                            }
+                            Text(
+                                text = if (preferences.proWaitlistJoined) "You're on the waitlist" else "Explore Mimore Pro",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = p.primaryText,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            ChevronRightIcon(tint = p.accent, size = 12.dp)
+                        }
                     }
-                }
 
-                Surface(
-                    color = p.secondaryBackground,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clickable(onClick = onOpenSettings),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        MimoreSlidersIcon(tint = p.secondaryText, size = 17.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(13.dp))
+                                .springyPressScale(profileInteraction, pressedScale = 0.98f)
+                                .clickable(
+                                    interactionSource = profileInteraction,
+                                    indication = null,
+                                    onClick = onOpenProfile,
+                                )
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            MimoreAvatar(
+                                displayName = preferences.effectiveDisplayName,
+                                photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
+                                size = 36.dp,
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                Text(
+                                    text = preferences.effectiveDisplayName,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = p.primaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (preferences.isSignedIn) "Signed in" else "Local profile",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = p.mutedText,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = p.secondaryBackground,
+                            shape = CircleShape,
+                            border = BorderStroke(0.7.dp, p.hairline),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .springyPressScale(settingsInteraction, pressedScale = 0.90f)
+                                .clickable(
+                                    interactionSource = settingsInteraction,
+                                    indication = null,
+                                    onClick = onOpenSettings,
+                                ),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                MimoreSlidersIcon(tint = p.secondaryText, size = 16.dp)
+                            }
+                        }
                     }
                 }
             }
@@ -409,30 +548,43 @@ private fun DrawerSuggestionRow(
     onClick: () -> Unit,
 ) {
     val p = MimoreTheme.palette
-    Row(
+    val interaction = remember { MutableInteractionSource() }
+    Surface(
+        color = p.elevatedSurface.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.65.dp, p.hairline),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .springyPressScale(interaction, pressedScale = 0.97f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(p.accent.copy(alpha = 0.8f)),
-        )
-        Text(
-            text = prompt,
-            style = MaterialTheme.typography.bodySmall,
-            color = p.primaryText,
-            modifier = Modifier.weight(1f),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        ChevronRightIcon(tint = p.mutedText, size = 12.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(p.accent.copy(alpha = 0.85f)),
+            )
+            Text(
+                text = prompt,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = p.primaryText,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            ChevronRightIcon(tint = p.mutedText, size = 12.dp)
+        }
     }
 }
 
@@ -442,44 +594,61 @@ private fun DrawerTaskRow(
     onClick: () -> Unit,
 ) {
     val p = MimoreTheme.palette
+    val interaction = remember { MutableInteractionSource() }
     val timeText = remember(session.startedAtMs) {
         SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(session.startedAtMs))
     }
     val statusDotColor = when (session.status) {
         "COMPLETED" -> p.success
-        "RUNNING" -> p.primaryText
+        "RUNNING" -> p.accent
         "CANCELLED" -> p.warning
         else -> p.danger
     }
 
-    Row(
+    Surface(
+        color = p.elevatedSurface.copy(alpha = 0.62f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.65.dp, p.hairline.copy(alpha = 0.75f)),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .springyPressScale(interaction, pressedScale = 0.98f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(statusDotColor),
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = session.goal,
-                style = MaterialTheme.typography.bodyMedium,
-                color = p.primaryText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(statusDotColor),
             )
-            Text(
-                text = timeText + " · " + session.steps.size + " steps",
-                style = MaterialTheme.typography.labelSmall,
-                color = p.mutedText,
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = session.goal,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = p.primaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "$timeText · ${session.steps.size} steps",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = p.mutedText,
+                )
+            }
+            ChevronRightIcon(tint = p.mutedText.copy(alpha = 0.55f), size = 12.dp)
         }
     }
 }
