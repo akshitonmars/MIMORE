@@ -2,9 +2,7 @@ package com.mimore.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -55,15 +53,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -82,7 +77,6 @@ import com.mimore.app.ui.components.MimoreConfirmDialog
 import com.mimore.app.ui.components.MimorePlusIcon
 import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimorePrimaryButton
-import com.mimore.app.ui.components.MimoreSecondaryButton
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreTextField
 import com.mimore.app.ui.components.springyPressScale
@@ -119,15 +113,10 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
-    var showServerSection by remember { mutableStateOf(false) }
     var showVipSheet by remember { mutableStateOf(false) }
     var showAddVip by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showAboutNote by remember { mutableStateOf<String?>(null) }
-
-    var backendUrlInput by remember(preferences.backendBaseUrl) { mutableStateOf(preferences.backendBaseUrl) }
-    var clientTokenInput by remember(preferences.clientAccessToken) { mutableStateOf(preferences.clientAccessToken) }
-    var revealToken by remember { mutableStateOf(false) }
 
     var vipSender by remember { mutableStateOf("") }
     var vipTrigger by remember { mutableStateOf("") }
@@ -148,11 +137,6 @@ fun SettingsScreen(
         targetValue = dailyRatio,
         animationSpec = tween(durationMillis = 520),
         label = "daily_usage_progress",
-    )
-    val serverChevronRotation by animateFloatAsState(
-        targetValue = if (showServerSection) 90f else 0f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "server_chevron_rotation",
     )
 
     if (showSignOutConfirm) {
@@ -838,171 +822,6 @@ fun SettingsScreen(
                             badgeTextColor = if (vipRules.isNotEmpty()) p.accent else p.secondaryText,
                             badgeBgColor = if (vipRules.isNotEmpty()) p.accentSubtle else p.secondaryBackground,
                             onClick = { showVipSheet = true },
-                        )
-                    }
-                }
-            }
-
-            // System & Developer
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsSectionHeader("SYSTEM & DEVELOPER")
-                    SettingsCard {
-                        val serverDotColor = when (backendHealth) {
-                            is BackendHealthUi.Connected -> p.success
-                            BackendHealthUi.Checking -> p.accent
-                            is BackendHealthUi.Error -> p.danger
-                            BackendHealthUi.Idle -> p.mutedText
-                        }
-                        val serverStatusLabel = when (backendHealth) {
-                            is BackendHealthUi.Connected -> "Connected"
-                            BackendHealthUi.Checking -> "Checking"
-                            is BackendHealthUi.Error -> "Offline"
-                            BackendHealthUi.Idle -> "Default"
-                        }
-                        val serverInteraction = remember { MutableInteractionSource() }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .springyPressScale(serverInteraction)
-                                .clickable(
-                                    interactionSource = serverInteraction,
-                                    indication = null,
-                                    onClick = { showServerSection = !showServerSection },
-                                )
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(serverDotColor),
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = "Backend server",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = p.primaryText,
-                                )
-                                Text(
-                                    text = serverStatusLabel,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = p.mutedText,
-                                )
-                            }
-                            Box(modifier = Modifier.rotate(serverChevronRotation)) {
-                                ChevronRightIcon(
-                                size = 15.dp,
-                                tint = p.mutedText,
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(
-                            visible = showServerSection,
-                            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                            exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(p.secondaryBackground.copy(alpha = 0.65f))
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                MimoreTextField(
-                                    value = backendUrlInput,
-                                    onValueChange = { backendUrlInput = it },
-                                    label = "Server URL",
-                                    placeholder = "https://...",
-                                )
-                                MimoreTextField(
-                                    value = clientTokenInput,
-                                    onValueChange = { clientTokenInput = it },
-                                    label = "Access token (optional)",
-                                    placeholder = "Shared secret",
-                                    visualTransformation = if (revealToken) VisualTransformation.None else PasswordVisualTransformation(),
-                                    trailing = {
-                                        Text(
-                                            text = if (revealToken) "Hide" else "Show",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = p.accent,
-                                            modifier = Modifier.clickable { revealToken = !revealToken },
-                                        )
-                                    },
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    MimorePrimaryButton(
-                                        text = "Save",
-                                        onClick = {
-                                            onUpdatePreferences {
-                                                it.copy(
-                                                    backendBaseUrl = backendUrlInput,
-                                                    clientAccessToken = clientTokenInput,
-                                                )
-                                            }
-                                            onCheckBackendHealth()
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    MimoreSecondaryButton(text = "Check", onClick = onCheckBackendHealth)
-                                }
-                                if (backendHealth is BackendHealthUi.Connected) {
-                                    val h = backendHealth.health
-                                    val engines = buildList {
-                                        if (h.providers.gemini) add("Gemini")
-                                        if (h.providers.groq) add("Groq")
-                                        if (h.providers.cloudflare) add("Cloudflare")
-                                        if (h.providers.nvidia) add("NIM")
-                                        if (h.providers.openrouter) add("OpenRouter")
-                                    }
-                                    if (engines.isNotEmpty()) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            engines.forEach { name ->
-                                                SettingsPillBadge(
-                                                    text = name,
-                                                    textColor = p.success,
-                                                    backgroundColor = p.success.copy(alpha = 0.14f),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = "Providers: ${engines.joinToString(", ").ifEmpty { "None" }} · Firebase Auth: ${if (h.neonAuthReady) "Ready" else "Missing configuration"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = p.secondaryText,
-                                    )
-                                } else if (backendHealth is BackendHealthUi.Error) {
-                                    Text(
-                                        text = backendHealth.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = p.danger,
-                                    )
-                                }
-                            }
-                        }
-
-                        SettingsHairline()
-                        SettingsEditorialRow(
-                            title = "Firebase Authentication",
-                            subtitle = "Google and email accounts are managed securely by Firebase.",
-                            badgeText = if (preferences.hasFirebaseAuthConfig) "Configured" else "Unavailable",
-                            badgeTextColor = if (preferences.hasFirebaseAuthConfig) p.success else p.warning,
-                            badgeBgColor = if (preferences.hasFirebaseAuthConfig) {
-                                p.success.copy(alpha = 0.14f)
-                            } else {
-                                p.warning.copy(alpha = 0.14f)
-                            },
-                            showChevron = false,
-                            onClick = {},
                         )
                     }
                 }
