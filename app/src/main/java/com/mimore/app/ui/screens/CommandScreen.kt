@@ -5,11 +5,15 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -51,6 +55,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -76,6 +82,7 @@ import com.mimore.app.ui.components.MimoreFolderIcon
 import com.mimore.app.ui.components.MimoreImageIcon
 import com.mimore.app.ui.components.MimoreMenuHistoryIcon
 import com.mimore.app.ui.components.MimorePinIcon
+import com.mimore.app.ui.components.MimorePlusIcon
 import com.mimore.app.ui.components.MimorePrimaryButton
 import com.mimore.app.ui.components.MimorePromoBanner
 import com.mimore.app.ui.components.MimoreSearchIcon
@@ -525,13 +532,73 @@ fun CommandScreen(
 
         }
 
-        // Tactile elevated bottom composer — constant elevation & border width for 0-jank focus
+        // Sculpted elevated bottom composer — layered depth, warm focus ring, tactile spring controls
         val borderColor by animateColorAsState(
-            targetValue = if (isComposerFocused) p.accent.copy(alpha = 0.72f) else p.border,
-            animationSpec = tween(150),
+            targetValue = if (isComposerFocused) p.accent.copy(alpha = 0.58f) else p.border,
+            animationSpec = tween(180),
             label = "composer_border",
         )
+        val borderWidth by animateDpAsState(
+            targetValue = if (isComposerFocused) 1.25.dp else 0.85.dp,
+            animationSpec = tween(180),
+            label = "composer_border_width",
+        )
+        val composerElevation by animateDpAsState(
+            targetValue = when {
+                p.isDark -> 0.dp
+                isComposerFocused -> 8.dp
+                else -> 3.dp
+            },
+            animationSpec = tween(200),
+            label = "composer_elevation",
+        )
+        val plusRotation by animateFloatAsState(
+            targetValue = if (quickSettingsExpanded) 45f else 0f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium,
+            ),
+            label = "composer_plus_rotation",
+        )
+        val plusBg by animateColorAsState(
+            targetValue = if (quickSettingsExpanded) p.accentSubtle else p.secondaryBackground,
+            animationSpec = tween(160),
+            label = "composer_plus_bg",
+        )
+        val plusTint by animateColorAsState(
+            targetValue = if (quickSettingsExpanded) p.accent else p.secondaryText,
+            animationSpec = tween(160),
+            label = "composer_plus_tint",
+        )
+
+        val canSubmit = isRunning || goalInput.isNotBlank()
+        val sendBg by animateColorAsState(
+            targetValue = when {
+                isRunning -> p.danger
+                canSubmit -> p.accent
+                else -> p.secondaryBackground
+            },
+            animationSpec = tween(180),
+            label = "composer_send_bg",
+        )
+        val sendTint by animateColorAsState(
+            targetValue = if (canSubmit) p.onAccent else p.mutedText,
+            animationSpec = tween(180),
+            label = "composer_send_tint",
+        )
+        val sendReadyScale by animateFloatAsState(
+            targetValue = if (canSubmit) 1f else 0.94f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium,
+            ),
+            label = "composer_send_scale",
+        )
+
+        val addInteraction = remember { MutableInteractionSource() }
+        val voiceInteraction = remember { MutableInteractionSource() }
         val sendInteraction = remember { MutableInteractionSource() }
+        val libraryChipInteraction = remember { MutableInteractionSource() }
 
         Box(
             modifier = Modifier
@@ -540,30 +607,37 @@ fun CommandScreen(
         ) {
             Surface(
                 color = p.elevatedSurface,
-                shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(0.9.dp, borderColor),
-                shadowElevation = 0.dp,
-                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(28.dp),
+                border = BorderStroke(borderWidth, borderColor),
+                shadowElevation = composerElevation,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    ),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 12.dp, top = 13.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(start = 18.dp, end = 12.dp, top = 15.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                     ) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(end = 4.dp),
+                                .padding(top = 2.dp, end = 6.dp),
                         ) {
                             if (goalInput.isEmpty()) {
                                 Text(
                                     text = "Ask Mimore to do something…",
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 23.sp),
                                     color = p.mutedText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -572,7 +646,10 @@ fun CommandScreen(
                             BasicTextField(
                                 value = goalInput,
                                 onValueChange = onGoalChange,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.primaryText),
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = p.primaryText,
+                                    lineHeight = 23.sp,
+                                ),
                                 cursorBrush = SolidColor(p.accent),
                                 minLines = 1,
                                 maxLines = 4,
@@ -581,12 +658,18 @@ fun CommandScreen(
                                     .onFocusChanged { isComposerFocused = it.isFocused },
                             )
                         }
-                        if (isComposerFocused) {
+
+                        AnimatedVisibility(
+                            visible = isComposerFocused,
+                            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.85f, animationSpec = tween(150)),
+                            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f, animationSpec = tween(120)),
+                        ) {
                             val collapseInteraction = remember { MutableInteractionSource() }
                             Box(
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(30.dp)
                                     .clip(CircleShape)
+                                    .background(p.secondaryBackground.copy(alpha = 0.72f))
                                     .springyPressScale(collapseInteraction, pressedScale = 0.90f)
                                     .clickable(
                                         interactionSource = collapseInteraction,
@@ -598,7 +681,7 @@ fun CommandScreen(
                             ) {
                                 Text(
                                     text = "⌄",
-                                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 25.sp),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp),
                                     color = p.secondaryText,
                                 )
                             }
@@ -614,13 +697,13 @@ fun CommandScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val addInteraction = remember { MutableInteractionSource() }
                             Box {
-                                Box(
+                                Surface(
+                                    color = plusBg,
+                                    shape = CircleShape,
+                                    border = BorderStroke(0.7.dp, p.hairline),
                                     modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(p.secondaryBackground)
+                                        .size(36.dp)
                                         .springyPressScale(addInteraction, pressedScale = 0.90f)
                                         .clickable(
                                             interactionSource = addInteraction,
@@ -628,13 +711,12 @@ fun CommandScreen(
                                             onClick = { quickSettingsExpanded = true },
                                         )
                                         .semantics { contentDescription = "Quick settings" },
-                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
-                                        text = "+",
-                                        style = MaterialTheme.typography.headlineSmall.copy(fontSize = 27.sp),
-                                        color = p.primaryText,
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Box(modifier = Modifier.rotate(plusRotation)) {
+                                            MimorePlusIcon(tint = plusTint, size = 15.dp)
+                                        }
+                                    }
                                 }
 
                                 DropdownMenu(
@@ -678,32 +760,76 @@ fun CommandScreen(
                                     )
                                 }
                             }
+
+                            AnimatedVisibility(
+                                visible = preferences.allowLibraryCapture,
+                                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)),
+                                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140)),
+                            ) {
+                                Surface(
+                                    color = p.secondaryBackground.copy(alpha = 0.72f),
+                                    shape = CircleShape,
+                                    border = BorderStroke(0.7.dp, p.hairline),
+                                    modifier = Modifier
+                                        .springyPressScale(libraryChipInteraction, pressedScale = 0.95f)
+                                        .clickable(
+                                            interactionSource = libraryChipInteraction,
+                                            indication = null,
+                                            onClick = { quickSettingsExpanded = true },
+                                        ),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(p.accent),
+                                        )
+                                        Text(
+                                            text = "Library",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = p.secondaryText,
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
+                            Surface(
+                                color = p.secondaryBackground,
+                                shape = CircleShape,
+                                border = BorderStroke(0.7.dp, p.hairline),
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(p.secondaryBackground)
+                                    .size(36.dp)
+                                    .springyPressScale(voiceInteraction, pressedScale = 0.90f)
                                     .semantics { contentDescription = "Voice command" }
-                                    .clickable(onClick = onOpenVoiceAssist),
-                                contentAlignment = Alignment.Center,
+                                    .clickable(
+                                        interactionSource = voiceInteraction,
+                                        indication = null,
+                                        onClick = onOpenVoiceAssist,
+                                    ),
                             ) {
-                                MicOutlineIcon(tint = p.secondaryText, size = 18.dp)
+                                Box(contentAlignment = Alignment.Center) {
+                                    MicOutlineIcon(tint = p.secondaryText, size = 17.dp)
+                                }
                             }
 
-                            val canSubmit = isRunning || goalInput.isNotBlank()
-                            Box(
+                            Surface(
+                                color = sendBg,
+                                shape = CircleShape,
+                                shadowElevation = if (canSubmit && !p.isDark) 2.dp else 0.dp,
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(36.dp)
+                                    .scale(sendReadyScale)
                                     .springyPressScale(sendInteraction, pressedScale = 0.90f)
-                                    .alpha(if (canSubmit) 1f else 0.38f)
-                                    .clip(CircleShape)
-                                    .background(if (isRunning) p.danger else p.accent)
                                     .semantics { contentDescription = if (isRunning) "Stop task" else "Run command" }
                                     .clickable(
                                         interactionSource = sendInteraction,
@@ -713,16 +839,23 @@ fun CommandScreen(
                                         focusManager.clearFocus()
                                         if (isRunning) onKillSwitch() else onRunGoal(null)
                                     },
-                                contentAlignment = Alignment.Center,
                             ) {
-                                if (isRunning) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(11.dp)
-                                            .background(p.onAccent, RoundedCornerShape(2.dp)),
-                                    )
-                                } else {
-                                    ArrowUpwardIcon(tint = p.onAccent, size = 18.dp)
+                                Box(contentAlignment = Alignment.Center) {
+                                    Crossfade(
+                                        targetState = isRunning,
+                                        animationSpec = tween(160),
+                                        label = "composer_send_icon",
+                                    ) { running ->
+                                        if (running) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(11.dp)
+                                                    .background(sendTint, RoundedCornerShape(2.5.dp)),
+                                            )
+                                        } else {
+                                            ArrowUpwardIcon(tint = sendTint, size = 17.dp)
+                                        }
+                                    }
                                 }
                             }
                         }
