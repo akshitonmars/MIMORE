@@ -78,6 +78,7 @@ import com.mimore.app.ui.components.MimoreAvatar
 import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreBreathingDot
 import com.mimore.app.ui.components.MimoreClockIcon
+import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimoreFolderIcon
 import com.mimore.app.ui.components.MimoreImageIcon
 import com.mimore.app.ui.components.MimoreMenuHistoryIcon
@@ -546,8 +547,8 @@ fun CommandScreen(
         val composerElevation by animateDpAsState(
             targetValue = when {
                 p.isDark -> 0.dp
-                isComposerFocused -> 8.dp
-                else -> 3.dp
+                isComposerFocused -> 0.dp
+                else -> 0.dp
             },
             animationSpec = tween(200),
             label = "composer_elevation",
@@ -576,18 +577,18 @@ fun CommandScreen(
             targetValue = when {
                 isRunning -> p.danger
                 canSubmit -> p.accent
-                else -> p.secondaryBackground
+                else -> p.accent.copy(alpha = 0.16f)
             },
             animationSpec = tween(180),
             label = "composer_send_bg",
         )
         val sendTint by animateColorAsState(
-            targetValue = if (canSubmit) p.onAccent else p.mutedText,
+            targetValue = if (canSubmit) p.onAccent else p.accent.copy(alpha = 0.65f),
             animationSpec = tween(180),
             label = "composer_send_tint",
         )
         val sendReadyScale by animateFloatAsState(
-            targetValue = if (canSubmit) 1f else 0.94f,
+            targetValue = 1f,
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioMediumBouncy,
                 stiffness = Spring.StiffnessMedium,
@@ -622,7 +623,7 @@ fun CommandScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 12.dp, top = 15.dp, bottom = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
@@ -667,9 +668,9 @@ fun CommandScreen(
                             val collapseInteraction = remember { MutableInteractionSource() }
                             Box(
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(p.secondaryBackground.copy(alpha = 0.72f))
+                                    .background(p.elevatedSurface)
                                     .springyPressScale(collapseInteraction, pressedScale = 0.90f)
                                     .clickable(
                                         interactionSource = collapseInteraction,
@@ -679,11 +680,7 @@ fun CommandScreen(
                                     .semantics { contentDescription = "Hide keyboard" },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = "⌄",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp),
-                                    color = p.secondaryText,
-                                )
+                                MimoreCloseIcon(tint = p.secondaryText, size = 14.dp)
                             }
                         }
                     }
@@ -804,9 +801,8 @@ fun CommandScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Surface(
-                                color = p.secondaryBackground,
+                                color = p.elevatedSurface,
                                 shape = CircleShape,
-                                border = BorderStroke(0.7.dp, p.hairline),
                                 modifier = Modifier
                                     .size(36.dp)
                                     .springyPressScale(voiceInteraction, pressedScale = 0.90f)
