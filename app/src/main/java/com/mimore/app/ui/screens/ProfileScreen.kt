@@ -6,10 +6,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,10 +22,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -31,9 +40,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.usage.UsageSnapshot
 import com.mimore.app.ui.components.MimoreAvatar
@@ -43,16 +60,19 @@ import com.mimore.app.ui.components.MimoreErrorBanner
 import com.mimore.app.ui.components.MimoreGroupDivider
 import com.mimore.app.ui.components.MimorePrimaryButton
 import com.mimore.app.ui.components.MimoreSecondaryButton
-import com.mimore.app.ui.components.MimoreSettingsGroup
 import com.mimore.app.ui.components.MimoreSettingsRow
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreStatusBadge
-import com.mimore.app.ui.components.MimoreSubpageHeader
 import com.mimore.app.ui.components.MimoreSurfaceCard
 import com.mimore.app.ui.components.MimoreTextField
 import com.mimore.app.ui.components.MimoreUsageProgressBar
+import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
+import com.mimore.app.ui.theme.NewsreaderFontFamily
 import com.mimore.app.ui.viewmodel.AuthUiState
+
+private val ProEmeraldText = Color(0xFF059669)
+private val ProEmeraldAccent = Color(0xFF10B981)
 
 @Composable
 fun ProfileScreen(
@@ -72,11 +92,21 @@ fun ProfileScreen(
 ) {
     val p = MimoreTheme.palette
     val context = LocalContext.current
-    var editing by remember { mutableStateOf(false) }
-    var draftName by remember(preferences.profileDisplayName) { mutableStateOf(preferences.profileDisplayName) }
-    var draftUsername by remember(preferences.profileUsername) { mutableStateOf(preferences.profileUsername) }
+
+    var draftName by remember(preferences.profileDisplayName) {
+        mutableStateOf(preferences.profileDisplayName)
+    }
+    var draftUsername by remember(preferences.profileUsername) {
+        mutableStateOf(preferences.profileUsername)
+    }
+    var showSavedFeedback by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    val isDirty = draftName.trim() != preferences.profileDisplayName.trim() ||
+        draftUsername.trim() != preferences.profileUsername.trim()
+    val hasPhoto = preferences.profilePhotoUri.isNotBlank()
+    val isPro = usageSnapshot.plan.equals("pro", ignoreCase = true)
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -90,6 +120,17 @@ fun ProfileScreen(
             }
             onUpdatePhoto(uri)
         }
+    }
+
+    val performSave = {
+        onSaveProfile(draftName.trim(), draftUsername.trim())
+        showSavedFeedback = true
+    }
+
+    val performReset = {
+        draftName = preferences.profileDisplayName
+        draftUsername = preferences.profileUsername
+        showSavedFeedback = false
     }
 
     if (showSignOutConfirm) {
@@ -130,220 +171,508 @@ fun ProfileScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        MimoreSubpageHeader(
-            title = "Profile",
-            onBack = onBack,
-            trailing = {
-                Text(
-                    text = if (editing) "Cancel" else "Edit",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = p.primaryText,
-                    modifier = Modifier
-                        .clickable {
-                            editing = !editing
-                            if (editing) {
-                                draftName = preferences.profileDisplayName
-                                draftUsername = preferences.profileUsername
-                            }
+        // Editorial Top Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MimoreSpacing.screenMargin, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            val backInteraction = remember { MutableInteractionSource() }
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.8.dp, p.hairline),
+                shadowElevation = 0.dp,
+                modifier = Modifier
+                    .size(40.dp)
+                    .springyPressScale(backInteraction, pressedScale = 0.94f)
+                    .clickable(
+                        interactionSource = backInteraction,
+                        indication = null,
+                        onClick = onBack,
+                    ),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.size(16.dp)) {
+                        val strokeWidth = 1.9.dp.toPx()
+                        val path = Path().apply {
+                            moveTo(size.width * 0.65f, size.height * 0.18f)
+                            lineTo(size.width * 0.30f, size.height * 0.50f)
+                            lineTo(size.width * 0.65f, size.height * 0.82f)
                         }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            },
-        )
+                        drawPath(
+                            path = path,
+                            color = p.primaryText,
+                            style = Stroke(
+                                width = strokeWidth,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "Edit Profile",
+                fontFamily = NewsreaderFontFamily,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Medium,
+                color = p.primaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 12.dp),
+            )
+
+            val savePillInteraction = remember { MutableInteractionSource() }
+            Surface(
+                shape = CircleShape,
+                color = if (isDirty) p.accent else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = 0.8.dp,
+                    color = if (isDirty) p.accent else p.hairline,
+                ),
+                shadowElevation = 0.dp,
+                modifier = Modifier
+                    .springyPressScale(savePillInteraction, pressedScale = 0.95f)
+                    .clickable(
+                        interactionSource = savePillInteraction,
+                        indication = null,
+                        enabled = isDirty && !authState.profileSaving,
+                        onClick = performSave,
+                    ),
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (authState.profileSaving) "Saving" else "Save",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isDirty) Color.White else p.mutedText,
+                    )
+                }
+            }
+        }
 
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = MimoreSpacing.screenMargin, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+                .padding(horizontal = MimoreSpacing.screenMargin, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // Warm centred identity header
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            // Interactive Avatar & Live Greeting Preview Card
+            MimoreSurfaceCard(
+                elevated = false,
+                cornerRadius = 22.dp,
+                borderColor = p.hairline,
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
             ) {
-                MimoreAvatar(
-                    displayName = preferences.effectiveDisplayName,
-                    photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
-                    size = 76.dp,
-                    onClick = {
-                        photoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                )
-                Text(
-                    text = preferences.effectiveDisplayName,
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = p.primaryText,
-                )
-                if (preferences.profileUsername.isNotBlank()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    MimoreAvatar(
+                        displayName = draftName.ifBlank { preferences.effectiveDisplayName },
+                        photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
+                        size = 84.dp,
+                        onClick = {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                    )
+
+                    // Change / Remove photo buttons
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val changeInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = p.background,
+                            border = BorderStroke(0.8.dp, p.hairline),
+                            shadowElevation = 0.dp,
+                            modifier = Modifier
+                                .springyPressScale(changeInteraction, pressedScale = 0.96f)
+                                .clickable(
+                                    interactionSource = changeInteraction,
+                                    indication = null,
+                                    onClick = {
+                                        photoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                        )
+                                    },
+                                ),
+                        ) {
+                            Text(
+                                text = "Change photo",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.primaryText,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            )
+                        }
+
+                        if (hasPhoto) {
+                            val removeInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.Transparent,
+                                border = BorderStroke(0.8.dp, p.hairline),
+                                shadowElevation = 0.dp,
+                                modifier = Modifier
+                                    .springyPressScale(removeInteraction, pressedScale = 0.96f)
+                                    .clickable(
+                                        interactionSource = removeInteraction,
+                                        indication = null,
+                                        onClick = { onUpdatePhoto(Uri.EMPTY) },
+                                    ),
+                            ) {
+                                Text(
+                                    text = "Remove",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = p.secondaryText,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Live editorial greeting preview
                     Text(
-                        text = "@${preferences.profileUsername}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = p.secondaryText,
+                        text = "Hello, ${draftName.ifBlank { "there" }}.",
+                        fontFamily = NewsreaderFontFamily,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = p.primaryText,
+                        textAlign = TextAlign.Center,
+                    )
+
+                    if (draftUsername.isNotBlank()) {
+                        Text(
+                            text = "@${draftUsername.trim()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.secondaryText,
+                        )
+                    }
+
+                    MimoreStatusBadge(
+                        label = if (preferences.isSignedIn) "Signed in" else "Local profile",
+                        tone = if (preferences.isSignedIn) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.ACCENT,
                     )
                 }
-                MimoreStatusBadge(
-                    label = if (!preferences.isSignedIn) "Local profile" else if (usageSnapshot.plan.equals("pro", ignoreCase = true)) "Mimore Pro" else "Free plan",
-                    tone = MimoreBadgeTone.ACCENT,
-                )
             }
 
+            // Status / Error / Saved Banners
             AnimatedVisibility(visible = !authState.profileError.isNullOrBlank()) {
                 MimoreErrorBanner(message = authState.profileError.orEmpty())
             }
-            AnimatedVisibility(visible = !authState.profileMessage.isNullOrBlank()) {
+
+            AnimatedVisibility(
+                visible = (showSavedFeedback && !isDirty && authState.profileError.isNullOrBlank()) ||
+                    !authState.profileMessage.isNullOrBlank(),
+            ) {
                 Surface(
                     color = p.successSubtle,
-                    shape = RoundedCornerShape(MimoreSpacing.fieldRadius),
+                    border = BorderStroke(0.8.dp, p.success.copy(alpha = 0.3f)),
+                    shape = RoundedCornerShape(14.dp),
+                    shadowElevation = 0.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = authState.profileMessage.orEmpty(),
+                        text = authState.profileMessage?.takeIf { it.isNotBlank() } ?: "Profile saved",
                         style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
                         color = p.primaryText,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
             }
 
-            AnimatedVisibility(visible = editing) {
-                MimoreSurfaceCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        MimoreTextField(
-                            value = draftName,
-                            onValueChange = { draftName = it },
-                            label = "Display name",
-                            placeholder = "Your name",
-                        )
-                        MimoreTextField(
-                            value = draftUsername,
-                            onValueChange = { draftUsername = it },
-                            label = "Username",
-                            placeholder = "Optional",
-                        )
-                        MimorePrimaryButton(
-                            text = "Save",
-                            loading = authState.profileSaving,
-                            onClick = {
-                                onSaveProfile(draftName, draftUsername)
-                                editing = false
-                            },
+            // Full Profile Details Edit Form Card
+            MimoreSurfaceCard(
+                elevated = false,
+                cornerRadius = 22.dp,
+                borderColor = p.hairline,
+                contentPadding = PaddingValues(18.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(
+                        text = "Profile details",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = p.primaryText,
+                    )
+
+                    MimoreTextField(
+                        value = draftName,
+                        onValueChange = {
+                            draftName = it
+                            showSavedFeedback = false
+                        },
+                        label = "Display name",
+                        placeholder = "Your name",
+                    )
+
+                    MimoreTextField(
+                        value = draftUsername,
+                        onValueChange = {
+                            draftUsername = it
+                            showSavedFeedback = false
+                        },
+                        label = "Username",
+                        placeholder = "Optional handle",
+                    )
+
+                    if (preferences.profileEmail.isNotBlank() || !preferences.isSignedIn) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = p.background,
+                            border = BorderStroke(0.8.dp, p.hairline),
+                            shadowElevation = 0.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Email",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = p.secondaryText,
+                                )
+                                Text(
+                                    text = preferences.profileEmail.ifBlank { "Not linked" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = p.primaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    // Primary Save changes button
+                    val saveBtnInteraction = remember { MutableInteractionSource() }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isDirty || authState.profileSaving) p.accent else p.accent.copy(alpha = 0.45f),
+                        shadowElevation = 0.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .springyPressScale(saveBtnInteraction, pressedScale = 0.98f)
+                            .clickable(
+                                interactionSource = saveBtnInteraction,
+                                indication = null,
+                                enabled = isDirty && !authState.profileSaving,
+                                onClick = performSave,
+                            ),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (authState.profileSaving) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Text(
+                                    text = "Save changes",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = isDirty && !authState.profileSaving) {
+                        MimoreSecondaryButton(
+                            text = "Reset",
+                            onClick = performReset,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
             }
 
-            if (!preferences.isSignedIn) {
-                MimoreSurfaceCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "Sync your account",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = p.primaryText,
-                        )
-                        Text(
-                            text = "Sign in with email or Google to keep your profile, usage limits, and waitlist spot in sync.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = p.secondaryText,
-                        )
-                        MimorePrimaryButton(
-                            text = "Sign in",
-                            onClick = onOpenAuth,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-
-            // Plan & usage readout
-            MimoreSurfaceCard(onClick = onOpenUsage) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Account & Plan Card
+            MimoreSurfaceCard(
+                elevated = false,
+                cornerRadius = 22.dp,
+                borderColor = p.hairline,
+                contentPadding = PaddingValues(18.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = if (usageSnapshot.plan.equals("pro", ignoreCase = true)) "Mimore Pro" else "Free plan",
+                            text = "Account & plan",
                             style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium,
                             color = p.primaryText,
                         )
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isPro || preferences.proWaitlistJoined) {
+                                ProEmeraldAccent.copy(alpha = 0.14f)
+                            } else {
+                                p.background
+                            },
+                            border = BorderStroke(
+                                width = 0.8.dp,
+                                color = if (isPro || preferences.proWaitlistJoined) {
+                                    ProEmeraldAccent.copy(alpha = 0.35f)
+                                } else {
+                                    p.hairline
+                                },
+                            ),
+                            shadowElevation = 0.dp,
+                            modifier = Modifier.clickable(onClick = onOpenPro),
+                        ) {
+                            Text(
+                                text = when {
+                                    isPro -> "Mimore Pro"
+                                    preferences.proWaitlistJoined -> "Pro Waitlist"
+                                    else -> "Free plan"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isPro || preferences.proWaitlistJoined) ProEmeraldText else p.secondaryText,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+
+                    // Usage progress summary
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenUsage)
+                            .padding(vertical = 2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${usageSnapshot.dailyUsed} / ${usageSnapshot.dailyLimit} tasks today",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.primaryText,
+                            )
+                            Text(
+                                text = "${usageSnapshot.dailyRemaining} left",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = p.secondaryText,
+                            )
+                        }
+                        MimoreUsageProgressBar(
+                            progress = usageSnapshot.dailyUsed.toFloat() / usageSnapshot.dailyLimit.coerceAtLeast(1),
+                        )
                         Text(
-                            text = "${usageSnapshot.dailyUsed} / ${usageSnapshot.dailyLimit} today",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.secondaryText,
+                            text = "${usageSnapshot.hourlyLimit} tasks/hour · ${usageSnapshot.dailyLimit} tasks/day · up to ${usageSnapshot.maxStepsPerTask} steps/task",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.mutedText,
                         )
                     }
-                    MimoreUsageProgressBar(
-                        progress = usageSnapshot.dailyUsed.toFloat() / usageSnapshot.dailyLimit.coerceAtLeast(1),
-                    )
-                    Text(
-                        text = "${usageSnapshot.hourlyLimit} tasks/hour · ${usageSnapshot.dailyLimit} tasks/day · up to ${usageSnapshot.maxStepsPerTask} steps/task",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.mutedText,
-                    )
-                }
-            }
 
-            MimoreSettingsGroup(header = "Account") {
-                MimoreSettingsRow(
-                    title = "Email",
-                    trailing = preferences.profileEmail.ifBlank { "Not linked" },
-                    onClick = if (preferences.isSignedIn) ({}) else onOpenAuth,
-                )
-                if (preferences.authCreatedAt.isNotBlank()) {
+                    MimoreGroupDivider()
+
+                    MimoreSettingsRow(
+                        title = "Account connection",
+                        trailing = if (preferences.isSignedIn) "Connected" else "Sign in",
+                        trailingTone = if (preferences.isSignedIn) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
+                        onClick = if (preferences.isSignedIn) ({ showSignOutConfirm = true }) else onOpenAuth,
+                    )
+
+                    if (preferences.authCreatedAt.isNotBlank()) {
+                        MimoreGroupDivider()
+                        MimoreSettingsRow(
+                            title = "Joined",
+                            trailing = preferences.authCreatedAt.take(10),
+                            onClick = {},
+                        )
+                    }
+
                     MimoreGroupDivider()
                     MimoreSettingsRow(
-                        title = "Joined",
-                        trailing = preferences.authCreatedAt.take(10),
-                        onClick = {},
+                        title = "Mimore Pro",
+                        trailing = when {
+                            isPro -> "Active"
+                            preferences.proWaitlistJoined -> "Joined"
+                            else -> "Waitlist"
+                        },
+                        trailingTone = if (isPro || preferences.proWaitlistJoined) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
+                        onClick = onOpenPro,
                     )
-                }
-                MimoreGroupDivider()
-                MimoreSettingsRow(
-                    title = "Usage",
-                    trailing = "${usageSnapshot.dailyRemaining} left",
-                    onClick = onOpenUsage,
-                )
-                MimoreGroupDivider()
-                MimoreSettingsRow(
-                    title = "Mimore Pro",
-                    trailing = if (usageSnapshot.plan.equals("pro", ignoreCase = true)) "Active" else if (preferences.proWaitlistJoined) "Joined" else "Waitlist",
-                    trailingTone = if (usageSnapshot.plan.equals("pro", ignoreCase = true) || preferences.proWaitlistJoined) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
-                    onClick = onOpenPro,
-                )
-                MimoreGroupDivider()
-                MimoreSettingsRow(
-                    title = "Settings",
-                    onClick = onOpenSettings,
-                )
-                if (preferences.isSignedIn && preferences.authProvider.equals("email", ignoreCase = true)) {
+
                     MimoreGroupDivider()
                     MimoreSettingsRow(
-                        title = "Reset password",
-                        onClick = { onSendPasswordReset(preferences.profileEmail) },
+                        title = "Usage details",
+                        trailing = "${usageSnapshot.dailyRemaining} left",
+                        onClick = onOpenUsage,
                     )
-                }
-            }
 
-            if (preferences.isSignedIn) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    MimoreSecondaryButton(
-                        text = "Sign out",
-                        onClick = { showSignOutConfirm = true },
-                        modifier = Modifier.fillMaxWidth(),
+                    MimoreGroupDivider()
+                    MimoreSettingsRow(
+                        title = "Settings",
+                        onClick = onOpenSettings,
                     )
-                    MimoreSecondaryButton(
-                        text = "Delete account",
-                        danger = true,
-                        onClick = { showDeleteConfirm = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+
+                    if (preferences.isSignedIn && preferences.authProvider.equals("email", ignoreCase = true)) {
+                        MimoreGroupDivider()
+                        MimoreSettingsRow(
+                            title = "Reset password",
+                            onClick = { onSendPasswordReset(preferences.profileEmail) },
+                        )
+                    }
+
+                    Spacer(Modifier.height(2.dp))
+
+                    if (!preferences.isSignedIn) {
+                        MimorePrimaryButton(
+                            text = "Sign in to sync",
+                            onClick = onOpenAuth,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            MimoreSecondaryButton(
+                                text = "Sign out",
+                                onClick = { showSignOutConfirm = true },
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            MimoreSecondaryButton(
+                                text = "Delete account",
+                                danger = true,
+                                onClick = { showDeleteConfirm = true },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
 
