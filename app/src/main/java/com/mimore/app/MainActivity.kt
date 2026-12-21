@@ -323,11 +323,12 @@ class MainActivity : ComponentActivity() {
                             ActionsHistoryDrawer(
                                 sessions = taskSessions,
                                 preferences = preferences,
-                                onNewCommand = {
+                                onNewCommand = { prompt ->
                                     scope.launch { drawerState.close() }
                                     activeTab = MimoreTab.COMMANDS
-                                    viewModel.updateGoalInput("")
+                                    viewModel.updateGoalInput(prompt.orEmpty())
                                 },
+                                onClose = { scope.launch { drawerState.close() } },
                                 onOpenTask = { session ->
                                     scope.launch { drawerState.close() }
                                     selectedTaskDetail = session
