@@ -238,7 +238,7 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 if (!showAddVip) {
-                                    MimorePlusIcon(size = 13.dp, color = p.accent)
+                                    MimorePlusIcon(size = 13.dp, tint = p.accent)
                                 }
                                 Text(
                                     text = if (showAddVip) "Cancel" else "Add",
@@ -264,7 +264,7 @@ fun SettingsScreen(
                                 ),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                MimoreCloseIcon(size = 14.dp, color = p.primaryText)
+                                MimoreCloseIcon(size = 14.dp, tint = p.primaryText)
                             }
                         }
                     }
@@ -502,7 +502,7 @@ fun SettingsScreen(
                             modifier = Modifier.size(30.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                ChevronRightIcon(size = 14.dp, color = p.secondaryText)
+                                ChevronRightIcon(size = 14.dp, tint = p.secondaryText)
                             }
                         }
                     }
@@ -619,7 +619,7 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                                 color = p.accent,
                             )
-                            ChevronRightIcon(size = 14.dp, color = p.accent)
+                            ChevronRightIcon(size = 14.dp, tint = p.accent)
                         }
                     }
                 }
@@ -895,11 +895,12 @@ fun SettingsScreen(
                                     color = p.mutedText,
                                 )
                             }
-                            ChevronRightIcon(
+                            Box(modifier = Modifier.rotate(serverChevronRotation)) {
+                                ChevronRightIcon(
                                 size = 15.dp,
-                                color = p.mutedText,
-                                modifier = Modifier.rotate(serverChevronRotation),
-                            )
+                                tint = p.mutedText,
+                                )
+                            }
                         }
 
                         AnimatedVisibility(
@@ -1271,7 +1272,7 @@ private fun SettingsEditorialRow(
             )
         }
         if (showChevron) {
-            ChevronRightIcon(size = 15.dp, color = p.mutedText)
+            ChevronRightIcon(size = 15.dp, tint = p.mutedText)
         }
     }
 }
@@ -1374,14 +1375,14 @@ private fun ThemePreviewTile(
                     .border(0.8.dp, p.hairline, RoundedCornerShape(8.dp)),
             ) {
                 when (mode) {
-                    ThemeMode.LIGHT -> {
+                    ThemeMode.WARM_LIGHT -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(Color(0xFFF5F2EB)),
                         )
                     }
-                    ThemeMode.DARK -> {
+                    ThemeMode.WARM_DARK -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
