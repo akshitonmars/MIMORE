@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -43,19 +44,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.ui.components.ChevronRightIcon
 import com.mimore.app.ui.components.MimoreAvatar
 import com.mimore.app.ui.components.MimoreCloseIcon
-import com.mimore.app.ui.components.MimorePlusIcon
 import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimoreSearchIcon
-import com.mimore.app.ui.components.MimoreSlidersIcon
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
@@ -65,6 +71,9 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 private val drawerSectionOrder = listOf("Today", "Yesterday", "Previous 7 days", "Earlier")
 private val drawerStarterPrompts = listOf(
@@ -133,7 +142,6 @@ fun ActionsHistoryDrawer(
     )
 
     val closeInteraction = remember { MutableInteractionSource() }
-    val newCmdInteraction = remember { MutableInteractionSource() }
     val proInteraction = remember { MutableInteractionSource() }
     val profileInteraction = remember { MutableInteractionSource() }
     val settingsInteraction = remember { MutableInteractionSource() }
@@ -166,9 +174,9 @@ fun ActionsHistoryDrawer(
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    MimorePorcupineMark(size = 22.dp, tint = p.accent)
+                    MimorePorcupineMark(size = 36.dp, tint = p.accent)
                     Text(
                         text = "Mimore",
                         fontFamily = NewsreaderFontFamily,
@@ -182,11 +190,12 @@ fun ActionsHistoryDrawer(
                 }
 
                 Surface(
-                    color = p.secondaryBackground,
+                    color = p.surface,
                     shape = CircleShape,
-                    border = BorderStroke(0.7.dp, p.hairline),
+                    border = BorderStroke(0.75.dp, p.hairline),
+                    shadowElevation = 0.dp,
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .springyPressScale(closeInteraction, pressedScale = 0.90f)
                         .clickable(
                             interactionSource = closeInteraction,
@@ -195,47 +204,12 @@ fun ActionsHistoryDrawer(
                         ),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        MimoreCloseIcon(tint = p.secondaryText, size = 14.dp)
+                        SidebarCollapseIcon(tint = p.secondaryText, size = 16.dp)
                     }
                 }
             }
 
             Spacer(Modifier.height(20.dp))
-
-            // Primary action pill — tactile terracotta with crisp arrow cue
-            Surface(
-                color = p.accent,
-                shape = RoundedCornerShape(16.dp),
-                shadowElevation = if (p.isDark) 0.dp else 2.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .springyPressScale(newCmdInteraction, pressedScale = 0.97f)
-                    .clickable(
-                        interactionSource = newCmdInteraction,
-                        indication = null,
-                        onClick = { onNewCommand(null) },
-                    ),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MimorePlusIcon(tint = p.onAccent, size = 16.dp)
-                    Spacer(Modifier.size(10.dp))
-                    Text(
-                        text = "New command",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = p.onAccent,
-                        modifier = Modifier.weight(1f),
-                    )
-                    ChevronRightIcon(tint = p.onAccent.copy(alpha = 0.72f), size = 13.dp)
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
 
             // Elevated focus-aware search field
             Surface(
@@ -532,12 +506,94 @@ fun ActionsHistoryDrawer(
                                 ),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                MimoreSlidersIcon(tint = p.secondaryText, size = 16.dp)
+                                MimoreGearIcon(tint = p.secondaryText, size = 18.dp)
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SidebarCollapseIcon(
+    tint: Color,
+    size: Dp = 16.dp,
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val stroke = Stroke(
+            width = 1.8.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        val w = this.size.width
+        val h = this.size.height
+        val cy = h * 0.5f
+        val halfChevron = h * 0.24f
+        val dx = w * 0.20f
+
+        val rightPath = Path().apply {
+            moveTo(w * 0.72f, cy - halfChevron)
+            lineTo(w * 0.72f - dx, cy)
+            lineTo(w * 0.72f, cy + halfChevron)
+        }
+        drawPath(path = rightPath, color = tint, style = stroke)
+
+        val leftPath = Path().apply {
+            moveTo(w * 0.44f, cy - halfChevron)
+            lineTo(w * 0.44f - dx, cy)
+            lineTo(w * 0.44f, cy + halfChevron)
+        }
+        drawPath(path = leftPath, color = tint, style = stroke)
+    }
+}
+
+@Composable
+private fun MimoreGearIcon(
+    tint: Color,
+    size: Dp = 18.dp,
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val strokeWidth = 1.7.dp.toPx()
+        val stroke = Stroke(
+            width = strokeWidth,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f
+        val center = Offset(cx, cy)
+        val r = minOf(cx, cy)
+        val outerRingRadius = r * 0.62f
+        val innerHoleRadius = r * 0.25f
+        val tickStart = r * 0.66f
+        val tickEnd = r * 0.88f
+        val tickCount = 8
+
+        drawCircle(
+            color = tint,
+            radius = outerRingRadius,
+            center = center,
+            style = stroke,
+        )
+        drawCircle(
+            color = tint,
+            radius = innerHoleRadius,
+            center = center,
+            style = stroke,
+        )
+        for (i in 0 until tickCount) {
+            val angleRad = (i * 2.0 * PI) / tickCount
+            val cosA = cos(angleRad).toFloat()
+            val sinA = sin(angleRad).toFloat()
+            drawLine(
+                color = tint,
+                start = Offset(cx + cosA * tickStart, cy + sinA * tickStart),
+                end = Offset(cx + cosA * tickEnd, cy + sinA * tickEnd),
+                strokeWidth = strokeWidth,
+                cap = StrokeCap.Round,
+            )
         }
     }
 }
@@ -606,9 +662,9 @@ private fun DrawerTaskRow(
     }
 
     Surface(
-        color = p.elevatedSurface.copy(alpha = 0.62f),
+        color = p.elevatedSurface.copy(alpha = 0.45f),
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.65.dp, p.hairline.copy(alpha = 0.75f)),
+        shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
             .springyPressScale(interaction, pressedScale = 0.98f)
