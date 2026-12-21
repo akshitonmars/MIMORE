@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -58,6 +59,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
@@ -65,6 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.brain.AgentRuntimeState
@@ -254,19 +258,86 @@ fun CommandScreen(
                 modifier = Modifier.align(Alignment.Center),
             )
 
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .size(44.dp)
-                    .semantics { contentDescription = "Open profile" },
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                MimoreAvatar(
-                    displayName = preferences.effectiveDisplayName,
-                    photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
-                    size = 33.dp,
-                    onClick = onOpenProfile,
-                )
+                val isPro = false
+                val proTagInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    shape = CircleShape,
+                    color = if (isPro) Color.Transparent else Color(0xFF10B981).copy(alpha = 0.13f),
+                    border = if (isPro) null else BorderStroke(0.8.dp, Color(0xFF059669).copy(alpha = 0.35f)),
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .height(28.dp)
+                        .springyPressScale(proTagInteraction, pressedScale = 0.93f)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = proTagInteraction,
+                            indication = null,
+                            onClick = onOpenPro,
+                        )
+                        .semantics { contentDescription = if (isPro) "Mimore Pro" else "Explore Mimore Pro" },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                if (isPro) {
+                                    Modifier.background(
+                                        brush = Brush.linearGradient(
+                                            listOf(
+                                                Color(0xFF065F46),
+                                                Color(0xFF059669),
+                                                Color(0xFF10B981),
+                                            ),
+                                        ),
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (!isPro) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF10B981)),
+                                )
+                            }
+                            Text(
+                                text = if (isPro) "PRO" else "Pro",
+                                color = if (isPro) Color.White else Color(0xFF059669),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = if (isPro) 0.5.sp else 0.1.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .semantics { contentDescription = "Open profile" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MimoreAvatar(
+                        displayName = preferences.effectiveDisplayName,
+                        photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
+                        size = 33.dp,
+                        onClick = onOpenProfile,
+                    )
+                }
             }
         }
 
@@ -719,42 +790,137 @@ fun CommandScreen(
                                 DropdownMenu(
                                     expanded = quickSettingsExpanded,
                                     onDismissRequest = { quickSettingsExpanded = false },
+                                    offset = DpOffset(0.dp, (-8).dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    containerColor = p.elevatedSurface,
+                                    border = BorderStroke(0.8.dp, p.hairline),
+                                    shadowElevation = 0.dp,
+                                    tonalElevation = 0.dp,
                                 ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Save to Library") },
-                                        trailingIcon = {
-                                            Text(
-                                                if (preferences.allowLibraryCapture) "On" else "Off",
-                                                color = if (preferences.allowLibraryCapture) p.accent else p.mutedText,
-                                            )
-                                        },
-                                        onClick = {
-                                            quickSettingsExpanded = false
-                                            onToggleMemory(!preferences.allowLibraryCapture)
-                                        },
-                                    )
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                Text("Model")
+                                    Column(
+                                        modifier = Modifier
+                                            .width(248.dp)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        val isLibraryActive = preferences.allowLibraryCapture
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (isLibraryActive) p.accentSubtle.copy(alpha = 0.45f) else Color.Transparent)
+                                                .clickable {
+                                                    quickSettingsExpanded = false
+                                                    onToggleMemory(!preferences.allowLibraryCapture)
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(if (isLibraryActive) p.accentSubtle else p.surface),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                MimoreFolderIcon(
+                                                    tint = if (isLibraryActive) p.accent else p.secondaryText,
+                                                    size = 15.dp,
+                                                )
+                                            }
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                            ) {
                                                 Text(
-                                                    "Automatic routing",
-                                                    style = MaterialTheme.typography.bodySmall,
+                                                    text = "Save to Library",
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = p.primaryText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = if (isLibraryActive) "Capturing task context" else "Keep runs out of Library",
+                                                    fontSize = 11.5.sp,
+                                                    color = p.secondaryText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (isLibraryActive) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(p.accent),
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = "Off",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Medium,
                                                     color = p.mutedText,
                                                 )
                                             }
-                                        },
-                                        trailingIcon = {
+                                        }
+
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
+                                            thickness = 0.6.dp,
+                                            color = p.hairline,
+                                        )
+
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                                .alpha(0.88f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(p.surface),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                MimoreTagIcon(
+                                                    tint = p.secondaryText,
+                                                    size = 15.dp,
+                                                )
+                                            }
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Model",
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = p.primaryText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "Automatic routing",
+                                                    fontSize = 11.5.sp,
+                                                    color = p.secondaryText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                             Text(
-                                                "Auto",
-                                                style = MaterialTheme.typography.labelMedium,
+                                                text = "Auto",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Medium,
                                                 color = p.secondaryText,
                                             )
-                                        },
-                                        enabled = false,
-                                        onClick = {},
-                                    )
+                                        }
+                                    }
                                 }
                             }
 
