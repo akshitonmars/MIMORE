@@ -216,14 +216,6 @@ class AgentOrchestrator @Inject constructor(
         var lastTargetNode: PrunedUiNode? = null
         var previousPackage: String? = null
         var alreadyTypedSearch = false
-        var activeMacro: LoadedMacro? = if (resumeContext == null) {
-            runCatching {
-                macroCache?.findMatchingMacro(goal, tempContext.targetPackage.orEmpty())
-            }.getOrNull()
-        } else {
-            null
-        }
-        var activeMacroIdx = 0
 
         var tempContext = resumeContext?.copy(
             taskId = taskId,
@@ -234,6 +226,15 @@ class AgentOrchestrator @Inject constructor(
             goal = piiRedactor.redactText(goal),
             targetPackage = if (goalContract.kind == TaskIntentKind.NAVIGATE_WEBSITE) null else tier0Gateway.resolvePackageHint(goal),
         )
+
+        var activeMacro: LoadedMacro? = if (resumeContext == null) {
+            runCatching {
+                macroCache?.findMatchingMacro(goal, tempContext.targetPackage.orEmpty())
+            }.getOrNull()
+        } else {
+            null
+        }
+        var activeMacroIdx = 0
 
         // Schedule non-blocking maintenance & directive ingestion off critical path
         val nowMs = System.currentTimeMillis()
