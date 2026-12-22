@@ -59,7 +59,7 @@ test('completion-check prompt treats planner completion as unverified and requir
 });
 
 test('bounds max_tokens per task instead of defaulting to 65536', () => {
-  assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 160);
+  assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 320);
   assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 768);
   assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 600, {}), 600);
 });
@@ -887,10 +887,15 @@ test('disables Gemini thinking on routine UI steps and keeps light thinking on p
     { goal: 'Plan order', step: 1, maxSteps: 10, requiresPlanning: true, prunedScreenText: '#1 Button "Shop" [CLICKABLE]' },
     { env: { GEMINI_API_KEY: 'gem-key' }, fetchImpl, healthRegistry: new ProviderHealthRegistry(), sleepImpl: async () => {}, logger: () => {} },
   );
+  const recovery = await executeWithOrchestration(
+    { goal: 'Recover tap', step: 3, maxSteps: 10, isLoopRecovery: true, prunedScreenText: '#1 Button "Shop" [CLICKABLE]' },
+    { env: { GEMINI_API_KEY: 'gem-key' }, fetchImpl, healthRegistry: new ProviderHealthRegistry(), sleepImpl: async () => {}, logger: () => {} },
+  );
 
-  assert.deepEqual(seenThinking, [0, 128]);
+  assert.deepEqual(seenThinking, [0, 0, 128]);
   assert.equal(routine.body.decision.action, 'tap');
   assert.equal(planning.body.decision.action, 'tap');
+  assert.equal(recovery.body.decision.action, 'tap');
 });
 
 test('normalizes new tap_xy / type_text schema and supports self-hosted GUI warm-up & fallback', async () => {
@@ -944,5 +949,5 @@ test('normalizes new tap_xy / type_text schema and supports self-hosted GUI warm
   assert.equal(res.body.decision.action, 'tap');
   assert.equal(res.body.decision.x_pct, 0.5);
   assert.equal(res.body.decision.y_pct, 0.25);
-  assert.ok(res.body.providerUsed.includes('Gemini Vision'));
+  assert.ok(res.body.providerUsed.includes('Gemini'));
 });

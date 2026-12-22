@@ -40,7 +40,9 @@ class OcrLabelEnricher @Inject constructor(
         val readableNodes = screen.nodes.count {
             !it.text.isNullOrBlank() || !it.desc.isNullOrBlank()
         }
-        return unlabeledClickables >= 1 || readableNodes < 3
+        // Only pay local screenshot + OCR cost when the XML tree is genuinely sparse or icon-heavy.
+        if (readableNodes >= 8 && unlabeledClickables < 4) return false
+        return unlabeledClickables >= 3 || readableNodes < 3
     }
 
     fun countUnlabeledClickables(screen: PrunedScreen): Int {
@@ -55,12 +57,16 @@ class OcrLabelEnricher @Inject constructor(
     }
 
     /**
-     * Runs ML Kit OCR on a password-redacted Bitmap and injects matched text into
-     * unlabeled clickable XML nodes as `[OCR: "..."]`.
+     * Runs ML Kit OCR on a password-redacted Bitmap (optionally already downscaled by [coordScale])
+     * and injects matched text into unlabeled clickable XML nodes as `[OCR: "..."]`.
      */
-    suspend fun enrichFromBitmap(screen: PrunedScreen, redactedBitmap: Bitmap): PrunedScreen {
+    suspend fun enrichFromBitmap(
+        screen: PrunedScreen,
+        redactedBitmap: Bitmap,
+        coordScale: Float = 1f,
+    ): PrunedScreen {
         if (!needsOcr(screen)) return screen
-        val elements = extractElements(redactedBitmap)
+        val elements = extractElements(redactedBitmap, coordScale)
         if (elements.isEmpty()) return screen
         return enrichWithElements(screen, elements)
     }
@@ -114,7 +120,8 @@ class OcrLabelEnricher @Inject constructor(
         )
     }
 
-    private suspend fun extractElements(bitmap: Bitmap): List<OcrTextElement> {
+    private suspend fun extractElements(bitmap: Bitmap, coordScale: Float = 1f): List<OcrTextElement> {
+        val invScale = if (coordScale > 0f && coordScale != 1f) 1f / coordScale else 1f
         return suspendCancellableCoroutine { cont ->
             val image = InputImage.fromBitmap(bitmap, 0)
             recognizer.process(image)
@@ -127,7 +134,12 @@ class OcrLabelEnricher @Inject constructor(
                             if (text.isNotEmpty() && box.width() > 0 && box.height() > 0) {
                                 elements += OcrTextElement(
                                     text = text,
-                                    bounds = NodeBounds(box.left, box.top, box.right, box.bottom),
+                                    bounds = NodeBounds(
+                                        (box.left * invScale).toInt(),
+                                        (box.top * invScale).toInt(),
+                                        (box.right * invScale).toInt(),
+                                        (box.bottom * invScale).toInt(),
+                                    ),
                                 )
                             }
                         }

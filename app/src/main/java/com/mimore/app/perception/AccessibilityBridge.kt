@@ -207,11 +207,25 @@ class AccessibilityBridge @Inject constructor(
             return HybridVisualCapture(screen = screen)
         }
         val bitmap = svc.takeRawScreenshotBitmap() ?: return HybridVisualCapture(screen = screen)
+        var workBitmap: android.graphics.Bitmap? = null
         return try {
-            // Mandatory local password blackout BEFORE OCR or SoM encoding.
+            // Mandatory local password blackout BEFORE downscaling, OCR, or SoM encoding.
             somRenderer.redactPasswordRegionsInPlace(bitmap, screen.passwordBounds)
+            val srcW = bitmap.width.coerceAtLeast(1)
+            val scale = if (srcW > SomRenderer.TARGET_WIDTH_PX) {
+                SomRenderer.TARGET_WIDTH_PX.toFloat() / srcW.toFloat()
+            } else {
+                1f
+            }
+            val ocrBitmap = if (scale < 1f) {
+                val dstH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                workBitmap = android.graphics.Bitmap.createScaledBitmap(bitmap, SomRenderer.TARGET_WIDTH_PX, dstH, true)
+                workBitmap!!
+            } else {
+                bitmap
+            }
             val enrichedScreen = if (shouldRunOcr) {
-                ocrLabelEnricher.enrichFromBitmap(screen, bitmap)
+                ocrLabelEnricher.enrichFromBitmap(screen, ocrBitmap, coordScale = scale)
             } else {
                 screen
             }
@@ -231,6 +245,7 @@ class AccessibilityBridge @Inject constructor(
         } catch (_: Throwable) {
             HybridVisualCapture(screen = screen)
         } finally {
+            workBitmap?.recycle()
             bitmap.recycle()
         }
     }

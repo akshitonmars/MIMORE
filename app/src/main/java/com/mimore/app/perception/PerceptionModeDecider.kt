@@ -9,55 +9,24 @@ enum class PerceptionMode(val wireValue: String) {
 }
 
 /**
- * Smart Hybrid Selector deciding when fast XML_ONLY is enough versus when
- * Set-of-Mark vision (`SOM_VISION`) is required for accuracy.
+ * Speed-first Smart Hybrid Selector.
+ * Defaults to fast `XML_ONLY` whenever the accessibility tree is already readable,
+ * and escalates to 720px Set-of-Mark vision (`SOM_VISION`) ONLY when the screen
+ * genuinely needs visual grounding (unclickable/canvas/WebView, high unlabeled-icon
+ * ratio, gallery/media picker with unlabeled tiles, or LoopGuard Strike 1+ recovery).
  */
 @Singleton
 class PerceptionModeDecider @Inject constructor(
     private val uiTreePruner: UiTreePruner,
 ) {
     constructor() : this(UiTreePruner(PiiRedactor()))
-    private val textHeavyPackages = setOf(
-        "com.android.settings",
-        "com.samsung.android.settings",
-        "com.google.android.packageinstaller",
-        "com.android.packageinstaller",
-        "com.google.android.permissioncontroller",
-        "com.android.permissioncontroller",
-        "com.google.android.dialer",
-        "com.android.contacts",
-        "com.android.mms",
-        "com.google.android.apps.messaging",
-        "com.android.deskclock",
-        "com.google.android.deskclock",
-        "com.google.android.calculator",
-        "com.android.calculator2",
-    )
 
-    private val visualAppTokens = listOf(
+    private val mediaPickerTokens = listOf(
         "gallery",
         "photos",
         "media",
-        "zepto",
-        "zomato",
-        "swiggy",
-        "blinkit",
-        "instamart",
-        "com.android.vending",
-        "instagram",
-        "amazon",
-        "flipkart",
-        "meesho",
-        "myntra",
-        "youtube",
-        "pinterest",
-        "maps",
-        "uber",
-        "ola",
-        "rapido",
-        "netflix",
-        "spotify",
         "camera",
+        "pinterest",
     )
 
     fun decide(
@@ -68,21 +37,8 @@ class PerceptionModeDecider @Inject constructor(
         if (forceMode != null) return forceMode
         // LoopGuard Strike 1+ recovery always escalates to SoM Vision.
         if (loopGuardStrike >= 1) return PerceptionMode.SOM_VISION
+        // Canvas / WebView / unclickable screens always need vision.
         if (screen.isEmptyOrUnclickable || screen.navigationState == ScreenNavigationState.WEBVIEW_OR_CUSTOM) {
-            return PerceptionMode.SOM_VISION
-        }
-
-        val pkgLower = screen.packageName.lowercase()
-        val isVisualApp = visualAppTokens.any { pkgLower.contains(it) }
-        val isWhatsAppMediaPicker = pkgLower.contains("whatsapp") && (
-            screen.navigationState == ScreenNavigationState.ATTACHMENT_SHEET ||
-                screen.navigationState == ScreenNavigationState.SHARE_CHOOSER ||
-                screen.nodes.any {
-                    val combined = "${it.text.orEmpty()} ${it.desc.orEmpty()}".lowercase()
-                    combined.contains("gallery") || combined.contains("media") || combined.contains("photo")
-                }
-            )
-        if (isVisualApp || isWhatsAppMediaPicker) {
             return PerceptionMode.SOM_VISION
         }
 
@@ -94,15 +50,25 @@ class PerceptionModeDecider @Inject constructor(
                 node.ocrLabel.isNullOrBlank() &&
                 uiTreePruner.cleanResourceId(node.resId) == null
         }
-        if (unlabeledClickables >= 2) {
+        val clickableTotal = screen.clickableCount.coerceAtLeast(1)
+        val unlabeledRatio = unlabeledClickables.toFloat() / clickableTotal.toFloat()
+
+        // Escalate only when a meaningful share of interactive controls lack XML labels.
+        if (unlabeledClickables >= 3 && unlabeledRatio >= 0.30f) {
             return PerceptionMode.SOM_VISION
         }
 
-        val isPredictableTextScreen = pkgLower in textHeavyPackages ||
-            screen.navigationState == ScreenNavigationState.SETTINGS_PANEL ||
-            screen.navigationState == ScreenNavigationState.PERMISSION_PROMPT ||
-            (screen.dialogKind != ScreenDialogKind.NONE && unlabeledClickables == 0)
+        val pkgLower = screen.packageName.lowercase()
+        val isMediaPicker = mediaPickerTokens.any { pkgLower.contains(it) } ||
+            (pkgLower.contains("whatsapp") && (
+                screen.navigationState == ScreenNavigationState.ATTACHMENT_SHEET ||
+                    screen.navigationState == ScreenNavigationState.SHARE_CHOOSER
+                ))
+        if (isMediaPicker && unlabeledClickables >= 2) {
+            return PerceptionMode.SOM_VISION
+        }
 
-        return if (isPredictableTextScreen) PerceptionMode.XML_ONLY else PerceptionMode.SOM_VISION
+        // Everything else with readable XML labels stays on ultra-fast XML_ONLY.
+        return PerceptionMode.XML_ONLY
     }
 }

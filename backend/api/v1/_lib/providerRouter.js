@@ -13,14 +13,14 @@ import {
 } from './intelligencePromptBuilder.js';
 
 const DEFAULT_TIMEOUTS_MS = {
-  self_hosted_gui: 6500,
-  groq: 6000,
-  gemini_vision: 9000,
-  gemini: 8000,
-  qwen_vl: 9000,
-  cloudflare: 9000,
-  openrouter: 9000,
-  nvidia: 10000,
+  self_hosted_gui: 6000,
+  groq: 5000,
+  gemini_vision: 6500,
+  gemini: 6500,
+  qwen_vl: 5500,
+  cloudflare: 7000,
+  openrouter: 6500,
+  nvidia: 7000,
 };
 
 const PER_PROVIDER_DEFAULT_CAPS = {
@@ -228,10 +228,10 @@ export function computeTaskMaxTokens(payload, providerCap, env = process.env) {
     Boolean(payload.is_completion_check) ||
     Number(payload.step) <= 1;
 
-  // Tight cap (160) for routine zero-thinking XML steps; larger cap for vision/planning/recovery.
+  // Bounded cap (320) for routine zero-thinking steps so JSON never truncates into 502 failovers.
   const baseLimit = isComplex
     ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 768, 160, 2048)
-    : parseIntEnv(env, 'MAX_TOKENS_STEP', 160, 96, 1280);
+    : parseIntEnv(env, 'MAX_TOKENS_STEP', 320, 128, 1280);
 
   return Math.min(baseLimit, providerCap);
 }
@@ -674,9 +674,10 @@ async function invokeOpenAiCompatible(
 }
 
 function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs, preferredProvider = null, isTriage = false, step = 1, perceptionMode = '') {
-  // Role-based routing:
+  // Speed-first role-based routing:
   // - Fast XML_ONLY / triage: Groq -> Gemini 3.5 Flash-Lite -> NVIDIA NIM -> OpenRouter
-  // - SOM_VISION & planning: optional Self-Hosted GUI (Step 2+) -> Gemini 3.8 Flash -> Qwen3-VL -> Gemini 3.5 Flash-Lite -> Cloudflare
+  // - Multimodal / UI steps: optional Self-Hosted GUI (Step 2+) -> Gemini 3.5 Flash-Lite FIRST
+  //   (much faster than 3.8 Flash / OpenRouter Qwen) -> Gemini Vision -> Cloudflare -> Qwen3-VL -> OpenRouter
   let baseOrder;
   const isXmlOnly = String(perceptionMode || '').toUpperCase() === 'XML_ONLY';
   if ((isTriage || isXmlOnly) && !needsMultimodal) {
@@ -684,8 +685,8 @@ function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs
   } else if (needsMultimodal) {
     const useSelfHosted = Number(step) >= 2 && Boolean(configs.self_hosted_gui?.apiKey);
     baseOrder = useSelfHosted
-      ? ['self_hosted_gui', 'gemini_vision', 'qwen_vl', 'gemini', 'cloudflare', 'openrouter', 'groq', 'nvidia']
-      : ['gemini_vision', 'qwen_vl', 'gemini', 'cloudflare', 'openrouter', 'groq', 'nvidia'];
+      ? ['self_hosted_gui', 'gemini', 'gemini_vision', 'cloudflare', 'qwen_vl', 'openrouter', 'groq', 'nvidia']
+      : ['gemini', 'gemini_vision', 'cloudflare', 'qwen_vl', 'openrouter', 'groq', 'nvidia'];
   } else {
     baseOrder = ['gemini', 'cloudflare', 'openrouter', 'groq', 'nvidia'];
   }
@@ -859,10 +860,9 @@ async function runResilientInference(
         let result;
         if (id === 'gemini' || id === 'gemini_vision') {
           const isComplexStep =
-            Boolean(payload.requiresPlanning) ||
             Boolean(payload.isLoopRecovery) ||
             Boolean(payload.is_completion_check);
-          // Disable hidden thinking on routine UI steps (including SoM vision) to cut 2-5s latency.
+          // Disable hidden thinking on Step 1 and all routine steps (XML & SoM) for instant response.
           const thinkingBudget = isComplexStep ? 128 : 0;
           result = await invokeGemini(
             cfg,
