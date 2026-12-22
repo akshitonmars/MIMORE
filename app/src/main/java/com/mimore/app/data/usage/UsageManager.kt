@@ -4,6 +4,7 @@ import com.mimore.app.data.auth.ServerReservationResult
 import com.mimore.app.data.auth.NeonAuthClient
 import com.mimore.app.data.db.LocalUsageEventDao
 import com.mimore.app.data.db.LocalUsageEventEntity
+import com.mimore.app.data.prefs.SecurePreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +25,7 @@ import javax.inject.Singleton
 class UsageManager @Inject constructor(
     private val usageDao: LocalUsageEventDao,
     private val authClient: NeonAuthClient,
+    private val securePreferences: SecurePreferences,
 ) {
     private val _serverSnapshot = MutableStateFlow<UsageSnapshot?>(null)
     val serverSnapshot: StateFlow<UsageSnapshot?> = _serverSnapshot.asStateFlow()
@@ -46,13 +48,33 @@ class UsageManager @Inject constructor(
         return UsagePolicy.limitsForPlan(_serverSnapshot.value?.plan).memoryLimitBytes
     }
 
+    suspend fun ensureUsageOwner(userId: String) {
+        val cleanOwner = userId.trim()
+        val storedOwner = securePreferences.getUsageOwnerUserId()
+        if (storedOwner != cleanOwner) {
+            usageDao.clearAll()
+            _serverSnapshot.value = null
+            activeClientRequestId = null
+            securePreferences.setUsageOwnerUserId(cleanOwner)
+        }
+    }
+
+    suspend fun resetForAccountChange(newUserId: String = "") {
+        usageDao.clearAll()
+        _serverSnapshot.value = null
+        activeClientRequestId = null
+        securePreferences.setUsageOwnerUserId(newUserId.trim())
+    }
+
     suspend fun refreshFromServer() {
+        val currentUserId = securePreferences.currentConfig().authUserId
         if (!authClient.isSignedIn) {
             _serverSnapshot.value = null
             return
         }
+        ensureUsageOwner(currentUserId)
         val res = authClient.fetchServerUsageSnapshot()
-        if (res.isSuccess) {
+        if (res.isSuccess && securePreferences.currentConfig().authUserId == currentUserId) {
             _serverSnapshot.value = res.getOrNull()
         }
     }
@@ -66,6 +88,8 @@ class UsageManager @Inject constructor(
         maxSteps: Int,
         explicitRequestId: String? = null,
     ): ReservationOutcome {
+        // Guarantee local_usage_events strictly belongs to the currently signed-in account.
+        ensureUsageOwner(securePreferences.currentConfig().authUserId)
         val requestId = explicitRequestId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis()
         val zoneId = ZoneId.systemDefault()
@@ -144,6 +168,7 @@ class UsageManager @Inject constructor(
         maxSteps: Int,
         explicitRequestId: String? = null,
     ): ReservationOutcome {
+        ensureUsageOwner(securePreferences.currentConfig().authUserId)
         val requestId = explicitRequestId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis()
         val zoneId = ZoneId.systemDefault()

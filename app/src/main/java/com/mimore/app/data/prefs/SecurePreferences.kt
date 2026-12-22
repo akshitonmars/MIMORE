@@ -325,6 +325,55 @@ class SecurePreferences @Inject constructor(
         prefs.edit().putString(KEY_AUTH_PKCE_VERIFIER, verifier).apply()
     }
 
+    fun getUsageOwnerUserId(): String = prefs.getString(KEY_USAGE_OWNER_USER_ID, "") ?: ""
+
+    fun setUsageOwnerUserId(userId: String) {
+        prefs.edit().putString(KEY_USAGE_OWNER_USER_ID, userId.trim()).apply()
+    }
+
+    fun saveUserLocalProfile(
+        userId: String,
+        displayName: String? = null,
+        username: String? = null,
+        photoUri: String? = null,
+    ) {
+        val id = userId.trim()
+        if (id.isEmpty()) return
+        val editor = prefs.edit()
+        if (displayName != null) editor.putString(KEY_PROFILE_NAME_PREFIX + id, displayName.trim())
+        if (username != null) editor.putString(KEY_PROFILE_USERNAME_PREFIX + id, username.trim())
+        if (photoUri != null) editor.putString(KEY_PROFILE_PHOTO_PREFIX + id, photoUri.trim())
+        editor.apply()
+    }
+
+    fun getUserLocalPhotoUri(userId: String): String {
+        val id = userId.trim()
+        if (id.isEmpty()) return ""
+        return prefs.getString(KEY_PROFILE_PHOTO_PREFIX + id, "") ?: ""
+    }
+
+    fun getUserLocalDisplayName(userId: String): String {
+        val id = userId.trim()
+        if (id.isEmpty()) return ""
+        return prefs.getString(KEY_PROFILE_NAME_PREFIX + id, "") ?: ""
+    }
+
+    fun getUserLocalUsername(userId: String): String {
+        val id = userId.trim()
+        if (id.isEmpty()) return ""
+        return prefs.getString(KEY_PROFILE_USERNAME_PREFIX + id, "") ?: ""
+    }
+
+    fun clearUserLocalProfile(userId: String) {
+        val id = userId.trim()
+        if (id.isEmpty()) return
+        prefs.edit()
+            .remove(KEY_PROFILE_NAME_PREFIX + id)
+            .remove(KEY_PROFILE_USERNAME_PREFIX + id)
+            .remove(KEY_PROFILE_PHOTO_PREFIX + id)
+            .apply()
+    }
+
     fun saveAuthSession(
         accessToken: String,
         refreshToken: String,
@@ -343,18 +392,52 @@ class SecurePreferences @Inject constructor(
             .remove(KEY_AUTH_PKCE_VERIFIER)
             .apply()
         updateConfig { current ->
+            val switchedAccount = current.authUserId != userId
+            val userLocalName = getUserLocalDisplayName(userId)
+            val userLocalUsername = getUserLocalUsername(userId)
+            val userLocalPhoto = getUserLocalPhotoUri(userId)
+            val resolvedName = displayName?.takeIf { it.isNotBlank() }
+                ?: userLocalName.ifBlank { if (switchedAccount) "" else current.profileDisplayName }
+            val resolvedUsername = if (switchedAccount) userLocalUsername else current.profileUsername.ifBlank { userLocalUsername }
+            // Never leak a previous account's avatar when switching accounts.
+            val resolvedPhoto = userLocalPhoto.ifBlank {
+                avatarUrl?.takeIf { it.isNotBlank() }
+                    ?: if (switchedAccount) "" else current.profilePhotoUri
+            }
+            if (resolvedName.isNotBlank() && userLocalName.isBlank()) {
+                saveUserLocalProfile(userId, displayName = resolvedName)
+            }
+            if (resolvedPhoto.isNotBlank() && userLocalPhoto.isBlank()) {
+                saveUserLocalProfile(userId, photoUri = resolvedPhoto)
+            }
             current.copy(
                 authUserId = userId,
-                profileEmail = email.ifBlank { current.profileEmail },
-                authProvider = provider.ifBlank { current.authProvider },
-                authCreatedAt = createdAt.ifBlank { current.authCreatedAt },
-                profileDisplayName = displayName?.takeIf { it.isNotBlank() } ?: current.profileDisplayName,
-                profilePhotoUri = avatarUrl?.takeIf { it.isNotBlank() } ?: current.profilePhotoUri,
+                profileEmail = if (switchedAccount) email else email.ifBlank { current.profileEmail },
+                authProvider = if (switchedAccount) provider else provider.ifBlank { current.authProvider },
+                authCreatedAt = if (switchedAccount) createdAt else createdAt.ifBlank { current.authCreatedAt },
+                profileDisplayName = resolvedName,
+                profileUsername = resolvedUsername,
+                profilePhotoUri = resolvedPhoto,
+                proWaitlistJoined = if (switchedAccount) false else current.proWaitlistJoined,
+                proWaitlistStatus = if (switchedAccount) "" else current.proWaitlistStatus,
+                proWaitlistJoinedAt = if (switchedAccount) "" else current.proWaitlistJoinedAt,
             )
         }
     }
 
     fun clearAuthSession() {
+        val previousUserId = currentConfig().authUserId
+        if (previousUserId.isNotBlank()) {
+            // Preserve the departing user's own local photo/info under their userId
+            // so switching back later restores it cleanly without leaking to other accounts.
+            val cur = currentConfig()
+            saveUserLocalProfile(
+                userId = previousUserId,
+                displayName = cur.profileDisplayName,
+                username = cur.profileUsername,
+                photoUri = cur.profilePhotoUri,
+            )
+        }
         prefs.edit()
             .remove(KEY_AUTH_ACCESS_TOKEN)
             .remove(KEY_AUTH_REFRESH_TOKEN)
@@ -367,6 +450,9 @@ class SecurePreferences @Inject constructor(
                 authProvider = "",
                 authCreatedAt = "",
                 profileEmail = "",
+                profileDisplayName = "",
+                profileUsername = "",
+                profilePhotoUri = "",
                 proWaitlistJoined = false,
                 proWaitlistStatus = "",
                 proWaitlistJoinedAt = "",
@@ -559,5 +645,9 @@ class SecurePreferences @Inject constructor(
         private const val KEY_PRO_WAITLIST_JOINED = "pro_waitlist_joined"
         private const val KEY_PRO_WAITLIST_STATUS = "pro_waitlist_status"
         private const val KEY_PRO_WAITLIST_JOINED_AT = "pro_waitlist_joined_at"
+        private const val KEY_USAGE_OWNER_USER_ID = "usage_owner_user_id"
+        private const val KEY_PROFILE_NAME_PREFIX = "profile_name_uid_"
+        private const val KEY_PROFILE_USERNAME_PREFIX = "profile_username_uid_"
+        private const val KEY_PROFILE_PHOTO_PREFIX = "profile_photo_uid_"
     }
 }

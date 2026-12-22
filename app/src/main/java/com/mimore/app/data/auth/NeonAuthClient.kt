@@ -160,8 +160,10 @@ class NeonAuthClient @Inject constructor(
                 }
                 Result.success(persistFirebaseUser(user, "firebase_email"))
             } catch (error: Exception) {
+                val deletedUserId = securePreferences.currentConfig().authUserId
                 firebaseAuth.signOut()
                 securePreferences.clearAuthSession()
+                securePreferences.clearUserLocalProfile(deletedUserId)
                 Result.failure(IllegalStateException(firebaseError(error, "Sign in failed."), error))
             }
         }
@@ -292,14 +294,30 @@ class NeonAuthClient @Inject constructor(
                     plan = profile?.plan ?: "free",
                     createdAt = profile?.createdAt ?: parsed.user?.createdAt.orEmpty(),
                 )
-                securePreferences.updateConfig {
-                    it.copy(
-                        profileDisplayName = user.displayName.ifBlank { it.profileDisplayName },
-                        profileUsername = user.username.ifBlank { it.profileUsername },
-                        profileEmail = user.email.ifBlank { it.profileEmail },
-                        profilePhotoUri = user.avatarUrl.ifBlank { it.profilePhotoUri },
-                        authProvider = user.authProvider.ifBlank { it.authProvider },
-                        authCreatedAt = user.createdAt.ifBlank { it.authCreatedAt },
+                securePreferences.updateConfig { cur ->
+                    val targetUserId = user.id.ifBlank { cur.authUserId }
+                    val localPhoto = securePreferences.getUserLocalPhotoUri(targetUserId)
+                    val localName = securePreferences.getUserLocalDisplayName(targetUserId)
+                    val localUsername = securePreferences.getUserLocalUsername(targetUserId)
+                    val resolvedName = user.displayName.ifBlank { localName }
+                    val resolvedUsername = user.username.ifBlank { localUsername }
+                    val resolvedPhoto = localPhoto.ifBlank { user.avatarUrl }
+                    if (user.displayName.isNotBlank() && localName.isBlank()) {
+                        securePreferences.saveUserLocalProfile(targetUserId, displayName = user.displayName)
+                    }
+                    if (user.username.isNotBlank() && localUsername.isBlank()) {
+                        securePreferences.saveUserLocalProfile(targetUserId, username = user.username)
+                    }
+                    if (user.avatarUrl.isNotBlank() && localPhoto.isBlank()) {
+                        securePreferences.saveUserLocalProfile(targetUserId, photoUri = user.avatarUrl)
+                    }
+                    cur.copy(
+                        profileDisplayName = resolvedName,
+                        profileUsername = resolvedUsername,
+                        profileEmail = user.email.ifBlank { cur.profileEmail },
+                        profilePhotoUri = resolvedPhoto,
+                        authProvider = user.authProvider.ifBlank { cur.authProvider },
+                        authCreatedAt = user.createdAt.ifBlank { cur.authCreatedAt },
                     )
                 }
                 user
@@ -315,7 +333,16 @@ class NeonAuthClient @Inject constructor(
         notificationsEnabled: Boolean? = null,
         onboardingCompleted: Boolean? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        // Always persist locally immediately
+        // Always persist locally immediately (scoped to the active account userId)
+        val activeUserId = securePreferences.currentConfig().authUserId
+        if (activeUserId.isNotBlank()) {
+            securePreferences.saveUserLocalProfile(
+                userId = activeUserId,
+                displayName = displayName,
+                username = username,
+                photoUri = avatarUrl,
+            )
+        }
         securePreferences.updateConfig { cur ->
             cur.copy(
                 profileDisplayName = displayName?.trim() ?: cur.profileDisplayName,
@@ -373,8 +400,10 @@ class NeonAuthClient @Inject constructor(
                 if (!resp.isSuccessful) {
                     throw IllegalStateException(parseAuthError(body, "Account deletion failed (${resp.code})"))
                 }
+                val deletedUserId = securePreferences.currentConfig().authUserId
                 firebaseAuth.signOut()
                 securePreferences.clearAuthSession()
+                securePreferences.clearUserLocalProfile(deletedUserId)
             }
         }
     }

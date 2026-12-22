@@ -360,7 +360,11 @@ class MimoreMainViewModel @Inject constructor(
             _authUiState.value = _authUiState.value.copy(loading = true, errorMessage = null, infoMessage = null)
             val res = authClient.signInWithEmail(email, password)
             res.fold(
-                onSuccess = {
+                onSuccess = { profile ->
+                    _usageLimitNotice.value = null
+                    lastGoalSubmitKey = ""
+                    lastGoalSubmitMs = 0L
+                    usageManager.resetForAccountChange(profile.id)
                     _authUiState.value = _authUiState.value.copy(loading = false, infoMessage = "Signed in.")
                     authClient.fetchAccountProfile()
                     usageManager.refreshFromServer()
@@ -384,6 +388,10 @@ class MimoreMainViewModel @Inject constructor(
             res.fold(
                 onSuccess = { user ->
                     if (user != null) {
+                        _usageLimitNotice.value = null
+                        lastGoalSubmitKey = ""
+                        lastGoalSubmitMs = 0L
+                        usageManager.resetForAccountChange(user.id)
                         _authUiState.value = _authUiState.value.copy(loading = false, infoMessage = "Account created.")
                         authClient.fetchAccountProfile()
                         usageManager.refreshFromServer()
@@ -484,6 +492,10 @@ class MimoreMainViewModel @Inject constructor(
             _authUiState.value = _authUiState.value.copy(profileSaving = true, profileError = null, profileMessage = null)
             val uploadedRes = authClient.uploadAvatar(uri)
             val finalUri = uploadedRes.getOrElse { uri.toString() }
+            val activeUserId = securePreferences.currentConfig().authUserId
+            if (activeUserId.isNotBlank()) {
+                securePreferences.saveUserLocalProfile(activeUserId, photoUri = finalUri)
+            }
             securePreferences.updateConfig { it.copy(profilePhotoUri = finalUri) }
             if (authClient.isSignedIn && (finalUri.startsWith("http://") || finalUri.startsWith("https://"))) {
                 authClient.updateProfile(avatarUrl = finalUri)
@@ -504,8 +516,11 @@ class MimoreMainViewModel @Inject constructor(
 
     fun signOut(onDone: () -> Unit = {}) {
         viewModelScope.launch {
+            _usageLimitNotice.value = null
+            lastGoalSubmitKey = ""
+            lastGoalSubmitMs = 0L
             authClient.signOut()
-            usageManager.refreshFromServer()
+            usageManager.resetForAccountChange("")
             _authUiState.value = AuthUiState(infoMessage = "Signed out.")
             onDone()
         }
