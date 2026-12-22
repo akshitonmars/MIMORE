@@ -59,6 +59,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -169,7 +172,11 @@ fun SettingsScreen(
     }
 
     if (showDebugBenchmark) {
+        val clipboardManager = LocalClipboardManager.current
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var expandedTaskId by remember { mutableStateOf<Long?>(null) }
+        var copiedNotice by remember { mutableStateOf<String?>(null) }
+        val appVersionLabel = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
         ModalBottomSheet(
             onDismissRequest = { showDebugBenchmark = false },
             sheetState = sheetState,
@@ -183,14 +190,55 @@ fun SettingsScreen(
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Debug Benchmark",
+                        fontFamily = NewsreaderFontFamily,
+                        fontSize = 22.sp,
+                        color = p.primaryText,
+                    )
+                    if (recentTelemetry.isNotEmpty()) {
+                        Surface(
+                            color = p.accentSubtle,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.8.dp, p.accent.copy(alpha = 0.3f)),
+                            modifier = Modifier.clickable {
+                                val fullText = recentTelemetry.joinToString("\n\n") {
+                                    it.formatDebugReport(appVersionLabel)
+                                }
+                                clipboardManager.setText(AnnotatedString(fullText))
+                                copiedNotice = "Copied all ${recentTelemetry.size} debug logs"
+                            },
+                        ) {
+                            Text(
+                                text = "Copy all",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = p.accent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+                copiedNotice?.let { msg ->
+                    Surface(
+                        color = p.success.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = p.success,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
                 Text(
-                    text = "Debug Benchmark",
-                    fontFamily = NewsreaderFontFamily,
-                    fontSize = 22.sp,
-                    color = p.primaryText,
-                )
-                Text(
-                    text = "Override perception mode for side-by-side testing. Telemetry stores metadata only (no screenshots, prompts, or PII).",
+                    text = "Tap any run card to expand full step traces, model thinking, HTTP attempts, and failover chains. Stored in memory on-device only.",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.secondaryText,
                 )
@@ -237,22 +285,61 @@ fun SettingsScreen(
                         color = p.mutedText,
                     )
                 } else {
-                    recentTelemetry.take(10).forEach { run ->
+                    recentTelemetry.take(15).forEach { run ->
+                        val isExpanded = expandedTaskId == run.taskId
                         Surface(
                             color = p.secondaryBackground,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(0.6.dp, p.hairline),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    expandedTaskId = if (isExpanded) null else run.taskId
+                                },
                         ) {
                             Column(
                                 modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(
-                                    text = "#${run.taskId % 10000} · ${run.perceptionMode} · ${run.outcome}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = p.primaryText,
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "#${run.taskId % 10000} · ${run.perceptionMode} · ${run.outcome}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = p.primaryText,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Surface(
+                                        color = p.elevatedSurface,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(0.6.dp, p.hairline),
+                                        modifier = Modifier.clickable {
+                                            clipboardManager.setText(
+                                                AnnotatedString(run.formatDebugReport(appVersionLabel)),
+                                            )
+                                            copiedNotice = "Copied full log for #${run.taskId % 10000}"
+                                        },
+                                    ) {
+                                        Text(
+                                            text = "Copy log",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = p.accent,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                                if (run.goal.isNotBlank()) {
+                                    Text(
+                                        text = run.goal,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = p.primaryText,
+                                        maxLines = if (isExpanded) 4 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 Text(
                                     text = "${run.providerUsed} · ${run.stepCount} steps · avg ${run.avgStepMs}ms · total ${run.totalMs}ms · loops ${run.loopGuardTriggers}",
                                     style = MaterialTheme.typography.labelSmall,
@@ -264,6 +351,25 @@ fun SettingsScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = p.warning,
                                     )
+                                }
+                                if (isExpanded) {
+                                    Surface(
+                                        color = p.elevatedSurface,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(0.6.dp, p.hairline),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = run.formatDebugReport(appVersionLabel),
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp,
+                                            lineHeight = 14.sp,
+                                            color = p.primaryText,
+                                            modifier = Modifier.padding(8.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -295,7 +401,11 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { onClearTelemetry() },
+                            .clickable {
+                                expandedTaskId = null
+                                copiedNotice = null
+                                onClearTelemetry()
+                            },
                     ) {
                         Text(
                             text = "Clear logs",

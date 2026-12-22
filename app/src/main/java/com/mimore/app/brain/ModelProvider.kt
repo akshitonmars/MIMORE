@@ -1,6 +1,7 @@
 package com.mimore.app.brain
 
 import com.mimore.app.intelligence.retrieval.IntelligencePromptContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.io.InputStream
@@ -31,11 +32,32 @@ data class ModelRequest(
     val hasScreenshot: Boolean get() = screenshotJpegBytes != null && screenshotJpegBytes.isNotEmpty()
 }
 
+@Serializable
+data class ProviderAttemptTelemetry(
+    val provider: String = "",
+    val model: String = "",
+    val attempt: Int = 0,
+    val ok: Boolean = false,
+    val status: Int? = null,
+    val permanent: Boolean = false,
+    val latencyMs: Long = 0L,
+    val maxTokens: Int = 0,
+    val error: String = "",
+)
+
+@Serializable
+data class BackendStepTelemetry(
+    val latencyMs: Long = 0L,
+    val maxTokens: Int = 0,
+    val attempts: List<ProviderAttemptTelemetry> = emptyList(),
+)
+
 data class RoutedModelResult(
     val decision: AgentDecision,
     val providerUsed: String,
     val escalatedToVision: Boolean,
     val failoverReason: String? = null,
+    val stepTelemetry: BackendStepTelemetry? = null,
 )
 
 sealed class ProviderException(

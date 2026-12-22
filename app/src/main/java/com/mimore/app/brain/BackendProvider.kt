@@ -227,6 +227,7 @@ class BackendProvider @Inject constructor(
                         providerUsed = parsed.providerUsed.ifBlank { providerName },
                         escalatedToVision = parsed.escalatedToVision,
                         failoverReason = parsed.failoverReason,
+                        stepTelemetry = parsed.telemetry,
                     )
                 }
                 429 -> throw ProviderException.RateLimited(providerName, 429, "Backend rate limited (429)")
@@ -532,6 +533,7 @@ class BackendProvider @Inject constructor(
         val spokenAck: String = "",
         @SerialName("spoken_result")
         val spokenResult: String = "",
+        val telemetry: BackendStepTelemetry? = null,
     )
 
     @Serializable

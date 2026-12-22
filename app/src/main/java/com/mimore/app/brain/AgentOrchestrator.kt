@@ -167,6 +167,8 @@ class AgentOrchestrator @Inject constructor(
         val taskId = taskLogSink.startTask(goal)
         val runStartedMs = System.currentTimeMillis()
         val stepDurationsMs = mutableListOf<Long>()
+        val debugSteps = mutableListOf<StepDebugTrace>()
+        var activeDebugStepIdx: Int = -1
         var lastProviderUsed = "Tier0"
         var lastFailoverReason = ""
         var lastPerceptionModeUsed = PerceptionMode.XML_ONLY.wireValue
@@ -191,6 +193,9 @@ class AgentOrchestrator @Inject constructor(
                     loopGuardTriggers = tracker.loopGuardTriggerCount,
                     outcome = runOutcome,
                     failoverReason = lastFailoverReason,
+                    goal = piiRedactor.redactText(goal).take(160),
+                    forcedModeOverride = runTelemetryCollector.forcedPerceptionModeOverride,
+                    steps = debugSteps.toList(),
                 ),
             )
         }
@@ -271,6 +276,18 @@ class AgentOrchestrator @Inject constructor(
                         taskLogSink.finishTask(taskId, "COMPLETED", shortcutOutcome.detail)
                         lastPerceptionModeUsed = "TIER0"
                         lastProviderUsed = "Tier0-Intent"
+                        debugSteps += StepDebugTrace(
+                            step = 0,
+                            stepMs = (System.currentTimeMillis() - runStartedMs).coerceAtLeast(1L),
+                            perceptionMode = "TIER0",
+                            providerUsed = "Tier0-Intent",
+                            actionSignature = "intent_shortcut",
+                            shortLabel = shortcutOutcome.detail.take(40),
+                            thought = "Native Android OS shortcut resolved with 0 LLM calls",
+                            executionDetail = shortcutOutcome.detail,
+                            verificationStatus = "VERIFIED",
+                            verificationSummary = shortcutOutcome.detail,
+                        )
                         emitTelemetryOnce("COMPLETED")
                         return
                     }
@@ -434,6 +451,12 @@ class AgentOrchestrator @Inject constructor(
                         verification = verification,
                     )
                     lastActionSummary = "${prev.decision.actionType.name}: ${verification.summary}"
+                    if (activeDebugStepIdx in debugSteps.indices && debugSteps[activeDebugStepIdx].step == prev.step) {
+                        debugSteps[activeDebugStepIdx] = debugSteps[activeDebugStepIdx].copy(
+                            verificationStatus = verification.status.name,
+                            verificationSummary = verification.summary,
+                        )
+                    }
                     if (goalContract.isCartTask &&
                         prev.targetNode?.semanticRole == UiSemanticRole.ADD_TO_CART.wireValue
                     ) {
@@ -600,6 +623,16 @@ class AgentOrchestrator @Inject constructor(
                 var decision: AgentDecision
                 var providerUsed: String
                 var latestModelRequest: ModelRequest? = null
+                var stepDebugEntry = StepDebugTrace(
+                    step = step,
+                    packageName = screen.packageName,
+                    navState = screen.navigationState.wireValue,
+                    nodeCount = screen.nodes.size,
+                    clickableCount = screen.clickableCount,
+                    ocrEnrichedCount = screen.ocrEnrichedCount,
+                    estimatedTokens = screen.estimatedTokens,
+                    blockedActions = blockedForScreen,
+                )
 
                 if (macroDecision != null) {
                     profiler?.recordFastPathHit()
@@ -607,6 +640,10 @@ class AgentOrchestrator @Inject constructor(
                     providerUsed = "MacroCache-Local"
                     lastPerceptionModeUsed = "MACRO"
                     lastProviderUsed = providerUsed
+                    stepDebugEntry = stepDebugEntry.copy(
+                        perceptionMode = "MACRO",
+                        providerUsed = providerUsed,
+                    )
                     activeMacroIdx++
                     if (activeMacroIdx == activeMacro?.steps?.size) {
                         val hitId = activeMacro?.id
@@ -619,6 +656,10 @@ class AgentOrchestrator @Inject constructor(
                     decision = fastDecision.decision
                     providerUsed = "FastPath-Local"
                     lastProviderUsed = providerUsed
+                    stepDebugEntry = stepDebugEntry.copy(
+                        perceptionMode = "FAST_PATH",
+                        providerUsed = providerUsed,
+                    )
                 } else {
                     val forcedMode = runTelemetryCollector?.forcedPerceptionModeOverride?.let { raw ->
                         runCatching { PerceptionMode.valueOf(raw) }.getOrNull()
@@ -712,9 +753,21 @@ class AgentOrchestrator @Inject constructor(
                     latestModelRequest = request
 
                     val routedResult = inferenceGateway.routeAndInfer(request)
-                    stepDurationsMs += (System.currentTimeMillis() - inferStartedMs).coerceAtLeast(1L)
+                    val measuredStepMs = (System.currentTimeMillis() - inferStartedMs).coerceAtLeast(1L)
+                    stepDurationsMs += measuredStepMs
                     if (routedResult.isFailure) {
                         val errMsg = routedResult.exceptionOrNull()?.message ?: "Backend request failed"
+                        debugSteps += stepDebugEntry.copy(
+                            stepMs = measuredStepMs,
+                            perceptionMode = perceptionMode.wireValue,
+                            ocrEnrichedCount = screen.ocrEnrichedCount,
+                            screenshotBytes = screenshotBytes?.size ?: 0,
+                            estimatedTokens = screen.estimatedTokens,
+                            providerUsed = "ERROR",
+                            failoverReason = errMsg.take(240),
+                            executionDetail = "Backend call failed: $errMsg",
+                        )
+                        lastFailoverReason = errMsg.take(140)
                         lastInterruptedContext = tempContext.copy(interrupted = true, updatedAtMs = System.currentTimeMillis())
                         learningScope.launch {
                             runCatching {
@@ -741,6 +794,20 @@ class AgentOrchestrator @Inject constructor(
                     if (!modelResult.failoverReason.isNullOrBlank()) {
                         lastFailoverReason = modelResult.failoverReason.take(140)
                     }
+                    stepDebugEntry = stepDebugEntry.copy(
+                        stepMs = measuredStepMs,
+                        perceptionMode = perceptionMode.wireValue,
+                        nodeCount = screen.nodes.size,
+                        clickableCount = screen.clickableCount,
+                        ocrEnrichedCount = screen.ocrEnrichedCount,
+                        screenshotBytes = screenshotBytes?.size ?: 0,
+                        estimatedTokens = screen.estimatedTokens,
+                        providerUsed = modelResult.providerUsed,
+                        failoverReason = modelResult.failoverReason.orEmpty(),
+                        backendLatencyMs = modelResult.stepTelemetry?.latencyMs ?: 0L,
+                        backendMaxTokens = modelResult.stepTelemetry?.maxTokens ?: 0,
+                        backendAttempts = modelResult.stepTelemetry?.attempts.orEmpty(),
+                    )
                 }
 
                 // A planner's DONE is a claim, not proof. Refresh the screen and ask
@@ -811,6 +878,13 @@ class AgentOrchestrator @Inject constructor(
                 // Loop-prevention safeguard before execution
                 when (val loopEval = tracker.evaluateProposedAction(screen, decision, safeGoal)) {
                     is LoopDecision.GracefulStop -> {
+                        debugSteps += stepDebugEntry.copy(
+                            actionSignature = ExecutionStateTracker.buildActionSignature(decision),
+                            shortLabel = decision.shortLabel,
+                            thought = decision.thought,
+                            expectedOutcome = decision.expectedOutcome,
+                            loopGuardNote = "STOP: ${loopEval.reason}",
+                        )
                         learningScope.launch {
                             runCatching {
                                 learningEngine.learnFromUserOverrideOrFailure(
@@ -830,6 +904,7 @@ class AgentOrchestrator @Inject constructor(
                     }
                     is LoopDecision.ForceRecovery -> {
                         if (loopEval.fallbackAction != null) {
+                            stepDebugEntry = stepDebugEntry.copy(loopGuardNote = "RECOVER: ${loopEval.reason}")
                             decision = loopEval.fallbackAction
                         } else {
                             val recoverMsg = "Stopped gracefully: repeated stalled action on $activeAppLabel."
@@ -953,6 +1028,14 @@ class AgentOrchestrator @Inject constructor(
                     expectedScreenHash = screen.screenHash,
                     stepSettleMs = stepSettleMs,
                 )
+                debugSteps += stepDebugEntry.copy(
+                    actionSignature = ExecutionStateTracker.buildActionSignature(decision),
+                    shortLabel = decision.shortLabel.ifBlank { buildFallbackStepLabel(decision, targetNode) },
+                    thought = decision.thought,
+                    expectedOutcome = decision.expectedOutcome,
+                    executionDetail = execution.detail + if (execution.isStaleTarget) " [STALE]" else "",
+                )
+                activeDebugStepIdx = debugSteps.lastIndex
                 if (execution.isStaleTarget) {
                     val staleStop = tracker.recordStaleReobserve()
                     if (staleStop is LoopDecision.GracefulStop) {
