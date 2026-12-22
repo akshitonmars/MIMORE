@@ -129,11 +129,12 @@ export function computeTaskMaxTokens(payload, providerCap, env = process.env) {
     Boolean(payload.requiresPlanning) ||
     Boolean(payload.screenshotBase64) ||
     Boolean(payload.isLoopRecovery) ||
+    Boolean(payload.is_completion_check) ||
     Number(payload.step) <= 1;
 
   const baseLimit = isComplex
     ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 900, 256, 2048)
-    : parseIntEnv(env, 'MAX_TOKENS_STEP', 512, 192, 1280);
+    : parseIntEnv(env, 'MAX_TOKENS_STEP', 384, 192, 1280);
 
   return Math.min(baseLimit, providerCap);
 }
@@ -413,7 +414,7 @@ async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxTokens, timeoutMs, fetchImpl, parser) {
+async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxTokens, timeoutMs, fetchImpl, parser, thinkingBudget = null) {
   const parts = [{ text: prompt }];
   if (screenshotBase64) {
     parts.push({
@@ -421,23 +422,40 @@ async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxToke
     });
   }
 
-  const response = await fetchImpl(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(timeoutMs),
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts }],
-        generationConfig: {
-          temperature: 0.1,
-          maxOutputTokens: maxTokens,
-          responseMimeType: 'application/json',
-        },
-      }),
-    },
-  );
+  const supportsThinkingConfig = /2\.5|3\.|flash|pro/i.test(cfg.model);
+  const sendRequest = async (includeThinking) => {
+    const generationConfig = {
+      temperature: 0.1,
+      maxOutputTokens: maxTokens,
+      responseMimeType: 'application/json',
+    };
+    if (includeThinking && supportsThinkingConfig && thinkingBudget !== null) {
+      generationConfig.thinkingConfig = { thinkingBudget };
+    }
+    return fetchImpl(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts }],
+          generationConfig,
+        }),
+      },
+    );
+  };
+
+  let response = await sendRequest(true);
+  if (!response.ok && response.status === 400 && supportsThinkingConfig && thinkingBudget !== null) {
+    const errText = await response.text();
+    if (/thinking/i.test(errText)) {
+      response = await sendRequest(false);
+    } else {
+      throw classifyHttpFailure(cfg.label, response.status, errText, response.headers?.get?.('retry-after'));
+    }
+  }
 
   if (!response.ok) {
     const errText = await response.text();
@@ -534,10 +552,13 @@ async function invokeOpenAiCompatible(
   };
 }
 
-function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs, preferredProvider = null) {
-  const baseOrder = needsMultimodal
-    ? ['gemini', 'cloudflare', 'openrouter', 'groq', 'nvidia']
-    : ['groq', 'cloudflare', 'openrouter', 'gemini', 'nvidia'];
+function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs, preferredProvider = null, isTriage = false) {
+  // Keep strong vision-capable Gemini first across ALL UI step calls so mid-task
+  // steps stop dropping to weaker text-only reasoning models that misread node_ids.
+  // Use ultra-fast Groq first only for lightweight text-only intent triage.
+  const baseOrder = isTriage && !needsMultimodal
+    ? ['groq', 'cloudflare', 'openrouter', 'gemini', 'nvidia']
+    : ['gemini', 'cloudflare', 'openrouter', 'groq', 'nvidia'];
 
   const configured = baseOrder.filter((id) => Boolean(configs[id]?.apiKey));
   let healthyOrDegraded = configured.filter((id) => healthRegistry.isAvailable(id, nowMs));
@@ -616,7 +637,7 @@ export async function planIntentAndTier(payload, opts = {}) {
     false,
     parser,
     'plan',
-    opts,
+    { ...opts, isTriage: true },
   );
 }
 
@@ -635,6 +656,7 @@ async function runResilientInference(
     sleepImpl = sleep,
     logger = (entry) => console.log(JSON.stringify(entry)),
     nowFn = () => Date.now(),
+    isTriage = false,
   } = {},
 ) {
   const startedAtMs = nowFn();
@@ -645,6 +667,7 @@ async function runResilientInference(
     healthRegistry,
     startedAtMs,
     payload.preferred_provider,
+    isTriage,
   );
   if (orderedIds.length === 0) {
     return {
@@ -678,7 +701,24 @@ async function runResilientInference(
       try {
         let result;
         if (id === 'gemini') {
-          result = await invokeGemini(cfg, systemPrompt, prompt, screenshot, maxTokens, callTimeoutMs, fetchImpl, parser);
+          const isComplexStep =
+            Boolean(payload.requiresPlanning) ||
+            Boolean(payload.isLoopRecovery) ||
+            Boolean(payload.is_completion_check) ||
+            Boolean(screenshot);
+          // Disable hidden thinking on routine UI steps to cut 2-5s latency and wasted output tokens.
+          const thinkingBudget = isComplexStep ? 256 : 0;
+          result = await invokeGemini(
+            cfg,
+            systemPrompt,
+            prompt,
+            screenshot,
+            maxTokens,
+            callTimeoutMs,
+            fetchImpl,
+            parser,
+            thinkingBudget,
+          );
         } else if (id === 'groq') {
           const isGptOss = cfg.model.toLowerCase().includes('gpt-oss');
           const groqMaxTokens = isGptOss ? Math.max(maxTokens, 900) : maxTokens;

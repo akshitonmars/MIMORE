@@ -39,6 +39,13 @@ class MimoreAccessibilityService : AccessibilityService() {
             event?.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let(::add)
         }
         accessibilityBridge.onForegroundPackageChanged(pkg, signals)
+        val eventType = event?.eventType ?: 0
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        ) {
+            accessibilityBridge.notifyUiEvent()
+        }
     }
 
     override fun onInterrupt() {

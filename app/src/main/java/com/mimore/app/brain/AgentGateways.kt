@@ -13,6 +13,15 @@ interface ScreenPerceptionGateway {
     suspend fun captureCompressedScreenshot(): ByteArray?
     fun unavailableReason(): PerceptionUnavailableReason = PerceptionUnavailableReason.NONE
 
+    suspend fun awaitUiTransition(
+        maxWaitMs: Long,
+        minWaitMs: Long = 90L,
+    ) {
+        if (maxWaitMs > 0L) {
+            kotlinx.coroutines.delay(maxWaitMs)
+        }
+    }
+
     suspend fun captureScreenSettled(
         maxAttempts: Int = 3,
         retryDelayMs: Long = 160L,
@@ -60,6 +69,7 @@ interface Tier0Gateway {
     suspend fun openWebsite(url: String): Tier0ActionOutcome = Tier0ActionOutcome(false, "Website navigation is unavailable")
     suspend fun openSettings(target: String): Tier0ActionOutcome
     suspend fun shareLocalFile(keywordOrPath: String, targetPackage: String?, caption: String?): Tier0ActionOutcome
+    suspend fun tryNativeShortcut(goal: String): Tier0ActionOutcome? = null
 }
 
 /**

@@ -210,6 +210,28 @@ class AgentOrchestrator @Inject constructor(
 
         try {
             if (resumeContext == null) {
+                // Phase 2: zero-LLM native Android Intent fast paths (dial, timer, alarm, YouTube search, Maps, Settings)
+                val shortcutOutcome = tier0Gateway.tryNativeShortcut(goal)
+                if (shortcutOutcome != null) {
+                    if (shortcutOutcome.success) {
+                        profiler?.recordFastPathHit()
+                        lastInterruptedContext = null
+                        updateState(
+                            AgentRuntimeState.Completed(
+                                taskId = taskId,
+                                goal = goal,
+                                summary = shortcutOutcome.detail,
+                                spokenSummary = shortcutOutcome.detail,
+                            ),
+                        )
+                        taskLogSink.recordStep(taskId, 0, "", shortcutOutcome.detail.take(40),
+                            "Native OS shortcut", "intent_shortcut", shortcutOutcome.detail, "Tier0-Intent")
+                        taskLogSink.finishTask(taskId, "COMPLETED", shortcutOutcome.detail)
+                        return
+                    }
+                    lastActionSummary = shortcutOutcome.detail
+                }
+
                 val initialScreen = (perceptionGateway.captureScreen() as? PerceptionState.Ready)?.screen
                 if (initialScreen != null && goalContract.isDestinationSatisfied(initialScreen, tempContext.targetPackage)) {
                     val label = goalContract.destinationLabel.ifBlank { shortAppLabel(initialScreen.packageName) }
@@ -491,7 +513,7 @@ class AgentOrchestrator @Inject constructor(
                         lastActionSummary,
                         "Tier0-Reflex",
                     )
-                    if (stepSettleMs > 0L) delay(stepSettleMs)
+                    if (stepSettleMs > 0L) perceptionGateway.awaitUiTransition(stepSettleMs)
                     continue
                 }
 
@@ -519,7 +541,12 @@ class AgentOrchestrator @Inject constructor(
                     decision = fastDecision.decision
                     providerUsed = "FastPath-Local"
                 } else {
-                    val needsScreenshot = screen.isEmptyOrUnclickable || tracker.isInStallOrLoop
+                    val unlabeledClickables = screen.nodes.count {
+                        it.clickable && it.enabled && it.text.isNullOrBlank() && it.desc.isNullOrBlank() && it.hint.isNullOrBlank()
+                    }
+                    val hasAmbiguousIcons = unlabeledClickables >= 3 &&
+                        unlabeledClickables.toFloat() / screen.clickableCount.coerceAtLeast(1) >= 0.35f
+                    val needsScreenshot = screen.isEmptyOrUnclickable || tracker.isInStallOrLoop || hasAmbiguousIcons
                     val screenshotBytes = if (needsScreenshot) {
                         perceptionGateway.captureCompressedScreenshot()
                     } else {
@@ -991,7 +1018,7 @@ class AgentOrchestrator @Inject constructor(
                         stepLabel = stepLabel,
                     )
                     if (stepSettleMs > 0L) {
-                        delay(stepSettleMs)
+                        perceptionGateway.awaitUiTransition(stepSettleMs)
                     }
                 }
             }

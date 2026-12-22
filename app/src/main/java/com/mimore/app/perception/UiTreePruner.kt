@@ -144,9 +144,17 @@ class UiTreePruner @Inject constructor(
                 }
             }.joinToString(",")
 
-            val textSnippet = candidate.raw.text?.normalizeWhitespace(MAX_TEXT_LEN)
-            val descSnippet = candidate.raw.contentDescription?.normalizeWhitespace(MAX_DESC_LEN)
+            val directText = candidate.raw.text?.normalizeWhitespace(MAX_TEXT_LEN)
+            val directDesc = candidate.raw.contentDescription?.normalizeWhitespace(MAX_DESC_LEN)
             val hintSnippet = candidate.raw.hintText?.normalizeWhitespace(MAX_HINT_LEN)
+            // Harvest a concise label from visible child nodes when a clickable container is unlabeled
+            val harvestedLabel = if (candidate.raw.isClickable && directText.isNullOrBlank() && directDesc.isNullOrBlank() && hintSnippet.isNullOrBlank()) {
+                extractChildLabel(candidate.raw, maxDepth = 2)?.normalizeWhitespace(MAX_DESC_LEN)
+            } else {
+                null
+            }
+            val textSnippet = directText
+            val descSnippet = directDesc?.takeIf { it != textSnippet } ?: harvestedLabel
             val shortResId = candidate.raw.viewIdResourceName
                 ?.substringAfterLast("/")
                 ?.takeIf { it.isNotBlank() && it.length <= 28 }
@@ -274,6 +282,27 @@ class UiTreePruner @Inject constructor(
             raw == "TextInputEditText" -> "EditText"
             else -> raw
         }
+    }
+
+    private fun extractChildLabel(node: RawUiNode, maxDepth: Int): String? {
+        if (maxDepth <= 0) return null
+        val collected = mutableListOf<String>()
+        fun walk(current: RawUiNode, depth: Int) {
+            if (depth > maxDepth || collected.size >= 2) return
+            for (child in current.children) {
+                if (!child.isVisibleToUser || child.isClickable) continue
+                val label = child.text?.takeIf { it.isNotBlank() }
+                    ?: child.contentDescription?.takeIf { it.isNotBlank() }
+                if (label != null) {
+                    collected += label.trim()
+                    if (collected.size >= 2) return
+                } else {
+                    walk(child, depth + 1)
+                }
+            }
+        }
+        walk(node, 1)
+        return collected.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
 
     private fun String.normalizeWhitespace(maxLen: Int): String {

@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.AlarmClock
 import android.provider.Settings
 import com.mimore.app.perception.MimoreAccessibilityService
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -82,7 +83,7 @@ class IntentExecutor @Inject constructor(
         val action = when (target.trim().lowercase()) {
             "wifi", "wi-fi", "internet" -> Settings.ACTION_WIFI_SETTINGS
             "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
-            "display", "brightness" -> Settings.ACTION_DISPLAY_SETTINGS
+            "display", "brightness", "dark mode" -> Settings.ACTION_DISPLAY_SETTINGS
             "sound", "volume" -> Settings.ACTION_SOUND_SETTINGS
             "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
             "notifications" -> Settings.ACTION_APP_NOTIFICATION_SETTINGS
@@ -90,6 +91,8 @@ class IntentExecutor @Inject constructor(
             "apps", "applications" -> Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS
             "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
             "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "airplane", "hotspot", "network", "data" -> Settings.ACTION_WIRELESS_SETTINGS
+            "developer", "developer options" -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
         val intent = Intent(action).apply {
@@ -128,6 +131,78 @@ class IntentExecutor @Inject constructor(
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+    }
+
+    fun dialNumber(phoneNumber: String): Boolean {
+        val cleaned = phoneNumber.replace(Regex("""[^\d+*#]"""), "")
+        if (cleaned.length < 3) return false
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleaned")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun setTimer(seconds: Int, label: String = "Timer"): Boolean {
+        if (seconds <= 0) return false
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun setAlarm(hour24: Int, minute: Int, label: String = "Alarm"): Boolean {
+        if (hour24 !in 0..23 || minute !in 0..59) return false
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour24)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun searchYouTube(query: String): Boolean {
+        val encoded = Uri.encode(query.trim())
+        if (encoded.isBlank()) return false
+        val url = "https://www.youtube.com/results?search_query=$encoded"
+        val ytIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            setPackage("com.google.android.youtube")
+        }
+        if (runCatching { context.startActivity(ytIntent); true }.getOrDefault(false)) {
+            return true
+        }
+        return openWebsite(url)
+    }
+
+    fun openMapsSearch(query: String, navigate: Boolean = false): Boolean {
+        val encoded = Uri.encode(query.trim())
+        if (encoded.isBlank()) return false
+        val uri = if (navigate) "google.navigation:q=$encoded" else "geo:0,0?q=$encoded"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            setPackage("com.google.android.apps.maps")
+        }
+        if (runCatching { context.startActivity(intent); true }.getOrDefault(false)) {
+            return true
+        }
+        val fallback = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching { context.startActivity(fallback); true }.getOrDefault(false)
     }
 
     fun openDeepLink(uriString: String, targetPackage: String? = null): Boolean {

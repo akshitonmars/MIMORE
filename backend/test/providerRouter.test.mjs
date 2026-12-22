@@ -59,7 +59,7 @@ test('completion-check prompt treats planner completion as unverified and requir
 });
 
 test('bounds max_tokens per task instead of defaulting to 65536', () => {
-  assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 512);
+  assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 384);
   assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 900);
   assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 600, {}), 600);
 });
@@ -842,6 +842,7 @@ test('supports Cloudflare composite secret, token-only account auto-discovery, a
       goal: 'Tap next',
       step: 2,
       maxSteps: 10,
+      preferred_provider: 'cloudflare',
       prunedScreenText: '#2 Button "Next" [click]',
     },
     {
@@ -866,4 +867,26 @@ test('supports Cloudflare composite secret, token-only account auto-discovery, a
   assert.equal(outcome.ok, true);
   assert.ok(outcome.body.providerUsed.includes('Gemini'));
   assert.equal(registry.getState('cloudflare').status, 'exhausted');
+});
+
+test('disables Gemini thinking on routine UI steps and keeps light thinking on planning steps', async () => {
+  const seenThinking = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    seenThinking.push(body.generationConfig?.thinkingConfig?.thinkingBudget);
+    return jsonResponse(200, {
+      candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Tap', action: 'tap', node_id: 1 }) }] } }],
+    });
+  };
+
+  await executeWithOrchestration(
+    { goal: 'Tap next', step: 2, maxSteps: 10, prunedScreenText: '#1 Button "Next" [click]' },
+    { env: { GEMINI_API_KEY: 'gem-key' }, fetchImpl, healthRegistry: new ProviderHealthRegistry(), sleepImpl: async () => {}, logger: () => {} },
+  );
+  await executeWithOrchestration(
+    { goal: 'Plan order', step: 1, maxSteps: 10, requiresPlanning: true, prunedScreenText: '#1 Button "Shop" [click]' },
+    { env: { GEMINI_API_KEY: 'gem-key' }, fetchImpl, healthRegistry: new ProviderHealthRegistry(), sleepImpl: async () => {}, logger: () => {} },
+  );
+
+  assert.deepEqual(seenThinking, [0, 256]);
 });

@@ -47,6 +47,7 @@ class AccessibilityBridge @Inject constructor(
     private val _blockedBanner = MutableStateFlow<String?>(null)
     val blockedBanner: StateFlow<String?> = _blockedBanner.asStateFlow()
 
+    private val _uiEventVersion = MutableStateFlow(0L)
     private val liveNodeCache = ConcurrentHashMap<Int, AccessibilityNodeInfo>()
 
     @Volatile
@@ -77,6 +78,29 @@ class AccessibilityBridge @Inject constructor(
             userBlockedPackages = configSource.currentConfig().protectedAppPackages,
         )
         _blockedBanner.value = if (check.isBlocked) check.reason else null
+    }
+
+    fun notifyUiEvent() {
+        _uiEventVersion.value = _uiEventVersion.value + 1L
+    }
+
+    override suspend fun awaitUiTransition(maxWaitMs: Long, minWaitMs: Long) {
+        if (maxWaitMs <= 0L) return
+        val startVersion = _uiEventVersion.value
+        val floor = minWaitMs.coerceAtMost(maxWaitMs)
+        kotlinx.coroutines.delay(floor)
+        val remaining = (maxWaitMs - floor).coerceAtLeast(0L)
+        if (remaining <= 0L) return
+        var elapsed = 0L
+        val pollMs = 35L
+        while (elapsed < remaining) {
+            if (_uiEventVersion.value > startVersion) {
+                kotlinx.coroutines.delay(70L)
+                return
+            }
+            kotlinx.coroutines.delay(pollMs)
+            elapsed += pollMs
+        }
     }
 
     override fun unavailableReason(): PerceptionUnavailableReason = lastUnavailableReason
