@@ -41,7 +41,18 @@ export default async function handler(req, res) {
   const requestedMaxSteps = Number(payload.maxSteps || limits.maxStepsPerTask);
   payload.maxSteps = Math.min(limits.maxStepsPerTask, Math.max(1, requestedMaxSteps));
 
+  const startedAt = Date.now();
   const outcome = await executeWithOrchestration(payload);
+  // Privacy-safe metadata telemetry only (no raw screenshots, prompts, or PII).
+  console.log(JSON.stringify({
+    event: 'mimore_step_telemetry',
+    step: requestedStep,
+    perception_mode: String(payload.perception_mode || (payload.screenshotBase64 ? 'SOM_VISION' : 'XML_ONLY')),
+    provider_used: outcome.body?.providerUsed || null,
+    step_ms: Date.now() - startedAt,
+    loop_guard_trigger: Boolean(payload.isLoopRecovery),
+    ok: outcome.ok,
+  }));
   if (outcome.ok) return res.status(outcome.statusCode).json(outcome.body);
   return res.status(outcome.statusCode).json({
     error: outcome.error,

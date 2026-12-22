@@ -10,8 +10,9 @@ import androidx.room.RoomDatabase
         LibraryItemEntity::class,
         MemoryRecordEntity::class,
         LocalUsageEventEntity::class,
+        MacroRecordEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class MimoreDatabase : RoomDatabase() {
@@ -20,4 +21,5 @@ abstract class MimoreDatabase : RoomDatabase() {
     abstract fun libraryDao(): LibraryDao
     abstract fun memoryDao(): MemoryDao
     abstract fun localUsageEventDao(): LocalUsageEventDao
+    abstract fun macroDao(): MacroDao
 }

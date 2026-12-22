@@ -30,10 +30,13 @@ class ExecutionStateTracker(
     private var consecutiveFailureCount: Int = 0
     private var consecutiveStaleReobserveCount: Int = 0
     private var recoveryAttemptCount: Int = 0
+    var loopGuardTriggerCount: Int = 0
+        private set
     private val failedNavTargets = HashSet<String>()
     private val executedStepKeys = HashSet<String>()
 
     val stepHistory: List<String> get() = recentSteps.toList()
+    val stallStrikeCount: Int get() = maxOf(consecutiveStallCount, consecutiveFailureCount)
 
     fun recordStaleReobserve(): LoopDecision? {
         consecutiveStaleReobserveCount++
@@ -127,6 +130,7 @@ class ExecutionStateTracker(
 
         if (blockedSet != null && sig in blockedSet) {
             recoveryAttemptCount++
+            loopGuardTriggerCount++
             return if (recoveryAttemptCount >= MAX_RECOVERY_ATTEMPTS) {
                 LoopDecision.GracefulStop(
                     "Stopped gracefully: ${act.name.lowercase()} kept targeting an unresponsive element.",
@@ -153,6 +157,7 @@ class ExecutionStateTracker(
         if (sig == lastActionSignature && consecutiveStallCount >= 2) {
             blockAction(screen.screenHash, sig)
             recoveryAttemptCount++
+            loopGuardTriggerCount++
             return if (recoveryAttemptCount >= MAX_RECOVERY_ATTEMPTS) {
                 LoopDecision.GracefulStop(
                     "Stopped gracefully: screen state did not change after repeated attempts.",

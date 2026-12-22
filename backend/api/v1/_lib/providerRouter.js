@@ -13,16 +13,22 @@ import {
 } from './intelligencePromptBuilder.js';
 
 const DEFAULT_TIMEOUTS_MS = {
-  groq: 7500,
-  gemini: 10000,
-  cloudflare: 10000,
+  self_hosted_gui: 6500,
+  groq: 6000,
+  gemini_vision: 9000,
+  gemini: 8000,
+  qwen_vl: 9000,
+  cloudflare: 9000,
   openrouter: 9000,
-  nvidia: 12000,
+  nvidia: 10000,
 };
 
 const PER_PROVIDER_DEFAULT_CAPS = {
+  self_hosted_gui: 512,
   groq: 1024,
+  gemini_vision: 1536,
   gemini: 1536,
+  qwen_vl: 1024,
   cloudflare: 1024,
   openrouter: 1024,
   nvidia: 1024,
@@ -73,14 +79,56 @@ export function getProviderConfigs(env = process.env) {
   const cfCreds = parseCloudflareCredentials(env);
   const cfModel = String(env.CLOUDFLARE_AI_MODEL || '@cf/meta/llama-4-scout-17b-16e-instruct').trim();
   const cfSupportsVision = !cfModel.toLowerCase().includes('llama-3.3') && !cfModel.toLowerCase().includes('deepseek');
+  const selfHostedUrl = String(env.SELF_HOSTED_GUI_URL || '').trim().replace(/\/+$/, '');
+  const selfHostedKey = String(env.SELF_HOSTED_GUI_KEY || '').trim();
+  const openRouterKey = String(env.OPENROUTER_API_KEY || '').trim();
+  const nvidiaKey = String(env.NVIDIA_NIM_API_KEY || '').trim();
+  const geminiKey = String(env.GEMINI_API_KEY || '').trim();
+  const qwenVlModel = String(env.QWEN_VL_MODEL || 'qwen/qwen3-vl-8b-instruct').trim();
+  const qwenVlKey = openRouterKey || nvidiaKey;
+  const qwenVlBaseUrl = openRouterKey
+    ? 'https://openrouter.ai/api/v1/chat/completions'
+    : 'https://integrate.api.nvidia.com/v1/chat/completions';
+
   return {
+    self_hosted_gui: {
+      id: 'self_hosted_gui',
+      label: 'Self-Hosted GUI',
+      apiKey: selfHostedUrl ? (selfHostedKey || 'no-auth') : '',
+      endpointUrl: selfHostedUrl
+        ? (selfHostedUrl.endsWith('/chat/completions') ? selfHostedUrl : `${selfHostedUrl}/v1/chat/completions`)
+        : '',
+      model: String(env.SELF_HOSTED_GUI_MODEL || 'MAI-UI-8B').trim(),
+      timeoutMs: parseIntEnv(env, 'SELF_HOSTED_GUI_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.self_hosted_gui, 1500, 20000),
+      maxTokensCap: parseIntEnv(env, 'SELF_HOSTED_GUI_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.self_hosted_gui, 128, 2048),
+      supportsVision: true,
+    },
+    gemini_vision: {
+      id: 'gemini_vision',
+      label: 'Gemini Vision',
+      apiKey: geminiKey,
+      model: String(env.GEMINI_VISION_MODEL || 'gemini-3.8-flash').trim(),
+      timeoutMs: parseIntEnv(env, 'GEMINI_VISION_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.gemini_vision, 2000, 25000),
+      maxTokensCap: parseIntEnv(env, 'GEMINI_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.gemini_vision, 128, 4096),
+      supportsVision: true,
+    },
     gemini: {
       id: 'gemini',
       label: 'Gemini',
-      apiKey: String(env.GEMINI_API_KEY || '').trim(),
+      apiKey: geminiKey,
       model: String(env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
       timeoutMs: parseIntEnv(env, 'GEMINI_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.gemini, 2000, 25000),
       maxTokensCap: parseIntEnv(env, 'GEMINI_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.gemini, 128, 4096),
+      supportsVision: true,
+    },
+    qwen_vl: {
+      id: 'qwen_vl',
+      label: 'Qwen3-VL',
+      apiKey: qwenVlKey,
+      endpointUrl: qwenVlBaseUrl,
+      model: qwenVlModel,
+      timeoutMs: parseIntEnv(env, 'QWEN_VL_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.qwen_vl, 2000, 25000),
+      maxTokensCap: parseIntEnv(env, 'QWEN_VL_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.qwen_vl, 128, 4096),
       supportsVision: true,
     },
     groq: {
@@ -106,7 +154,7 @@ export function getProviderConfigs(env = process.env) {
     nvidia: {
       id: 'nvidia',
       label: 'NVIDIA NIM',
-      apiKey: String(env.NVIDIA_NIM_API_KEY || '').trim(),
+      apiKey: nvidiaKey,
       model: String(env.NVIDIA_NIM_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b').trim(),
       timeoutMs: parseIntEnv(env, 'NVIDIA_NIM_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.nvidia, 2000, 25000),
       maxTokensCap: parseIntEnv(env, 'NVIDIA_NIM_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.nvidia, 128, 4096),
@@ -115,13 +163,61 @@ export function getProviderConfigs(env = process.env) {
     openrouter: {
       id: 'openrouter',
       label: 'OpenRouter',
-      apiKey: String(env.OPENROUTER_API_KEY || '').trim(),
+      apiKey: openRouterKey,
       model: String(env.OPENROUTER_MODEL || 'google/gemini-3.8-flash').trim(),
       timeoutMs: parseIntEnv(env, 'OPENROUTER_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.openrouter, 2000, 25000),
       maxTokensCap: parseIntEnv(env, 'OPENROUTER_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.openrouter, 128, 4096),
       supportsVision: true,
     },
   };
+}
+
+/**
+ * Optional OmniParser v2 adapter stub. No-op when OMNIPARSER_URL is unset.
+ */
+export async function mergeOmniParserDetections(prunedScreenText, screenshotBase64, { env = process.env, fetchImpl = fetch } = {}) {
+  const parserUrl = String(env.OMNIPARSER_URL || '').trim().replace(/\/+$/, '');
+  if (!parserUrl || !screenshotBase64) return prunedScreenText;
+  try {
+    const resp = await fetchImpl(`${parserUrl}/parse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(2500),
+      body: JSON.stringify({ image_base64: screenshotBase64 }),
+    });
+    if (!resp.ok) return prunedScreenText;
+    const data = await resp.json();
+    const icons = Array.isArray(data?.elements) ? data.elements.slice(0, 15) : [];
+    if (icons.length === 0) return prunedScreenText;
+    const lines = icons.map((el, idx) => {
+      const label = String(el.caption || el.content || 'icon').trim().slice(0, 40);
+      const bbox = Array.isArray(el.bbox) ? el.bbox.join(',') : '';
+      return `[OMNI#${idx + 1}] "${label}" ${bbox}`;
+    });
+    return `${prunedScreenText}\nOMNIPARSER_ICONS:\n${lines.join('\n')}`;
+  } catch {
+    return prunedScreenText;
+  }
+}
+
+/**
+ * Non-blocking warm-up ping fired during /v1/agent/plan when SELF_HOSTED_GUI_URL is set.
+ */
+export function warmSelfHostedGuiEndpoint({ env = process.env, fetchImpl = fetch } = {}) {
+  const baseUrl = String(env.SELF_HOSTED_GUI_URL || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) return Promise.resolve(false);
+  const key = String(env.SELF_HOSTED_GUI_KEY || '').trim();
+  const headers = key ? { Authorization: `Bearer ${key}` } : {};
+  const healthUrl = baseUrl.endsWith('/chat/completions')
+    ? baseUrl.replace(/\/v1\/chat\/completions$/, '/health')
+    : `${baseUrl}/health`;
+  return fetchImpl(healthUrl, {
+    method: 'GET',
+    headers,
+    signal: AbortSignal.timeout(1500),
+  })
+    .then((r) => Boolean(r?.ok))
+    .catch(() => false);
 }
 
 export function computeTaskMaxTokens(payload, providerCap, env = process.env) {
@@ -132,9 +228,10 @@ export function computeTaskMaxTokens(payload, providerCap, env = process.env) {
     Boolean(payload.is_completion_check) ||
     Number(payload.step) <= 1;
 
+  // Tight cap (160) for routine zero-thinking XML steps; larger cap for vision/planning/recovery.
   const baseLimit = isComplex
-    ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 900, 256, 2048)
-    : parseIntEnv(env, 'MAX_TOKENS_STEP', 384, 192, 1280);
+    ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 768, 160, 2048)
+    : parseIntEnv(env, 'MAX_TOKENS_STEP', 160, 96, 1280);
 
   return Math.min(baseLimit, providerCap);
 }
@@ -197,22 +294,46 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
   if (!parsed || typeof parsed.action !== 'string') {
     throw createProviderError(502, true, false, `${providerName}: Missing action field`);
   }
+  // Normalize new schema actions (tap_node, tap_xy, type_text) & coordinates (x/y 0-1000 or x_pct/y_pct 0-1)
+  // back to the canonical Android wire format so existing clients keep working seamlessly.
+  const rawAction = String(parsed.action || 'ask_user').trim().toLowerCase();
+  const normalizedAction = whenActionNormalized(rawAction);
+  const rawX = typeof parsed.x_pct === 'number' ? parsed.x_pct : (typeof parsed.x === 'number' ? parsed.x : null);
+  const rawY = typeof parsed.y_pct === 'number' ? parsed.y_pct : (typeof parsed.y === 'number' ? parsed.y : null);
+  const xPct = rawX === null ? null : (rawX > 1 ? rawX / 1000 : rawX);
+  const yPct = rawY === null ? null : (rawY > 1 ? rawY / 1000 : rawY);
+  const conciseThought = String(parsed.thought || '').trim().split(/\s+/).slice(0, 10).join(' ');
+
   return {
-    short_label: deriveShortLabel(parsed),
-    thought: String(parsed.thought || ''),
-    spoken_ack: sanitizeForSpeech(parsed.spoken_ack, voicePersona),
-    spoken_result: sanitizeForSpeech(parsed.spoken_result, voicePersona),
-    action: String(parsed.action || 'ask_user'),
+    action: normalizedAction,
     node_id: typeof parsed.node_id === 'number' ? parsed.node_id : null,
-    x_pct: typeof parsed.x_pct === 'number' ? parsed.x_pct : null,
-    y_pct: typeof parsed.y_pct === 'number' ? parsed.y_pct : null,
+    x_pct: xPct,
+    y_pct: yPct,
+    x: typeof parsed.x === 'number' ? parsed.x : null,
+    y: typeof parsed.y === 'number' ? parsed.y : null,
     text: parsed.text != null ? String(parsed.text) : null,
     submit: Boolean(parsed.submit),
     direction: parsed.direction != null ? String(parsed.direction) : null,
+    short_label: deriveShortLabel({ ...parsed, action: normalizedAction }),
+    thought: conciseThought,
+    spoken_ack: sanitizeForSpeech(parsed.spoken_ack, voicePersona),
+    spoken_result: sanitizeForSpeech(parsed.spoken_result, voicePersona),
     expected_outcome: typeof parsed.expected_outcome === 'string' ? parsed.expected_outcome.trim() : '',
     summary_cards: Array.isArray(parsed.summary_cards) ? parsed.summary_cards : [],
     captured_items: Array.isArray(parsed.captured_items) ? parsed.captured_items : [],
   };
+}
+
+function whenActionNormalized(rawAction) {
+  switch (rawAction) {
+    case 'tap_node':
+    case 'tap_xy':
+      return 'tap';
+    case 'type_text':
+      return 'type';
+    default:
+      return rawAction;
+  }
 }
 
 function deriveShortLabel(parsed) {
@@ -552,13 +673,22 @@ async function invokeOpenAiCompatible(
   };
 }
 
-function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs, preferredProvider = null, isTriage = false) {
-  // Keep strong vision-capable Gemini first across ALL UI step calls so mid-task
-  // steps stop dropping to weaker text-only reasoning models that misread node_ids.
-  // Use ultra-fast Groq first only for lightweight text-only intent triage.
-  const baseOrder = isTriage && !needsMultimodal
-    ? ['groq', 'cloudflare', 'openrouter', 'gemini', 'nvidia']
-    : ['gemini', 'cloudflare', 'openrouter', 'groq', 'nvidia'];
+function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs, preferredProvider = null, isTriage = false, step = 1, perceptionMode = '') {
+  // Role-based routing:
+  // - Fast XML_ONLY / triage: Groq -> Gemini 3.5 Flash-Lite -> NVIDIA NIM -> OpenRouter
+  // - SOM_VISION & planning: optional Self-Hosted GUI (Step 2+) -> Gemini 3.8 Flash -> Qwen3-VL -> Gemini 3.5 Flash-Lite -> Cloudflare
+  let baseOrder;
+  const isXmlOnly = String(perceptionMode || '').toUpperCase() === 'XML_ONLY';
+  if ((isTriage || isXmlOnly) && !needsMultimodal) {
+    baseOrder = ['groq', 'gemini', 'nvidia', 'openrouter', 'cloudflare'];
+  } else if (needsMultimodal) {
+    const useSelfHosted = Number(step) >= 2 && Boolean(configs.self_hosted_gui?.apiKey);
+    baseOrder = useSelfHosted
+      ? ['self_hosted_gui', 'gemini_vision', 'qwen_vl', 'gemini', 'cloudflare', 'openrouter', 'groq', 'nvidia']
+      : ['gemini_vision', 'qwen_vl', 'gemini', 'cloudflare', 'openrouter', 'groq', 'nvidia'];
+  } else {
+    baseOrder = ['gemini', 'cloudflare', 'openrouter', 'groq', 'nvidia'];
+  }
 
   const configured = baseOrder.filter((id) => Boolean(configs[id]?.apiKey));
   let healthyOrDegraded = configured.filter((id) => healthRegistry.isAvailable(id, nowMs));
@@ -578,14 +708,26 @@ function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs
 }
 
 export async function executeWithOrchestration(payload, opts = {}) {
-  const prompt = buildUserPrompt(payload);
   const screenshot =
     typeof payload.screenshotBase64 === 'string' && payload.screenshotBase64.length > 0
       ? payload.screenshotBase64
       : null;
 
+  const enrichedPayload = screenshot && (opts.env || process.env).OMNIPARSER_URL
+    ? {
+        ...payload,
+        prunedScreenText: await mergeOmniParserDetections(payload.prunedScreenText, screenshot, {
+          env: opts.env || process.env,
+          fetchImpl: opts.fetchImpl || fetch,
+        }),
+      }
+    : payload;
+  const prompt = buildUserPrompt(enrichedPayload);
+
   const rawTaskState = String(payload.task_state || payload.taskState || '');
+  const modeHint = String(payload.perception_mode || '').toUpperCase();
   const needsMultimodal =
+    modeHint === 'SOM_VISION' ||
     Boolean(screenshot) ||
     Boolean(payload.requiresPlanning) ||
     Boolean(payload.isLoopRecovery) ||
@@ -596,7 +738,7 @@ export async function executeWithOrchestration(payload, opts = {}) {
 
   const voicePersona = String(payload.voice_persona || 'warm_friend');
   const parser = (text, label) => extractDecisionJson(text, label, voicePersona);
-  return runResilientInference(payload, SYSTEM_PROMPT, prompt, screenshot, needsMultimodal, parser, 'decision', opts);
+  return runResilientInference(enrichedPayload, SYSTEM_PROMPT, prompt, screenshot, needsMultimodal, parser, 'decision', opts);
 }
 
 const PLAN_SYSTEM_PROMPT = MODULAR_PLAN_SYSTEM_PROMPT;
@@ -668,6 +810,8 @@ async function runResilientInference(
     startedAtMs,
     payload.preferred_provider,
     isTriage,
+    payload.step,
+    payload.perception_mode,
   );
   if (orderedIds.length === 0) {
     return {
@@ -680,10 +824,23 @@ async function runResilientInference(
 
   const attempts = [];
   const failureSummaries = [];
+  const exhaustedBillingGroups = new Set();
+
+  const billingGroupFor = (providerId, providerCfg) => {
+    if (providerId === 'gemini' || providerId === 'gemini_vision') return 'gemini';
+    if (providerId === 'qwen_vl') {
+      return String(providerCfg?.endpointUrl || '').includes('openrouter.ai') ? 'openrouter' : 'nvidia';
+    }
+    return providerId;
+  };
 
   for (let i = 0; i < orderedIds.length; i++) {
     const id = orderedIds[i];
     const cfg = configs[id];
+    const billingGroup = billingGroupFor(id, cfg);
+    if (exhaustedBillingGroups.has(billingGroup)) {
+      continue;
+    }
     const maxTokens = computeTaskMaxTokens(payload, cfg.maxTokensCap, env);
     const maxRetriesForProvider = orderedIds.length - i === 1 ? 1 : 0;
 
@@ -700,14 +857,13 @@ async function runResilientInference(
 
       try {
         let result;
-        if (id === 'gemini') {
+        if (id === 'gemini' || id === 'gemini_vision') {
           const isComplexStep =
             Boolean(payload.requiresPlanning) ||
             Boolean(payload.isLoopRecovery) ||
-            Boolean(payload.is_completion_check) ||
-            Boolean(screenshot);
-          // Disable hidden thinking on routine UI steps to cut 2-5s latency and wasted output tokens.
-          const thinkingBudget = isComplexStep ? 256 : 0;
+            Boolean(payload.is_completion_check);
+          // Disable hidden thinking on routine UI steps (including SoM vision) to cut 2-5s latency.
+          const thinkingBudget = isComplexStep ? 128 : 0;
           result = await invokeGemini(
             cfg,
             systemPrompt,
@@ -718,6 +874,32 @@ async function runResilientInference(
             fetchImpl,
             parser,
             thinkingBudget,
+          );
+        } else if (id === 'self_hosted_gui') {
+          result = await invokeOpenAiCompatible(
+            cfg,
+            cfg.endpointUrl,
+            systemPrompt,
+            prompt,
+            screenshot,
+            maxTokens,
+            callTimeoutMs,
+            fetchImpl,
+            parser,
+          );
+        } else if (id === 'qwen_vl') {
+          const headers = cfg.endpointUrl.includes('openrouter.ai') ? { 'X-Title': 'Mimore Android OS Agent' } : {};
+          result = await invokeOpenAiCompatible(
+            cfg,
+            cfg.endpointUrl,
+            systemPrompt,
+            prompt,
+            screenshot,
+            maxTokens,
+            callTimeoutMs,
+            fetchImpl,
+            parser,
+            headers,
           );
         } else if (id === 'groq') {
           const isGptOss = cfg.model.toLowerCase().includes('gpt-oss');
@@ -874,6 +1056,14 @@ async function runResilientInference(
         // Permanent errors (402, 401/403) & slow 408 timeouts -> never retry blindly inside tight budget.
         if (err.permanent || !err.retryable || err.status === 408 || attempt >= maxRetriesForProvider) {
           healthRegistry.recordFailure(id, err, nowFn());
+          if (err.permanent) {
+            exhaustedBillingGroups.add(billingGroup);
+            for (const siblingId of orderedIds) {
+              if (siblingId !== id && billingGroupFor(siblingId, configs[siblingId]) === billingGroup) {
+                healthRegistry.recordFailure(siblingId, err, nowFn());
+              }
+            }
+          }
           failureSummaries.push(err.message);
           break;
         }

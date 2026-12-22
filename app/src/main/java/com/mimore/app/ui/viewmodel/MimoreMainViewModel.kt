@@ -9,7 +9,10 @@ import com.mimore.app.brain.AgentOrchestrator
 import com.mimore.app.brain.AgentRuntimeState
 import com.mimore.app.brain.BackendHealthResponse
 import com.mimore.app.brain.BackendProvider
+import com.mimore.app.brain.MacroCache
 import com.mimore.app.brain.MimoreAgentForegroundService
+import com.mimore.app.brain.RunTelemetryCollector
+import com.mimore.app.brain.RunTelemetrySummary
 import com.mimore.app.brain.SummaryCard
 import com.mimore.app.data.auth.NeonAuthClient
 import com.mimore.app.data.db.LibraryDao
@@ -123,6 +126,8 @@ class MimoreMainViewModel @Inject constructor(
     private val memoryStore: MemoryStore,
     private val authClient: NeonAuthClient,
     private val usageManager: UsageManager,
+    private val macroCache: MacroCache,
+    private val runTelemetryCollector: RunTelemetryCollector,
 ) : ViewModel() {
 
     val agentState: StateFlow<AgentRuntimeState> = orchestrator.state
@@ -198,6 +203,11 @@ class MimoreMainViewModel @Inject constructor(
 
     private val _backendHealth = MutableStateFlow<BackendHealthUi>(BackendHealthUi.Idle)
     val backendHealth: StateFlow<BackendHealthUi> = _backendHealth.asStateFlow()
+
+    val recentRunTelemetry: StateFlow<List<RunTelemetrySummary>> = runTelemetryCollector.recentRuns
+
+    private val _forcedPerceptionMode = MutableStateFlow(runTelemetryCollector.forcedPerceptionModeOverride)
+    val forcedPerceptionMode: StateFlow<String?> = _forcedPerceptionMode.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -898,6 +908,27 @@ class MimoreMainViewModel @Inject constructor(
             }
         }
         return combined
+    }
+
+    fun setForcedPerceptionMode(mode: String?) {
+        val normalized = when (mode?.uppercase()) {
+            "XML_ONLY", "SOM_VISION" -> mode.uppercase()
+            else -> null
+        }
+        runTelemetryCollector.forcedPerceptionModeOverride = normalized
+        _forcedPerceptionMode.value = normalized
+    }
+
+    fun clearTelemetryRuns() {
+        runTelemetryCollector.clear()
+    }
+
+    fun clearCachedShortcuts(onDone: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val count = runCatching { macroCache.count() }.getOrDefault(0)
+            runCatching { macroCache.clearAll() }
+            onDone(if (count > 0) "Cleared $count cached shortcut${if (count == 1) "" else "s"}." else "No cached shortcuts to clear.")
+        }
     }
 
     companion object {

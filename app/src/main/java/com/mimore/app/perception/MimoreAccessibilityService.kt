@@ -83,6 +83,12 @@ class MimoreAccessibilityService : AccessibilityService() {
             null
         }
 
+        val actionIds = node.actionList?.mapTo(hashSetOf()) { it.id }.orEmpty()
+        val canScrollUp = node.isScrollable &&
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD.id in actionIds
+        val canScrollDown = node.isScrollable &&
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD.id in actionIds
+
         return RawUiNode(
             packageName = node.packageName?.toString().orEmpty(),
             className = node.className?.toString().orEmpty(),
@@ -93,6 +99,8 @@ class MimoreAccessibilityService : AccessibilityService() {
             isClickable = node.isClickable,
             isEditable = node.isEditable,
             isScrollable = node.isScrollable,
+            canScrollUp = canScrollUp,
+            canScrollDown = canScrollDown,
             isCheckable = node.isCheckable,
             isChecked = node.isChecked,
             isPassword = node.isPassword,
@@ -103,7 +111,7 @@ class MimoreAccessibilityService : AccessibilityService() {
         )
     }
 
-    suspend fun takeCompressedScreenshotBytes(maxWidthPx: Int = 720, quality: Int = 65): ByteArray? {
+    suspend fun takeRawScreenshotBitmap(): Bitmap? {
         return suspendCancellableCoroutine { cont ->
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
@@ -112,31 +120,21 @@ class MimoreAccessibilityService : AccessibilityService() {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         val hardwareBuffer = screenshot.hardwareBuffer
                         var hwBitmap: Bitmap? = null
-                        var swBitmap: Bitmap? = null
-                        var scaledBitmap: Bitmap? = null
                         try {
                             hwBitmap = Bitmap.wrapHardwareBuffer(hardwareBuffer, screenshot.colorSpace)
                             if (hwBitmap == null) {
                                 if (cont.isActive) cont.resume(null)
                                 return
                             }
-                            swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                            val targetBitmap = if (swBitmap.width > maxWidthPx) {
-                                val ratio = maxWidthPx.toFloat() / swBitmap.width.toFloat()
-                                val targetHeight = (swBitmap.height * ratio).toInt().coerceAtLeast(1)
-                                scaledBitmap = Bitmap.createScaledBitmap(swBitmap, maxWidthPx, targetHeight, true)
-                                scaledBitmap
+                            val swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, true)
+                            if (cont.isActive) {
+                                cont.resume(swBitmap)
                             } else {
-                                swBitmap
+                                swBitmap?.recycle()
                             }
-                            val output = ByteArrayOutputStream()
-                            targetBitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
-                            if (cont.isActive) cont.resume(output.toByteArray())
                         } catch (_: Throwable) {
                             if (cont.isActive) cont.resume(null)
                         } finally {
-                            scaledBitmap?.recycle()
-                            swBitmap?.recycle()
                             hwBitmap?.recycle()
                             hardwareBuffer.close()
                         }
@@ -147,6 +145,29 @@ class MimoreAccessibilityService : AccessibilityService() {
                     }
                 },
             )
+        }
+    }
+
+    suspend fun takeCompressedScreenshotBytes(maxWidthPx: Int = 720, quality: Int = 70): ByteArray? {
+        val swBitmap = takeRawScreenshotBitmap() ?: return null
+        var scaledBitmap: Bitmap? = null
+        return try {
+            val targetBitmap = if (swBitmap.width > maxWidthPx) {
+                val ratio = maxWidthPx.toFloat() / swBitmap.width.toFloat()
+                val targetHeight = (swBitmap.height * ratio).toInt().coerceAtLeast(1)
+                scaledBitmap = Bitmap.createScaledBitmap(swBitmap, maxWidthPx, targetHeight, true)
+                scaledBitmap
+            } else {
+                swBitmap
+            }
+            val output = ByteArrayOutputStream()
+            targetBitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+            output.toByteArray()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            scaledBitmap?.recycle()
+            swBitmap.recycle()
         }
     }
 

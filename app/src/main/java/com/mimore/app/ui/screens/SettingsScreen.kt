@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.BuildConfig
+import com.mimore.app.brain.RunTelemetrySummary
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.prefs.SensitiveTapLevel
 import com.mimore.app.data.prefs.VoiceLanguageStyle
@@ -109,11 +111,18 @@ fun SettingsScreen(
     onOpenVoiceSettings: () -> Unit,
     onOpenNotificationListener: () -> Unit,
     onOpenMemory: () -> Unit = {},
+    recentTelemetry: List<RunTelemetrySummary> = emptyList(),
+    forcedPerceptionMode: String? = null,
+    onSetForcedPerceptionMode: (String?) -> Unit = {},
+    onClearTelemetry: () -> Unit = {},
+    onClearCachedShortcuts: ((String) -> Unit) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showAboutNote by remember { mutableStateOf<String?>(null) }
+    var showDebugBenchmark by remember { mutableStateOf(false) }
+    var footerTapCount by remember { mutableIntStateOf(0) }
 
     val isPro = usageSnapshot.plan.equals("pro", ignoreCase = true)
     val maxStepsLimit = usageSnapshot.maxStepsPerTask.coerceAtLeast(10)
@@ -157,6 +166,142 @@ fun SettingsScreen(
             onConfirm = { showAboutNote = null },
             onDismiss = { showAboutNote = null },
         )
+    }
+
+    if (showDebugBenchmark) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showDebugBenchmark = false },
+            sheetState = sheetState,
+            containerColor = p.elevatedSurface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Debug Benchmark",
+                    fontFamily = NewsreaderFontFamily,
+                    fontSize = 22.sp,
+                    color = p.primaryText,
+                )
+                Text(
+                    text = "Override perception mode for side-by-side testing. Telemetry stores metadata only (no screenshots, prompts, or PII).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.secondaryText,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(p.secondaryBackground, RoundedCornerShape(14.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        null to "Auto",
+                        "XML_ONLY" to "XML_ONLY",
+                        "SOM_VISION" to "SOM_VISION",
+                    ).forEach { (value, label) ->
+                        val selected = forcedPerceptionMode == value
+                        Surface(
+                            color = if (selected) p.elevatedSurface else Color.Transparent,
+                            shape = RoundedCornerShape(11.dp),
+                            border = if (selected) BorderStroke(0.8.dp, p.hairline) else null,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onSetForcedPerceptionMode(value) },
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (selected) p.accent else p.secondaryText,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+                if (recentTelemetry.isEmpty()) {
+                    Text(
+                        text = "No benchmark runs recorded yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.mutedText,
+                    )
+                } else {
+                    recentTelemetry.take(10).forEach { run ->
+                        Surface(
+                            color = p.secondaryBackground,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.6.dp, p.hairline),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "#${run.taskId % 10000} · ${run.perceptionMode} · ${run.outcome}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = p.primaryText,
+                                )
+                                Text(
+                                    text = "${run.providerUsed} · ${run.stepCount} steps · avg ${run.avgStepMs}ms · total ${run.totalMs}ms · loops ${run.loopGuardTriggers}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = p.secondaryText,
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        color = p.secondaryBackground,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                onClearCachedShortcuts { msg -> showAboutNote = msg }
+                            },
+                    ) {
+                        Text(
+                            text = "Clear shortcuts",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.primaryText,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 10.dp),
+                        )
+                    }
+                    Surface(
+                        color = p.secondaryBackground,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onClearTelemetry() },
+                    ) {
+                        Text(
+                            text = "Clear logs",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.primaryText,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 10.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+        }
     }
 
     Column(
@@ -644,6 +789,37 @@ fun SettingsScreen(
                 }
             }
 
+            // Server & Engine
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsSectionHeader("SERVER & ENGINE")
+                    SettingsCard {
+                        val (healthText, healthColor, healthBg) = when (backendHealth) {
+                            BackendHealthUi.Idle -> Triple("Check", p.secondaryText, p.secondaryBackground)
+                            BackendHealthUi.Checking -> Triple("Checking", p.accent, p.accentSubtle)
+                            is BackendHealthUi.Connected -> Triple("Online", p.success, p.success.copy(alpha = 0.14f))
+                            is BackendHealthUi.Error -> Triple("Offline", p.danger, p.danger.copy(alpha = 0.12f))
+                        }
+                        SettingsEditorialRow(
+                            title = "Engine status",
+                            subtitle = "Hybrid OCR, SoM vision & backend router.",
+                            badgeText = healthText,
+                            badgeTextColor = healthColor,
+                            badgeBgColor = healthBg,
+                            onClick = onCheckBackendHealth,
+                        )
+                        SettingsHairline()
+                        SettingsEditorialRow(
+                            title = "Clear cached shortcuts",
+                            subtitle = "Reset saved macro replay steps.",
+                            onClick = {
+                                onClearCachedShortcuts { msg -> showAboutNote = msg }
+                            },
+                        )
+                    }
+                }
+            }
+
             // About
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -678,6 +854,16 @@ fun SettingsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                footerTapCount++
+                                if (footerTapCount >= 5) {
+                                    footerTapCount = 0
+                                    showDebugBenchmark = true
+                                }
+                            }
                             .padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),

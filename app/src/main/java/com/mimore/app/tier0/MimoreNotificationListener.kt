@@ -48,6 +48,9 @@ class MimoreNotificationListener : NotificationListenerService() {
     @Inject
     lateinit var accessibilityBridge: AccessibilityBridge
 
+    @Inject
+    lateinit var tier0Router: Tier0Router
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val recentHandled = ConcurrentHashMap<String, Long>()
 
@@ -106,6 +109,7 @@ class MimoreNotificationListener : NotificationListenerService() {
     ) {
         val rules = vipRuleDao.getAllEnabled()
         val match = vipRuleMatcher.findMatch(rules, pkg, sender, message) ?: return
+        tier0Router.registerVipReplyAction(sender, pkg, notification)
 
         val taskId = System.currentTimeMillis()
         val replySent = sendSilentRemoteReply(notification, match.rule.quickReplyTemplate)

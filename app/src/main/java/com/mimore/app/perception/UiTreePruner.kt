@@ -6,8 +6,9 @@ import javax.inject.Singleton
 
 /**
  * Aggressively strips non-interactive layout wrappers from an Accessibility tree,
- * applies mandatory PII redaction, detects loading states, and compacts the
- * screen under ~850 tokens with a volatile-digit-resistant structural fingerprint.
+ * applies mandatory PII redaction, harvests icon labels from descendants and cleaned
+ * resource IDs, flags [PARENT_CLICKABLE] ancestry (up to 3 levels), and emits
+ * concise screen-state headers while strictly respecting the token budget.
  */
 @Singleton
 class UiTreePruner @Inject constructor(
@@ -33,11 +34,72 @@ class UiTreePruner @Inject constructor(
         "View",
     )
 
+    private val resourceNoiseTokens = setOf(
+        "btn",
+        "button",
+        "ic",
+        "icon",
+        "iv",
+        "img",
+        "image",
+        "tv",
+        "ll",
+        "fl",
+        "rl",
+        "id",
+        "action",
+        "menu",
+        "nav",
+        "view",
+        "container",
+        "wrapper",
+        "layout",
+        "bar",
+        "row",
+        "item",
+        "holder",
+    )
+
+    private val vagueResourceLabels = setOf(
+        "root",
+        "content",
+        "item",
+        "card",
+        "main",
+        "bg",
+        "background",
+        "image",
+        "text",
+        "title",
+        "subtitle",
+        "label",
+        "value",
+        "icon",
+        "btn",
+        "button",
+        "view",
+        "frame",
+        "container",
+        "wrapper",
+        "toolbar",
+        "header",
+        "footer",
+        "list",
+        "recycler",
+        "scroll",
+        "layout",
+        "click",
+        "row",
+    )
+
     fun prune(
         root: RawUiNode?,
         maxNodes: Int = DEFAULT_MAX_NODES,
         maxChars: Int = DEFAULT_MAX_CHARS,
         screenHeightPx: Int = 2400,
+        appName: String = "",
+        keyboardOpen: Boolean = false,
+        screenWidthPx: Int = 1080,
     ): PrunedScreen {
         if (root == null) {
             return PrunedScreen(
@@ -49,41 +111,75 @@ class UiTreePruner @Inject constructor(
                 structuralFingerprint = sha256("EMPTY_SCREEN"),
                 clickableCount = 0,
                 estimatedTokens = 4,
+                appName = appName,
+                keyboardOpen = keyboardOpen,
+                screenWidthPx = screenWidthPx,
+                screenHeightPx = screenHeightPx,
             )
         }
 
         val redactedRoot = piiRedactor.redactNode(root)
         val candidates = mutableListOf<CandidateNode>()
+        val passwordBounds = mutableListOf<NodeBounds>()
         var hasProgressSpinner = false
+        var scrollableUp = false
+        var scrollableDown = false
 
-        fun scan(node: RawUiNode) {
+        fun scan(node: RawUiNode, clickableAncestorDistance: Int) {
             if (!node.isVisibleToUser) return
+            if (node.isPassword && node.bounds.isValidArea) {
+                passwordBounds += node.bounds
+            }
             val shortCls = shortenClassName(node.className)
             if (shortCls.contains("ProgressBar", ignoreCase = true) ||
                 shortCls.contains("CircularProgress", ignoreCase = true)
             ) {
                 hasProgressSpinner = true
             }
-            if (!node.bounds.isValidArea) return
+            if (node.isScrollable) {
+                if (node.canScrollUp) scrollableUp = true
+                if (node.canScrollDown) scrollableDown = true
+                if (!node.canScrollUp && !node.canScrollDown) {
+                    // Older/custom widgets report isScrollable without scroll action flags.
+                    scrollableDown = true
+                }
+            }
 
             val hasText = !node.text.isNullOrBlank()
             val hasDesc = !node.contentDescription.isNullOrBlank()
             val hasHint = !node.hintText.isNullOrBlank()
+            val cleanedIdLabel = cleanResourceId(node.viewIdResourceName)
             val isInteractive = node.isClickable || node.isEditable || node.isScrollable || node.isCheckable
-            val isPureWrapper = shortCls in wrapperClasses && !isInteractive && !hasText && !hasDesc && !hasHint
+            val hasParentClickable = !node.isClickable && clickableAncestorDistance in 1..3
+            val isPureWrapper = shortCls in wrapperClasses &&
+                !isInteractive &&
+                !hasText &&
+                !hasDesc &&
+                !hasHint &&
+                cleanedIdLabel == null
 
-            if (!isPureWrapper && (isInteractive || hasText || hasDesc || hasHint)) {
+            if (node.bounds.isValidArea && !isPureWrapper &&
+                (isInteractive || hasText || hasDesc || hasHint || (hasParentClickable && cleanedIdLabel != null))
+            ) {
                 candidates += CandidateNode(
                     raw = node,
                     shortClass = shortCls,
                     isInteractive = isInteractive,
+                    parentClickable = hasParentClickable && (hasText || hasDesc || hasHint || cleanedIdLabel != null),
+                    cleanedResLabel = cleanedIdLabel,
                 )
             }
+
+            val nextDistance = when {
+                node.isClickable -> 1
+                clickableAncestorDistance in 1..2 -> clickableAncestorDistance + 1
+                else -> 0
+            }
             for (child in node.children) {
-                scan(child)
+                scan(child, nextDistance)
             }
         }
-        scan(redactedRoot)
+        scan(redactedRoot, clickableAncestorDistance = 0)
 
         val limitedCandidates = if (candidates.size > maxNodes) {
             val interactive = candidates.filter { it.isInteractive }
@@ -122,7 +218,8 @@ class UiTreePruner @Inject constructor(
         val reservedPriorityChars = preClassified
             .filter { (_, role) -> role in priorityRoles }
             .sumOf { (cand, role) ->
-                (cand.raw.text?.length ?: cand.raw.contentDescription?.length ?: 12).coerceAtMost(60) + role.wireValue.length + 34
+                (cand.raw.text?.length ?: cand.raw.contentDescription?.length ?: cand.cleanedResLabel?.length ?: 12)
+                    .coerceAtMost(60) + role.wireValue.length + 42
             }
             .coerceAtMost(maxChars / 3)
 
@@ -133,28 +230,46 @@ class UiTreePruner @Inject constructor(
 
         for ((candidate, role) in preClassified) {
             val nodeId = nextId
-            val flags = buildList {
-                if (candidate.raw.isClickable) add("click")
-                if (candidate.raw.isEditable) add("edit")
-                if (candidate.raw.isScrollable) add("scroll")
-                if (!candidate.raw.isEnabled) add("disabled")
-                if (candidate.raw.isSelected) add("selected")
-                if (candidate.raw.isCheckable) {
-                    add(if (candidate.raw.isChecked) "checked" else "unchecked")
-                }
-            }.joinToString(",")
+            val flags = buildFlags(
+                clickable = candidate.raw.isClickable,
+                parentClickable = candidate.parentClickable,
+                editable = candidate.raw.isEditable,
+                scrollable = candidate.raw.isScrollable,
+                enabled = candidate.raw.isEnabled,
+                selected = candidate.raw.isSelected,
+                checkable = candidate.raw.isCheckable,
+                checked = candidate.raw.isChecked,
+            )
 
             val directText = candidate.raw.text?.normalizeWhitespace(MAX_TEXT_LEN)
             val directDesc = candidate.raw.contentDescription?.normalizeWhitespace(MAX_DESC_LEN)
             val hintSnippet = candidate.raw.hintText?.normalizeWhitespace(MAX_HINT_LEN)
-            // Harvest a concise label from visible child nodes when a clickable container is unlabeled
-            val harvestedLabel = if (candidate.raw.isClickable && directText.isNullOrBlank() && directDesc.isNullOrBlank() && hintSnippet.isNullOrBlank()) {
+            val harvestedLabel = if (
+                candidate.raw.isClickable &&
+                directText.isNullOrBlank() &&
+                directDesc.isNullOrBlank() &&
+                hintSnippet.isNullOrBlank()
+            ) {
                 extractChildLabel(candidate.raw, maxDepth = 2)?.normalizeWhitespace(MAX_DESC_LEN)
             } else {
                 null
             }
+            val resourceFallback = if (
+                candidate.isInteractive &&
+                directText.isNullOrBlank() &&
+                directDesc.isNullOrBlank() &&
+                hintSnippet.isNullOrBlank() &&
+                harvestedLabel.isNullOrBlank()
+            ) {
+                candidate.cleanedResLabel
+            } else {
+                null
+            }
+
             val textSnippet = directText
-            val descSnippet = directDesc?.takeIf { it != textSnippet } ?: harvestedLabel
+            val descSnippet = directDesc?.takeIf { it != textSnippet }
+                ?: harvestedLabel
+                ?: resourceFallback
             val shortResId = candidate.raw.viewIdResourceName
                 ?.substringAfterLast("/")
                 ?.takeIf { it.isNotBlank() && it.length <= 28 }
@@ -174,6 +289,7 @@ class UiTreePruner @Inject constructor(
                 resId = shortResId,
                 bounds = candidate.raw.bounds.toCompactString(),
                 clickable = candidate.raw.isClickable,
+                parentClickable = candidate.parentClickable,
                 editable = candidate.raw.isEditable,
                 scrollable = candidate.raw.isScrollable,
                 enabled = candidate.raw.isEnabled,
@@ -199,13 +315,12 @@ class UiTreePruner @Inject constructor(
                 bounds = candidate.raw.bounds,
                 viewIdResourceName = candidate.raw.viewIdResourceName,
                 rawText = candidate.raw.text,
-                contentDescription = candidate.raw.contentDescription,
+                contentDescription = candidate.raw.contentDescription ?: resourceFallback,
                 className = candidate.raw.className,
                 semanticRole = role,
             )
             lineBuilder.append(formattedLine).append('\n')
 
-            // Build structural signature ignoring transient numeric counters/timestamps.
             structureBuilder
                 .append(pruned.cls).append(':')
                 .append(pruned.resId ?: "").append(':')
@@ -220,12 +335,25 @@ class UiTreePruner @Inject constructor(
             nodes = prunedNodes,
             isLoading = isLoadingState,
         )
-        val semanticsHeader = "STATE:${assessment.semanticSummary}\n"
         val rawBody = lineBuilder.toString().trimEnd()
-        val combinedText = if (semanticsHeader.length + rawBody.length <= maxChars) {
-            semanticsHeader + rawBody
-        } else {
-            rawBody
+        val resolvedAppName = appName.ifBlank {
+            redactedRoot.packageName.substringAfterLast('.').replaceFirstChar { it.uppercaseChar() }
+        }
+        val stateHeader = buildString {
+            append("APP_NAME=").append(resolvedAppName)
+            append(" PACKAGE=").append(redactedRoot.packageName.ifBlank { "unknown" })
+            append(" KEYBOARD_OPEN=").append(keyboardOpen)
+            append(" SCROLLABLE_UP=").append(scrollableUp)
+            append(" SCROLLABLE_DOWN=").append(scrollableDown)
+            append(" SCREEN_SIZE=").append(screenWidthPx).append('x').append(screenHeightPx)
+            append("\nSTATE:").append(assessment.semanticSummary)
+            append('\n')
+        }
+        val semanticsHeader = "STATE:${assessment.semanticSummary}\n"
+        val combinedText = when {
+            stateHeader.length + rawBody.length <= maxChars -> stateHeader + rawBody
+            semanticsHeader.length + rawBody.length <= maxChars -> semanticsHeader + rawBody
+            else -> rawBody
         }
         return PrunedScreen(
             packageName = redactedRoot.packageName,
@@ -240,8 +368,121 @@ class UiTreePruner @Inject constructor(
             navigationState = assessment.navigationState,
             dialogKind = assessment.dialogKind,
             semanticSummary = assessment.semanticSummary,
+            appName = resolvedAppName,
+            keyboardOpen = keyboardOpen,
+            scrollableUp = scrollableUp,
+            scrollableDown = scrollableDown,
+            screenWidthPx = screenWidthPx,
+            screenHeightPx = screenHeightPx,
+            passwordBounds = passwordBounds,
         )
     }
+
+    /**
+     * Re-formats a pruned screen after local ML Kit OCR labels are attached to
+     * unlabeled clickable nodes (and optionally appends sparse-screen OCR lines).
+     */
+    fun applyOcrEnrichment(
+        screen: PrunedScreen,
+        ocrByNodeId: Map<Int, String>,
+        sparseOcrLines: List<String> = emptyList(),
+        maxChars: Int = DEFAULT_MAX_CHARS,
+    ): PrunedScreen {
+        if (ocrByNodeId.isEmpty() && sparseOcrLines.isEmpty()) return screen
+        val updatedNodes = screen.nodes.map { node ->
+            val ocr = ocrByNodeId[node.nodeId]?.takeIf { it.isNotBlank() }
+            if (ocr != null) node.copy(ocrLabel = ocr) else node
+        }
+        val updatedTargets = screen.nodeTargets.toMutableMap()
+        ocrByNodeId.forEach { (nodeId, ocr) ->
+            val existing = updatedTargets[nodeId] ?: return@forEach
+            if (existing.rawText.isNullOrBlank() && existing.contentDescription.isNullOrBlank()) {
+                updatedTargets[nodeId] = existing.copy(contentDescription = ocr)
+            }
+        }
+
+        val header = buildString {
+            append("APP_NAME=").append(screen.appName.ifBlank { screen.packageName })
+            append(" PACKAGE=").append(screen.packageName.ifBlank { "unknown" })
+            append(" KEYBOARD_OPEN=").append(screen.keyboardOpen)
+            append(" SCROLLABLE_UP=").append(screen.scrollableUp)
+            append(" SCROLLABLE_DOWN=").append(screen.scrollableDown)
+            append(" SCREEN_SIZE=").append(screen.screenWidthPx).append('x').append(screen.screenHeightPx)
+            if (screen.semanticSummary.isNotBlank()) {
+                append("\nSTATE:").append(screen.semanticSummary)
+            }
+            append("\nPKG:").append(screen.packageName)
+        }
+        val builder = StringBuilder(header)
+        for (node in updatedNodes) {
+            val role = UiSemanticRole.entries.firstOrNull { it.wireValue == node.semanticRole } ?: UiSemanticRole.UNKNOWN
+            val flags = buildFlags(
+                clickable = node.clickable,
+                parentClickable = node.parentClickable,
+                editable = node.editable,
+                scrollable = node.scrollable,
+                enabled = node.enabled,
+                selected = node.selected,
+                checkable = false,
+                checked = false,
+            )
+            val line = formatCompactLine(node, flags, role)
+            if (builder.length + line.length + 1 <= maxChars) {
+                builder.append('\n').append(line)
+            }
+        }
+        if (sparseOcrLines.isNotEmpty()) {
+            val ocrBlock = "\nOCR_TEXT:\n" + sparseOcrLines.joinToString("\n") { "- $it" }
+            if (builder.length + ocrBlock.length <= maxChars) {
+                builder.append(ocrBlock)
+            }
+        }
+        val combined = builder.toString()
+        return screen.copy(
+            nodes = updatedNodes,
+            nodeTargets = updatedTargets,
+            compactText = combined,
+            estimatedTokens = (combined.length + 3) / 4,
+            ocrEnrichedCount = ocrByNodeId.size + sparseOcrLines.size,
+        )
+    }
+
+    /**
+     * Turns raw Android resource IDs like `com.app:id/btn_close` or `search_icon`
+     * into readable fallback labels (`"close"`, `"search"`). Returns null for vague IDs.
+     */
+    fun cleanResourceId(viewIdResourceName: String?): String? {
+        val raw = viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
+        if (raw.isBlank() || raw.length > 48) return null
+        val camelSplit = raw.replace(Regex("([a-z])([A-Z])"), "$1_$2")
+        val tokens = camelSplit
+            .lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotBlank() && it !in resourceNoiseTokens && !it.all(Char::isDigit) }
+        if (tokens.isEmpty()) return null
+        val joined = tokens.take(3).joinToString(" ")
+        if (joined in vagueResourceLabels || joined.length < 2) return null
+        return joined
+    }
+
+    private fun buildFlags(
+        clickable: Boolean,
+        parentClickable: Boolean,
+        editable: Boolean,
+        scrollable: Boolean,
+        enabled: Boolean,
+        selected: Boolean,
+        checkable: Boolean,
+        checked: Boolean,
+    ): String = buildList {
+        if (clickable) add("CLICKABLE")
+        if (parentClickable) add("PARENT_CLICKABLE")
+        if (editable) add("EDITABLE")
+        if (scrollable) add("SCROLLABLE")
+        if (!enabled) add("DISABLED")
+        if (selected) add("SELECTED")
+        if (checkable) add(if (checked) "CHECKED" else "UNCHECKED")
+    }.joinToString(",")
 
     private fun formatCompactLine(node: PrunedUiNode, flags: String, role: UiSemanticRole): String {
         val roleTag = when (role) {
@@ -268,6 +509,7 @@ class UiTreePruner @Inject constructor(
             }
             node.text?.let { append(" \"").append(it).append('"') }
             node.desc?.let { append(" desc=\"").append(it).append('"') }
+            node.ocrLabel?.let { append(" [OCR: \"").append(it).append("\"]") }
             node.hint?.let { append(" hint=\"").append(it).append('"') }
             node.resId?.let { append(" id=").append(it) }
             append(' ').append(node.bounds)
@@ -319,6 +561,8 @@ class UiTreePruner @Inject constructor(
         val raw: RawUiNode,
         val shortClass: String,
         val isInteractive: Boolean,
+        val parentClickable: Boolean,
+        val cleanedResLabel: String?,
     )
 
     companion object {

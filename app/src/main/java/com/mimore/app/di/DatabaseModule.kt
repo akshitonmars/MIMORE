@@ -6,6 +6,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.db.LocalUsageEventDao
+import com.mimore.app.data.db.MacroDao
 import com.mimore.app.data.db.MemoryDao
 import com.mimore.app.data.db.MimoreDatabase
 import com.mimore.app.data.db.TaskLogDao
@@ -74,6 +75,27 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `macro_records` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `intentSignature` TEXT NOT NULL,
+                    `appPackage` TEXT NOT NULL,
+                    `stepsJson` TEXT NOT NULL,
+                    `successCount` INTEGER NOT NULL,
+                    `lastUsedAtMs` INTEGER NOT NULL,
+                    `createdAtMs` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_macro_records_intentSignature_appPackage` ON `macro_records` (`intentSignature`, `appPackage`)",
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideMimoreDatabase(
@@ -84,7 +106,7 @@ object DatabaseModule {
             MimoreDatabase::class.java,
             "mimore_database.db",
         )
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
     }
@@ -103,4 +125,7 @@ object DatabaseModule {
 
     @Provides
     fun provideLocalUsageEventDao(db: MimoreDatabase): LocalUsageEventDao = db.localUsageEventDao()
+
+    @Provides
+    fun provideMacroDao(db: MimoreDatabase): MacroDao = db.macroDao()
 }

@@ -3,14 +3,26 @@ package com.mimore.app.brain
 import com.mimore.app.perception.ActionResult
 import com.mimore.app.perception.PerceptionState
 import com.mimore.app.perception.PerceptionUnavailableReason
+import com.mimore.app.perception.PrunedScreen
 import com.mimore.app.perception.ScrollDirection
 import kotlinx.coroutines.flow.MutableStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class HybridVisualCapture(
+    val screen: PrunedScreen,
+    val somJpegBytes: ByteArray? = null,
+    val ocrEnriched: Boolean = false,
+)
+
 interface ScreenPerceptionGateway {
     fun captureScreen(): PerceptionState
     suspend fun captureCompressedScreenshot(): ByteArray?
+    suspend fun captureHybridVisual(
+        screen: PrunedScreen,
+        renderSom: Boolean,
+        runOcr: Boolean = true,
+    ): HybridVisualCapture = HybridVisualCapture(screen = screen, somJpegBytes = null, ocrEnriched = false)
     fun unavailableReason(): PerceptionUnavailableReason = PerceptionUnavailableReason.NONE
 
     suspend fun awaitUiTransition(

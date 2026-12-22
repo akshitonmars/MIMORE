@@ -83,6 +83,8 @@ data class RawUiNode(
     val isClickable: Boolean = false,
     val isEditable: Boolean = false,
     val isScrollable: Boolean = false,
+    val canScrollUp: Boolean = false,
+    val canScrollDown: Boolean = false,
     val isCheckable: Boolean = false,
     val isChecked: Boolean = false,
     val isSelected: Boolean = false,
@@ -103,10 +105,12 @@ data class PrunedUiNode(
     val resId: String? = null,
     val bounds: String,
     val clickable: Boolean = false,
+    val parentClickable: Boolean = false,
     val editable: Boolean = false,
     val scrollable: Boolean = false,
     val enabled: Boolean = true,
     val selected: Boolean = false,
+    val ocrLabel: String? = null,
     val semanticRole: String = UiSemanticRole.UNKNOWN.wireValue,
 )
 
@@ -133,6 +137,14 @@ data class PrunedScreen(
     val navigationState: ScreenNavigationState = ScreenNavigationState.UNKNOWN,
     val dialogKind: ScreenDialogKind = ScreenDialogKind.NONE,
     val semanticSummary: String = "",
+    val appName: String = "",
+    val keyboardOpen: Boolean = false,
+    val scrollableUp: Boolean = false,
+    val scrollableDown: Boolean = false,
+    val screenWidthPx: Int = 1080,
+    val screenHeightPx: Int = 2400,
+    val passwordBounds: List<NodeBounds> = emptyList(),
+    val ocrEnrichedCount: Int = 0,
 ) {
     val isEmptyOrUnclickable: Boolean
         get() = nodes.isEmpty() || clickableCount == 0

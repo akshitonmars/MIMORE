@@ -6,6 +6,7 @@ import android.graphics.Path
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.mimore.app.brain.HybridVisualCapture
 import com.mimore.app.brain.ScreenPerceptionGateway
 import com.mimore.app.data.prefs.BackendConfigSource
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,8 @@ class AccessibilityBridge @Inject constructor(
     private val uiTreePruner: UiTreePruner,
     private val hardBlockGuard: HardBlockGuard,
     private val configSource: BackendConfigSource,
+    private val ocrLabelEnricher: OcrLabelEnricher = OcrLabelEnricher(PiiRedactor(), uiTreePruner),
+    private val somRenderer: SomRenderer = SomRenderer(),
 ) : ScreenPerceptionGateway {
     @Volatile
     private var service: MimoreAccessibilityService? = null
@@ -132,8 +135,16 @@ class AccessibilityBridge @Inject constructor(
         }
         _blockedBanner.value = null
 
+        val (screenW, screenH) = getScreenDimensions()
+        val appLabel = resolveAppLabel(svc, pkg)
         val rawTree = svc.snapshotNode(root, depth = 0)
-        val pruned = uiTreePruner.prune(rawTree, screenHeightPx = getScreenDimensions().second)
+        val pruned = uiTreePruner.prune(
+            root = rawTree,
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            appName = appLabel,
+            keyboardOpen = isImeVisible(),
+        )
         lastPrunedScreen = pruned
         rebuildLiveNodeCache(root, pruned.nodeTargets)
         return PerceptionState.Ready(pruned)
@@ -152,7 +163,85 @@ class AccessibilityBridge @Inject constructor(
             _blockedBanner.value = HardBlockGuard.PAUSED_MESSAGE
             return null
         }
-        return svc.takeCompressedScreenshotBytes()
+        val bitmap = svc.takeRawScreenshotBitmap() ?: return null
+        return try {
+            lastPrunedScreen?.passwordBounds?.let { somRenderer.redactPasswordRegionsInPlace(bitmap, it) }
+            val result = somRenderer.renderSomJpeg(
+                redactedBitmap = bitmap,
+                screen = lastPrunedScreen ?: PrunedScreen(
+                    packageName = pkg,
+                    nodes = emptyList(),
+                    nodeTargets = emptyMap(),
+                    compactText = "",
+                    screenHash = "",
+                    structuralFingerprint = "",
+                    clickableCount = 0,
+                    estimatedTokens = 0,
+                ),
+            )
+            result.jpegBytes
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    override suspend fun captureHybridVisual(
+        screen: PrunedScreen,
+        renderSom: Boolean,
+        runOcr: Boolean,
+    ): HybridVisualCapture {
+        val shouldRunOcr = runOcr && ocrLabelEnricher.needsOcr(screen)
+        if (!renderSom && !shouldRunOcr) {
+            return HybridVisualCapture(screen = screen, somJpegBytes = null, ocrEnriched = false)
+        }
+        val svc = service ?: return HybridVisualCapture(screen = screen)
+        val pkg = svc.rootInActiveWindow?.packageName?.toString().orEmpty()
+        val signals = svc.rootInActiveWindow?.let(::collectQuickSignals).orEmpty()
+        if (hardBlockGuard.evaluate(
+                packageName = pkg,
+                screenSignals = signals,
+                userBlockedPackages = configSource.currentConfig().protectedAppPackages,
+            ).isBlocked
+        ) {
+            _blockedBanner.value = HardBlockGuard.PAUSED_MESSAGE
+            return HybridVisualCapture(screen = screen)
+        }
+        val bitmap = svc.takeRawScreenshotBitmap() ?: return HybridVisualCapture(screen = screen)
+        return try {
+            // Mandatory local password blackout BEFORE OCR or SoM encoding.
+            somRenderer.redactPasswordRegionsInPlace(bitmap, screen.passwordBounds)
+            val enrichedScreen = if (shouldRunOcr) {
+                ocrLabelEnricher.enrichFromBitmap(screen, bitmap)
+            } else {
+                screen
+            }
+            if (enrichedScreen !== screen) {
+                lastPrunedScreen = enrichedScreen
+            }
+            val somBytes = if (renderSom) {
+                somRenderer.renderSomJpeg(bitmap, enrichedScreen).jpegBytes
+            } else {
+                null
+            }
+            HybridVisualCapture(
+                screen = enrichedScreen,
+                somJpegBytes = somBytes,
+                ocrEnriched = enrichedScreen.ocrEnrichedCount > screen.ocrEnrichedCount,
+            )
+        } catch (_: Throwable) {
+            HybridVisualCapture(screen = screen)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun resolveAppLabel(svc: MimoreAccessibilityService, packageName: String): String {
+        if (packageName.isBlank()) return ""
+        return runCatching {
+            val pm = svc.packageManager
+            val info = pm.getApplicationInfo(packageName, 0)
+            pm.getApplicationLabel(info).toString()
+        }.getOrDefault(packageName.substringAfterLast('.'))
     }
 
     fun getLiveNode(nodeId: Int): AccessibilityNodeInfo? {

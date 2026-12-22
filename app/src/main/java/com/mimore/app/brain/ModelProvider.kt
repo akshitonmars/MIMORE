@@ -26,6 +26,7 @@ data class ModelRequest(
     val taskState: String = "",
     val idempotencyKey: String = "",
     val isCompletionCheck: Boolean = false,
+    val perceptionMode: String = "XML_ONLY",
 ) {
     val hasScreenshot: Boolean get() = screenshotJpegBytes != null && screenshotJpegBytes.isNotEmpty()
 }

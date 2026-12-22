@@ -17,6 +17,8 @@ import com.mimore.app.intelligence.retrieval.IntelligenceRetriever
 import com.mimore.app.intelligence.verification.ActionVerificationEngine
 import com.mimore.app.perception.ActionResult
 import com.mimore.app.perception.HardBlockGuard
+import com.mimore.app.perception.PerceptionMode
+import com.mimore.app.perception.PerceptionModeDecider
 import com.mimore.app.perception.PerceptionState
 import com.mimore.app.perception.PerceptionUnavailableReason
 import com.mimore.app.perception.PiiRedactor
@@ -62,6 +64,9 @@ class AgentOrchestrator @Inject constructor(
     private val memoryStore: MemoryStore,
     private val fastPathEngine: DeterministicFastPathEngine = DeterministicFastPathEngine(),
     private val profiler: PipelineProfiler? = null,
+    private val perceptionModeDecider: PerceptionModeDecider = PerceptionModeDecider(),
+    private val macroCache: MacroCache? = null,
+    private val runTelemetryCollector: RunTelemetryCollector? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val learningScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -160,7 +165,33 @@ class AgentOrchestrator @Inject constructor(
         postActionVerifyMs: Long = POST_ACTION_VERIFY_DELAY_MS,
     ) {
         val taskId = taskLogSink.startTask(goal)
+        val runStartedMs = System.currentTimeMillis()
+        val stepDurationsMs = mutableListOf<Long>()
+        var lastProviderUsed = "Tier0"
+        var lastPerceptionModeUsed = PerceptionMode.XML_ONLY.wireValue
+        var lastStepExecuted = 0
+        var runOutcome = "UNKNOWN"
+        var telemetryEmitted = false
         val tracker = ExecutionStateTracker()
+        fun emitTelemetryOnce(outcome: String) {
+            if (telemetryEmitted) return
+            telemetryEmitted = true
+            runOutcome = outcome
+            val totalMs = (System.currentTimeMillis() - runStartedMs).coerceAtLeast(1L)
+            val avgStepMs = if (stepDurationsMs.isNotEmpty()) stepDurationsMs.average().toLong() else 0L
+            runTelemetryCollector?.record(
+                RunTelemetrySummary(
+                    taskId = taskId,
+                    perceptionMode = lastPerceptionModeUsed,
+                    providerUsed = lastProviderUsed,
+                    stepCount = lastStepExecuted,
+                    avgStepMs = avgStepMs,
+                    totalMs = totalMs,
+                    loopGuardTriggers = tracker.loopGuardTriggerCount,
+                    outcome = runOutcome,
+                ),
+            )
+        }
         val goalContract = TaskGoalContract.parse(piiRedactor.redactText(goal))
         val taskProgress = TaskProgressLedger(goalContract)
         val traces = mutableListOf<RecordedExecutionTrace>()
@@ -185,6 +216,14 @@ class AgentOrchestrator @Inject constructor(
         var lastTargetNode: PrunedUiNode? = null
         var previousPackage: String? = null
         var alreadyTypedSearch = false
+        var activeMacro: LoadedMacro? = if (resumeContext == null) {
+            runCatching {
+                macroCache?.findMatchingMacro(goal, tempContext.targetPackage.orEmpty())
+            }.getOrNull()
+        } else {
+            null
+        }
+        var activeMacroIdx = 0
 
         var tempContext = resumeContext?.copy(
             taskId = taskId,
@@ -227,6 +266,9 @@ class AgentOrchestrator @Inject constructor(
                         taskLogSink.recordStep(taskId, 0, "", shortcutOutcome.detail.take(40),
                             "Native OS shortcut", "intent_shortcut", shortcutOutcome.detail, "Tier0-Intent")
                         taskLogSink.finishTask(taskId, "COMPLETED", shortcutOutcome.detail)
+                        lastPerceptionModeUsed = "TIER0"
+                        lastProviderUsed = "Tier0-Intent"
+                        emitTelemetryOnce("COMPLETED")
                         return
                     }
                     lastActionSummary = shortcutOutcome.detail
@@ -329,6 +371,7 @@ class AgentOrchestrator @Inject constructor(
 
             for (step in 1..maxSteps) {
                 if (!currentCoroutineContext().isActive) break
+                lastStepExecuted = step
 
                 // 1. OBSERVE LIVE SCREEN (always fresh so nodeIds & bounds never go stale after app animations/loads)
                 var screen = when (val perception = perceptionGateway.captureScreenSettled()) {
@@ -520,8 +563,27 @@ class AgentOrchestrator @Inject constructor(
                 val safeGoal = piiRedactor.redactText(goal)
                 val blockedForScreen = tracker.blockedActionsFor(screen)
 
-                // 2. FAST-PATH DETERMINISTIC CHECK OR SELECTIVE REASONING
-                val fastDecision = if (!tracker.isInStallOrLoop) {
+                // 2. MACRO REPLAY -> FAST-PATH DETERMINISTIC CHECK -> HYBRID OCR/SOM REASONING
+                val macroDecision = if (
+                    activeMacro != null &&
+                    activeMacroIdx < activeMacro.steps.size &&
+                    !tracker.isInStallOrLoop
+                ) {
+                    val resolved = macroCache?.resolveActionForScreen(
+                        step = activeMacro.steps[activeMacroIdx],
+                        screen = screen,
+                        parameterValue = activeMacro.parameterValue,
+                    )
+                    if (resolved == null) {
+                        // Screen diverged from cached macro: seamlessly fall back to AI loop at this exact step.
+                        activeMacro = null
+                    }
+                    resolved
+                } else {
+                    null
+                }
+
+                val fastDecision = if (macroDecision == null && !tracker.isInStallOrLoop) {
                     fastPathEngine.evaluateScreenFastPath(
                         goal = safeGoal,
                         screen = screen,
@@ -536,22 +598,47 @@ class AgentOrchestrator @Inject constructor(
                 var providerUsed: String
                 var latestModelRequest: ModelRequest? = null
 
-                if (fastDecision is FastPathDecision.ExecuteDecision) {
+                if (macroDecision != null) {
+                    profiler?.recordFastPathHit()
+                    decision = macroDecision
+                    providerUsed = "MacroCache-Local"
+                    lastPerceptionModeUsed = "MACRO"
+                    lastProviderUsed = providerUsed
+                    activeMacroIdx++
+                    if (activeMacroIdx == activeMacro?.steps?.size) {
+                        val hitId = activeMacro?.id
+                        if (hitId != null) {
+                            learningScope.launch { runCatching { macroCache?.markHit(hitId) } }
+                        }
+                    }
+                } else if (fastDecision is FastPathDecision.ExecuteDecision) {
                     profiler?.recordFastPathHit()
                     decision = fastDecision.decision
                     providerUsed = "FastPath-Local"
+                    lastProviderUsed = providerUsed
                 } else {
-                    val unlabeledClickables = screen.nodes.count {
-                        it.clickable && it.enabled && it.text.isNullOrBlank() && it.desc.isNullOrBlank() && it.hint.isNullOrBlank()
+                    val forcedMode = runTelemetryCollector?.forcedPerceptionModeOverride?.let { raw ->
+                        runCatching { PerceptionMode.valueOf(raw) }.getOrNull()
                     }
-                    val hasAmbiguousIcons = unlabeledClickables >= 3 &&
-                        unlabeledClickables.toFloat() / screen.clickableCount.coerceAtLeast(1) >= 0.35f
-                    val needsScreenshot = screen.isEmptyOrUnclickable || tracker.isInStallOrLoop || hasAmbiguousIcons
-                    val screenshotBytes = if (needsScreenshot) {
-                        perceptionGateway.captureCompressedScreenshot()
+                    val perceptionMode = perceptionModeDecider.decide(
+                        screen = screen,
+                        loopGuardStrike = tracker.stallStrikeCount,
+                        forceMode = forcedMode,
+                    )
+                    lastPerceptionModeUsed = perceptionMode.wireValue
+                    val visualCapture = perceptionGateway.captureHybridVisual(
+                        screen = screen,
+                        renderSom = perceptionMode == PerceptionMode.SOM_VISION,
+                        runOcr = true,
+                    )
+                    screen = visualCapture.screen
+                    lastScreen = screen
+                    val screenshotBytes = if (perceptionMode == PerceptionMode.SOM_VISION) {
+                        visualCapture.somJpegBytes
                     } else {
                         null
                     }
+                    val inferStartedMs = System.currentTimeMillis()
 
                     updateState(
                         AgentRuntimeState.Running(
@@ -617,10 +704,12 @@ class AgentOrchestrator @Inject constructor(
                         intelligenceContext = retrievalBundle.promptContext,
                         taskState = goalContract.renderTaskState(taskProgress, screen),
                         idempotencyKey = "$taskId-s$step-${screen.screenHash}",
+                        perceptionMode = perceptionMode.wireValue,
                     )
                     latestModelRequest = request
 
                     val routedResult = inferenceGateway.routeAndInfer(request)
+                    stepDurationsMs += (System.currentTimeMillis() - inferStartedMs).coerceAtLeast(1L)
                     if (routedResult.isFailure) {
                         val errMsg = routedResult.exceptionOrNull()?.message ?: "Backend request failed"
                         lastInterruptedContext = tempContext.copy(interrupted = true, updatedAtMs = System.currentTimeMillis())
@@ -645,6 +734,7 @@ class AgentOrchestrator @Inject constructor(
                     val modelResult = routedResult.getOrThrow()
                     decision = modelResult.decision
                     providerUsed = modelResult.providerUsed
+                    lastProviderUsed = providerUsed
                 }
 
                 // A planner's DONE is a claim, not proof. Refresh the screen and ask
@@ -924,10 +1014,16 @@ class AgentOrchestrator @Inject constructor(
                                 capturedCandidates = decision.capturedItems,
                                 libraryCaptureAllowed = prefsNow.allowLibraryCapture,
                             )
+                            macroCache?.saveFromCompletedTask(
+                                goal = goal,
+                                appPackage = screen.packageName,
+                                traces = traces,
+                            )
                             handleLibraryCapture(goal, decision)
                             taskLogSink.finishTask(taskId, "COMPLETED", summary)
                         }
                     }
+                    emitTelemetryOnce("COMPLETED")
                     return
                 }
 
@@ -1054,6 +1150,16 @@ class AgentOrchestrator @Inject constructor(
             updateState(AgentRuntimeState.Failed(errMsg))
             taskLogSink.finishTask(taskId, "FAILED", errMsg)
         } finally {
+            if (!telemetryEmitted) {
+                val fallbackOutcome = when (_state.value) {
+                    is AgentRuntimeState.Completed -> "COMPLETED"
+                    is AgentRuntimeState.PausedBlocked -> "PAUSED_BLOCKED"
+                    is AgentRuntimeState.Cancelled -> "CANCELLED"
+                    is AgentRuntimeState.Failed -> "FAILED"
+                    else -> "FINISHED"
+                }
+                emitTelemetryOnce(fallbackOutcome)
+            }
             intelligenceRetriever.clearTaskCache(taskId)
         }
     }

@@ -1,5 +1,5 @@
 import { verifyClientAuth } from '../_lib/auth.js';
-import { planIntentAndTier } from '../_lib/providerRouter.js';
+import { planIntentAndTier, warmSelfHostedGuiEndpoint } from '../_lib/providerRouter.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -11,6 +11,9 @@ export default async function handler(req, res) {
   if (!payload.goal) {
     return res.status(400).json({ error: 'Missing required field: goal' });
   }
+
+  // Non-blocking background warm-up ping to hide cold starts on self-hosted GUI endpoints.
+  warmSelfHostedGuiEndpoint().catch(() => {});
 
   const outcome = await planIntentAndTier(payload);
   if (outcome.ok) {

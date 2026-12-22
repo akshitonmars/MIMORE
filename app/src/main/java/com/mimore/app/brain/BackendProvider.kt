@@ -203,6 +203,7 @@ class BackendProvider @Inject constructor(
             taskState = request.taskState,
             idempotencyKey = request.idempotencyKey,
             isCompletionCheck = request.isCompletionCheck,
+            perceptionMode = request.perceptionMode,
         )
 
         val headers = buildHeaders(cfg.clientAccessToken)
@@ -517,6 +518,8 @@ class BackendProvider @Inject constructor(
         val idempotencyKey: String = "",
         @SerialName("is_completion_check")
         val isCompletionCheck: Boolean = false,
+        @SerialName("perception_mode")
+        val perceptionMode: String = "XML_ONLY",
     )
 
     @Serializable

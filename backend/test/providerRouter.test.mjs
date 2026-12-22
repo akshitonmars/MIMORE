@@ -59,8 +59,8 @@ test('completion-check prompt treats planner completion as unverified and requir
 });
 
 test('bounds max_tokens per task instead of defaulting to 65536', () => {
-  assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 384);
-  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 900);
+  assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 160);
+  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 768);
   assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 600, {}), 600);
 });
 
@@ -875,18 +875,74 @@ test('disables Gemini thinking on routine UI steps and keeps light thinking on p
     const body = JSON.parse(init.body);
     seenThinking.push(body.generationConfig?.thinkingConfig?.thinkingBudget);
     return jsonResponse(200, {
-      candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Tap', action: 'tap', node_id: 1 }) }] } }],
+      candidates: [{ content: { parts: [{ text: JSON.stringify({ action: 'tap_node', node_id: 1, short_label: 'Tapped next', thought: 'Advance screen' }) }] } }],
     });
   };
 
-  await executeWithOrchestration(
-    { goal: 'Tap next', step: 2, maxSteps: 10, prunedScreenText: '#1 Button "Next" [click]' },
+  const routine = await executeWithOrchestration(
+    { goal: 'Tap next', step: 2, maxSteps: 10, prunedScreenText: '#1 Button "Next" [CLICKABLE]' },
     { env: { GEMINI_API_KEY: 'gem-key' }, fetchImpl, healthRegistry: new ProviderHealthRegistry(), sleepImpl: async () => {}, logger: () => {} },
   );
-  await executeWithOrchestration(
-    { goal: 'Plan order', step: 1, maxSteps: 10, requiresPlanning: true, prunedScreenText: '#1 Button "Shop" [click]' },
+  const planning = await executeWithOrchestration(
+    { goal: 'Plan order', step: 1, maxSteps: 10, requiresPlanning: true, prunedScreenText: '#1 Button "Shop" [CLICKABLE]' },
     { env: { GEMINI_API_KEY: 'gem-key' }, fetchImpl, healthRegistry: new ProviderHealthRegistry(), sleepImpl: async () => {}, logger: () => {} },
   );
 
-  assert.deepEqual(seenThinking, [0, 256]);
+  assert.deepEqual(seenThinking, [0, 128]);
+  assert.equal(routine.body.decision.action, 'tap');
+  assert.equal(planning.body.decision.action, 'tap');
+});
+
+test('normalizes new tap_xy / type_text schema and supports self-hosted GUI warm-up & fallback', async () => {
+  const fetchImpl = async (url) => {
+    if (url.includes('selfhosted.local')) {
+      return jsonResponse(503, { error: 'cold starting' });
+    }
+    if (url.includes('generativelanguage.googleapis.com')) {
+      return jsonResponse(200, {
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                action: 'tap_xy',
+                node_id: null,
+                x: 500,
+                y: 250,
+                short_label: 'Tapped thumbnail',
+                thought: 'Pick visible photo center',
+              }),
+            }],
+          },
+        }],
+      });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+
+  const res = await executeWithOrchestration(
+    {
+      goal: 'Share whiteboard photo',
+      step: 2,
+      maxSteps: 15,
+      perception_mode: 'SOM_VISION',
+      screenshotBase64: 'ZmFrZQ==',
+      prunedScreenText: '#1 View [CLICKABLE]',
+    },
+    {
+      env: {
+        SELF_HOSTED_GUI_URL: 'https://selfhosted.local',
+        GEMINI_API_KEY: 'gem-key',
+      },
+      fetchImpl,
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+    },
+  );
+
+  assert.equal(res.ok, true);
+  assert.equal(res.body.decision.action, 'tap');
+  assert.equal(res.body.decision.x_pct, 0.5);
+  assert.equal(res.body.decision.y_pct, 0.25);
+  assert.ok(res.body.providerUsed.includes('Gemini Vision'));
 });

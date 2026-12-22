@@ -117,6 +117,8 @@ class MainActivity : ComponentActivity() {
                 val goalInput by viewModel.goalInput.collectAsStateWithLifecycle()
                 val agentState by viewModel.agentState.collectAsStateWithLifecycle()
                 val backendHealth by viewModel.backendHealth.collectAsStateWithLifecycle()
+                val recentRunTelemetry by viewModel.recentRunTelemetry.collectAsStateWithLifecycle()
+                val forcedPerceptionMode by viewModel.forcedPerceptionMode.collectAsStateWithLifecycle()
                 val libraryItems by viewModel.libraryItems.collectAsStateWithLifecycle()
                 val memories by viewModel.memories.collectAsStateWithLifecycle()
                 val memoryStorage by viewModel.memoryStorage.collectAsStateWithLifecycle()
@@ -570,6 +572,11 @@ class MainActivity : ComponentActivity() {
                                     librarySection = LibrarySection.MEMORY
                                     activeTab = MimoreTab.LIBRARY
                                 },
+                                recentTelemetry = recentRunTelemetry,
+                                forcedPerceptionMode = forcedPerceptionMode,
+                                onSetForcedPerceptionMode = viewModel::setForcedPerceptionMode,
+                                onClearTelemetry = viewModel::clearTelemetryRuns,
+                                onClearCachedShortcuts = viewModel::clearCachedShortcuts,
                             )
                             MimoreSubpage.USAGE -> UsageDashboardScreen(
                                 usageSnapshot = usageSnapshot,

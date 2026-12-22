@@ -1,0 +1,156 @@
+package com.mimore.app.perception
+
+import android.graphics.Bitmap
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.suspendCancellableCoroutine
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Pure bounding-box + text element extracted by local OCR so matching logic
+ * stays deterministic and testable on the JVM without ML Kit runtime.
+ */
+data class OcrTextElement(
+    val text: String,
+    val bounds: NodeBounds,
+)
+
+/**
+ * Runs on-device Google ML Kit Text Recognition v2 (~20-30ms offline, zero API cost)
+ * when a screen has unlabeled clickable XML nodes or sparse readable elements.
+ * Always passes extracted OCR strings through [PiiRedactor] before leaving device.
+ */
+@Singleton
+class OcrLabelEnricher @Inject constructor(
+    private val piiRedactor: PiiRedactor,
+    private val uiTreePruner: UiTreePruner,
+) {
+    private val recognizer by lazy {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    fun needsOcr(screen: PrunedScreen): Boolean {
+        if (screen.isEmptyOrUnclickable) return true
+        val unlabeledClickables = countUnlabeledClickables(screen)
+        val readableNodes = screen.nodes.count {
+            !it.text.isNullOrBlank() || !it.desc.isNullOrBlank()
+        }
+        return unlabeledClickables >= 1 || readableNodes < 3
+    }
+
+    fun countUnlabeledClickables(screen: PrunedScreen): Int {
+        return screen.nodes.count { node ->
+            node.clickable &&
+                node.enabled &&
+                node.text.isNullOrBlank() &&
+                node.desc.isNullOrBlank() &&
+                node.ocrLabel.isNullOrBlank() &&
+                uiTreePruner.cleanResourceId(node.resId) == null
+        }
+    }
+
+    /**
+     * Runs ML Kit OCR on a password-redacted Bitmap and injects matched text into
+     * unlabeled clickable XML nodes as `[OCR: "..."]`.
+     */
+    suspend fun enrichFromBitmap(screen: PrunedScreen, redactedBitmap: Bitmap): PrunedScreen {
+        if (!needsOcr(screen)) return screen
+        val elements = extractElements(redactedBitmap)
+        if (elements.isEmpty()) return screen
+        return enrichWithElements(screen, elements)
+    }
+
+    fun enrichWithElements(screen: PrunedScreen, rawElements: List<OcrTextElement>): PrunedScreen {
+        if (rawElements.isEmpty()) return screen
+        val sanitized = rawElements.mapNotNull { el ->
+            val cleaned = piiRedactor.redactText(el.text.trim().replace(Regex("\\s+"), " "))
+            if (cleaned.length < 2) null else OcrTextElement(cleaned.take(60), el.bounds)
+        }
+        if (sanitized.isEmpty()) return screen
+
+        val ocrByNodeId = linkedMapOf<Int, String>()
+        val usedIndices = mutableSetOf<Int>()
+
+        for (node in screen.nodes) {
+            if (!node.clickable || !node.enabled) continue
+            val isUnlabeled = node.text.isNullOrBlank() &&
+                node.desc.isNullOrBlank() &&
+                node.ocrLabel.isNullOrBlank() &&
+                uiTreePruner.cleanResourceId(node.resId) == null
+            if (!isUnlabeled) continue
+            val targetBounds = screen.nodeTargets[node.nodeId]?.bounds ?: continue
+            val matched = mutableListOf<String>()
+            sanitized.forEachIndexed { idx, el ->
+                if (intersects(el.bounds, targetBounds)) {
+                    matched += el.text
+                    usedIndices += idx
+                }
+            }
+            if (matched.isNotEmpty()) {
+                ocrByNodeId[node.nodeId] = matched.distinct().take(2).joinToString(" · ").take(56)
+            }
+        }
+
+        val isSparse = screen.isEmptyOrUnclickable ||
+            screen.nodes.count { !it.text.isNullOrBlank() || !it.desc.isNullOrBlank() } < 3
+        val sparseLines = if (isSparse) {
+            sanitized.filterIndexed { idx, _ -> idx !in usedIndices }
+                .map { it.text }
+                .distinct()
+                .take(8)
+        } else {
+            emptyList()
+        }
+
+        return uiTreePruner.applyOcrEnrichment(
+            screen = screen,
+            ocrByNodeId = ocrByNodeId,
+            sparseOcrLines = sparseLines,
+        )
+    }
+
+    private suspend fun extractElements(bitmap: Bitmap): List<OcrTextElement> {
+        return suspendCancellableCoroutine { cont ->
+            val image = InputImage.fromBitmap(bitmap, 0)
+            recognizer.process(image)
+                .addOnSuccessListener { visionText ->
+                    val elements = mutableListOf<OcrTextElement>()
+                    for (block in visionText.textBlocks) {
+                        for (line in block.lines) {
+                            val box = line.boundingBox ?: continue
+                            val text = line.text.trim()
+                            if (text.isNotEmpty() && box.width() > 0 && box.height() > 0) {
+                                elements += OcrTextElement(
+                                    text = text,
+                                    bounds = NodeBounds(box.left, box.top, box.right, box.bottom),
+                                )
+                            }
+                        }
+                    }
+                    if (cont.isActive) cont.resume(elements)
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(emptyList())
+                }
+        }
+    }
+
+    private fun intersects(ocr: NodeBounds, node: NodeBounds): Boolean {
+        if (!ocr.isValidArea || !node.isValidArea) return false
+        val cx = ocr.centerX
+        val cy = ocr.centerY
+        if (cx in node.left..node.right && cy in node.top..node.bottom) {
+            return true
+        }
+        val overlapW = (min(ocr.right, node.right) - max(ocr.left, node.left)).coerceAtLeast(0)
+        val overlapH = (min(ocr.bottom, node.bottom) - max(ocr.top, node.top)).coerceAtLeast(0)
+        val overlapArea = overlapW * overlapH
+        val ocrArea = (ocr.width * ocr.height).coerceAtLeast(1)
+        return overlapArea.toFloat() / ocrArea.toFloat() >= 0.30f
+    }
+}
