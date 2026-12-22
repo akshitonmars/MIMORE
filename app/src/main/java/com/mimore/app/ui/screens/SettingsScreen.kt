@@ -553,15 +553,16 @@ fun SettingsScreen(
                         }
 
                         val proInteraction = remember { MutableInteractionSource() }
+                        val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)
                         val proLabel = when {
                             isPro -> "Pro"
                             preferences.proWaitlistJoined -> "Waitlist"
                             else -> "Upgrade"
                         }
                         Surface(
-                            color = if (isPro) p.accentSubtle else if (preferences.proWaitlistJoined) p.secondaryBackground else p.accent,
+                            color = if (isPro || preferences.proWaitlistJoined) p.successSubtle else p.success,
                             shape = RoundedCornerShape(12.dp),
-                            border = if (isPro || preferences.proWaitlistJoined) BorderStroke(0.8.dp, p.hairline) else null,
+                            border = if (isPro || preferences.proWaitlistJoined) BorderStroke(0.8.dp, p.success.copy(alpha = 0.35f)) else null,
                             shadowElevation = 0.dp,
                             modifier = Modifier
                                 .springyPressScale(proInteraction)
@@ -574,7 +575,7 @@ fun SettingsScreen(
                             Text(
                                 text = proLabel,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isPro) p.accent else if (preferences.proWaitlistJoined) p.secondaryText else p.onAccent,
+                                color = if (isPro || preferences.proWaitlistJoined) p.success else onProGreen,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                                 maxLines = 1,
                             )
@@ -945,11 +946,11 @@ private fun SettingsTopBar(
         }
 
         Surface(
-            color = if (isPro) p.accentSubtle else p.elevatedSurface,
+            color = if (isPro) p.successSubtle else p.elevatedSurface,
             shape = CircleShape,
             border = BorderStroke(
                 width = 0.8.dp,
-                color = if (isPro) p.accent.copy(alpha = 0.35f) else p.hairline,
+                color = if (isPro) p.success.copy(alpha = 0.35f) else p.hairline,
             ),
             shadowElevation = 0.dp,
             modifier = Modifier
@@ -966,7 +967,7 @@ private fun SettingsTopBar(
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 0.9.sp,
                 ),
-                color = if (isPro) p.accent else p.secondaryText,
+                color = if (isPro) p.success else p.secondaryText,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }

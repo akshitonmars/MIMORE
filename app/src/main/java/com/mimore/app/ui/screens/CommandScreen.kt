@@ -265,10 +265,11 @@ fun CommandScreen(
             ) {
                 val isPro = false
                 val proTagInteraction = remember { MutableInteractionSource() }
+                val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)
                 Surface(
                     shape = CircleShape,
-                    color = if (isPro) Color.Transparent else Color(0xFF10B981).copy(alpha = 0.13f),
-                    border = if (isPro) null else BorderStroke(0.8.dp, Color(0xFF059669).copy(alpha = 0.35f)),
+                    color = if (isPro) p.success else p.successSubtle,
+                    border = if (isPro) null else BorderStroke(0.8.dp, p.success.copy(alpha = 0.35f)),
                     shadowElevation = 0.dp,
                     modifier = Modifier
                         .height(28.dp)
@@ -282,46 +283,17 @@ fun CommandScreen(
                         .semantics { contentDescription = if (isPro) "Mimore Pro" else "Explore Mimore Pro" },
                 ) {
                     Box(
-                        modifier = Modifier
-                            .then(
-                                if (isPro) {
-                                    Modifier.background(
-                                        brush = Brush.linearGradient(
-                                            listOf(
-                                                Color(0xFF065F46),
-                                                Color(0xFF059669),
-                                                Color(0xFF10B981),
-                                            ),
-                                        ),
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .padding(horizontal = 10.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            if (!isPro) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF10B981)),
-                                )
-                            }
-                            Text(
-                                text = if (isPro) "PRO" else "Pro",
-                                color = if (isPro) Color.White else Color(0xFF059669),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = if (isPro) 0.5.sp else 0.1.sp,
-                                maxLines = 1,
-                            )
-                        }
+                        Text(
+                            text = if (isPro) "PRO" else "Pro",
+                            color = if (isPro) onProGreen else p.success,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = if (isPro) 0.5.sp else 0.1.sp,
+                            maxLines = 1,
+                        )
                     }
                 }
 
@@ -462,8 +434,8 @@ fun CommandScreen(
                                 )
                                 Text(
                                     text = "Mimore Pro",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = p.secondaryText,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = p.success,
                                     modifier = Modifier
                                         .clickable(onClick = onOpenPro)
                                         .padding(vertical = 2.dp),

@@ -71,9 +71,6 @@ import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.theme.NewsreaderFontFamily
 import com.mimore.app.ui.viewmodel.AuthUiState
 
-private val ProEmeraldText = Color(0xFF059669)
-private val ProEmeraldAccent = Color(0xFF10B981)
-
 @Composable
 fun ProfileScreen(
     preferences: AppPreferencesState,
@@ -532,14 +529,14 @@ fun ProfileScreen(
                         Surface(
                             shape = CircleShape,
                             color = if (isPro || preferences.proWaitlistJoined) {
-                                ProEmeraldAccent.copy(alpha = 0.14f)
+                                p.successSubtle
                             } else {
                                 p.background
                             },
                             border = BorderStroke(
                                 width = 0.8.dp,
                                 color = if (isPro || preferences.proWaitlistJoined) {
-                                    ProEmeraldAccent.copy(alpha = 0.35f)
+                                    p.success.copy(alpha = 0.35f)
                                 } else {
                                     p.hairline
                                 },
@@ -555,7 +552,7 @@ fun ProfileScreen(
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium,
-                                color = if (isPro || preferences.proWaitlistJoined) ProEmeraldText else p.secondaryText,
+                                color = if (isPro || preferences.proWaitlistJoined) p.success else p.secondaryText,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             )
                         }
@@ -621,7 +618,7 @@ fun ProfileScreen(
                             preferences.proWaitlistJoined -> "Joined"
                             else -> "Waitlist"
                         },
-                        trailingTone = if (isPro || preferences.proWaitlistJoined) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.NEUTRAL,
+                        trailingTone = MimoreBadgeTone.SUCCESS,
                         onClick = onOpenPro,
                     )
 

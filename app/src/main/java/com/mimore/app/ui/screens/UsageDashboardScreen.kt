@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,13 +14,17 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.mimore.app.data.usage.LimitReason
@@ -27,7 +32,6 @@ import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.data.usage.UsageSnapshot
 import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreEmptyState
-import com.mimore.app.ui.components.MimorePrimaryButton
 import com.mimore.app.ui.components.MimoreSettingsGroup
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreStatusBadge
@@ -87,10 +91,11 @@ fun UsageDashboardScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val isPro = usageSnapshot.plan.equals("pro", ignoreCase = true)
                     Text(
-                        text = if (usageSnapshot.plan.equals("pro", ignoreCase = true)) "Mimore Pro" else "Free plan",
+                        text = if (isPro) "Mimore Pro" else "Free plan",
                         style = MaterialTheme.typography.headlineLarge,
-                        color = p.primaryText,
+                        color = if (isPro) p.success else p.primaryText,
                     )
                     Text(
                         text = if (usageSnapshot.syncedWithServer) {
@@ -219,11 +224,28 @@ fun UsageDashboardScreen(
                 }
             }
 
-            MimorePrimaryButton(
-                text = "View Mimore Pro",
+            val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)
+            Button(
                 onClick = onOpenPro,
-                modifier = Modifier.fillMaxWidth(),
-            )
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = p.success,
+                    contentColor = onProGreen,
+                ),
+                elevation = ButtonDefaults.buttonElevation(
+                    defaultElevation = if (p.isDark) 0.dp else 1.dp,
+                    pressedElevation = 0.dp,
+                ),
+                shape = RoundedCornerShape(MimoreSpacing.buttonRadius),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+            ) {
+                Text(
+                    text = "View Mimore Pro",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
 
             Spacer(Modifier.height(16.dp))
         }

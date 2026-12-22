@@ -403,8 +403,9 @@ fun ActionsHistoryDrawer(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)
                     Surface(
-                        color = p.accentSubtle,
+                        color = p.successSubtle,
                         shape = RoundedCornerShape(13.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -423,7 +424,7 @@ fun ActionsHistoryDrawer(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Surface(
-                                color = p.accent,
+                                color = p.success,
                                 shape = RoundedCornerShape(6.dp),
                             ) {
                                 Text(
@@ -432,7 +433,7 @@ fun ActionsHistoryDrawer(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 10.sp,
                                     ),
-                                    color = p.onAccent,
+                                    color = onProGreen,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
                                 )
                             }
@@ -444,7 +445,7 @@ fun ActionsHistoryDrawer(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            ChevronRightIcon(tint = p.accent, size = 12.dp)
+                            ChevronRightIcon(tint = p.success, size = 12.dp)
                         }
                     }
 
@@ -625,12 +626,6 @@ private fun DrawerSuggestionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(p.accent.copy(alpha = 0.85f)),
-            )
             Text(
                 text = prompt,
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
@@ -654,12 +649,6 @@ private fun DrawerTaskRow(
     val timeText = remember(session.startedAtMs) {
         SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(session.startedAtMs))
     }
-    val statusDotColor = when (session.status) {
-        "COMPLETED" -> p.success
-        "RUNNING" -> p.accent
-        "CANCELLED" -> p.warning
-        else -> p.danger
-    }
 
     Surface(
         color = p.elevatedSurface.copy(alpha = 0.45f),
@@ -681,12 +670,6 @@ private fun DrawerTaskRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(statusDotColor),
-            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
