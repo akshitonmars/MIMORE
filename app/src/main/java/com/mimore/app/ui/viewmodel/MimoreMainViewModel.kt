@@ -18,7 +18,6 @@ import com.mimore.app.data.db.MemoryCategory
 import com.mimore.app.data.db.MemoryRecordEntity
 import com.mimore.app.data.db.estimatedSizeBytes
 import com.mimore.app.data.usage.MemoryStorageStats
-import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.data.db.MemorySource
 import com.mimore.app.data.db.TaskLogDao
 import com.mimore.app.data.db.TaskLogEntity
