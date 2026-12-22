@@ -45,23 +45,50 @@ class IntentExecutor @Inject constructor(
             }
         }
 
-        // Known app name lookup
-        for ((keyword, pkg) in knownPackages) {
-            if (Regex("""\b${Regex.escape(keyword)}\b""").containsMatchIn(textLower)) {
-                return pkg
-            }
+        // 1. Prefer an explicit opening verb ("open YouTube", "launch Keep") so multi-app
+        // goals like "Open YouTube ... share on WhatsApp" always launch the SOURCE app first.
+        OPEN_APP_LEAD_REGEX.find(textLower)?.let { match ->
+            val leadPhrase = match.groupValues[1].trim()
+            knownPackages.entries.firstOrNull { (keyword, _) ->
+                Regex("""\b${Regex.escape(keyword)}\b""").containsMatchIn(leadPhrase)
+            }?.let { return it.value }
         }
 
-        // Fallback query across installed launcher apps
-        val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
-        val activities = context.packageManager.queryIntentActivities(mainIntent, 0)
-        for (resolveInfo in activities) {
-            val label = resolveInfo.loadLabel(context.packageManager)?.toString()?.lowercase().orEmpty()
-            if (label.length >= 3 && textLower.contains(label)) {
-                return resolveInfo.activityInfo.packageName
+        // 2. Otherwise pick the earliest-mentioned known app in the sentence (not map order).
+        var bestPkg: String? = null
+        var bestPos = Int.MAX_VALUE
+        for ((keyword, pkg) in knownPackages) {
+            val hit = Regex("""\b${Regex.escape(keyword)}\b""").find(textLower)
+            if (hit != null && hit.range.first < bestPos) {
+                bestPos = hit.range.first
+                bestPkg = pkg
             }
         }
-        return null
+        if (bestPkg != null) return bestPkg
+
+        // 3. Fallback query across installed launcher apps (also earliest match wins)
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+        val activities = context.packageManager.queryIntentActivities(mainIntent, 0)
+        var bestLauncherPkg: String? = null
+        var bestLauncherPos = Int.MAX_VALUE
+        for (resolveInfo in activities) {
+            val label = resolveInfo.loadLabel(context.packageManager)?.toString()?.lowercase().orEmpty()
+            if (label.length >= 3) {
+                val idx = textLower.indexOf(label)
+                if (idx >= 0 && idx < bestLauncherPos) {
+                    bestLauncherPos = idx
+                    bestLauncherPkg = resolveInfo.activityInfo.packageName
+                }
+            }
+        }
+        return bestLauncherPkg
+    }
+
+    companion object {
+        private val OPEN_APP_LEAD_REGEX = Regex(
+            """^\s*(?:please\s+)?(?:open|launch|start|go\s+to)\s+([^,.;]+?)(?:,|\s+and\s+|\s+then\s+|\s+to\s+|$)""",
+            RegexOption.IGNORE_CASE,
+        )
     }
 
     fun launchApp(appNameOrPackage: String): Boolean {

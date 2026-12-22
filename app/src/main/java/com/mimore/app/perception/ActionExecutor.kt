@@ -100,6 +100,17 @@ class ActionExecutor @Inject constructor(
         }
 
         if (editableNode == null) {
+            // Never tap obvious microphone/voice-recording buttons when trying to type text.
+            val nodeMeta = listOfNotNull(
+                targetNode.text?.toString(),
+                targetNode.contentDescription?.toString(),
+                targetNode.viewIdResourceName?.substringAfterLast('/'),
+            ).joinToString(" ").lowercase()
+            val isVoiceOrMicButton = listOf("recording", "voice typing", "microphone", "dictate", "voice note", "voice search", "speak now")
+                .any { nodeMeta.contains(it) }
+            if (isVoiceOrMicButton) {
+                return ActionResult.Failed("Refused to type into voice/recording button #$resolvedId")
+            }
             if (!performClickOrAncestor(targetNode)) {
                 return ActionResult.Failed("Could not open input control #$nodeId")
             }

@@ -144,7 +144,7 @@ class SomRenderer @Inject constructor() {
 
     companion object {
         const val TARGET_WIDTH_PX = 720
-        const val JPEG_QUALITY = 70
+        const val JPEG_QUALITY = 55
         private val INK_PRIMARY_COLOR = Color.rgb(0x19, 0x18, 0x15)
         private val BOX_STROKE_COLOR = Color.argb(120, 0x19, 0x18, 0x15)
     }

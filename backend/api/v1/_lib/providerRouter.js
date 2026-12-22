@@ -34,7 +34,8 @@ const PER_PROVIDER_DEFAULT_CAPS = {
   nvidia: 1024,
 };
 
-const TOTAL_REQUEST_BUDGET_MS = 26000;
+const TOTAL_REQUEST_BUDGET_MS = 12000;
+const noThinkingModels = new Set();
 const PERMANENT_BILLING_COOLDOWN_MS = 15 * 60 * 1000;
 const PERMANENT_AUTH_COOLDOWN_MS = 30 * 60 * 1000;
 const RATE_LIMIT_BASE_COOLDOWN_MS = 30 * 1000;
@@ -228,9 +229,10 @@ export function computeTaskMaxTokens(payload, providerCap, env = process.env) {
     Boolean(payload.is_completion_check) ||
     Number(payload.step) <= 1;
 
-  // Bounded cap (320) for routine zero-thinking steps so JSON never truncates into 502 failovers.
+  // Bounded cap (320 routine / 450 planning) keeps JSON complete while staying under
+  // OpenRouter's affordable-credit ceiling and Groq's 8,000 TPM free tier.
   const baseLimit = isComplex
-    ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 768, 160, 2048)
+    ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 450, 160, 2048)
     : parseIntEnv(env, 'MAX_TOKENS_STEP', 320, 128, 1280);
 
   return Math.min(baseLimit, providerCap);
@@ -304,6 +306,20 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
   const yPct = rawY === null ? null : (rawY > 1 ? rawY / 1000 : rawY);
   const conciseThought = String(parsed.thought || '').trim().split(/\s+/).slice(0, 10).join(' ');
 
+  let resolvedText = parsed.text != null ? String(parsed.text) : null;
+  if ((normalizedAction === 'open_app' || normalizedAction === 'open_settings') && (!resolvedText || !resolvedText.trim())) {
+    const alt = parsed.app ?? parsed.app_name ?? parsed.target ?? parsed.target_app ?? parsed.package ?? parsed.package_name;
+    if (alt != null && String(alt).trim()) {
+      resolvedText = String(alt).trim();
+    } else {
+      const hintSource = `${parsed.short_label || ''} ${parsed.thought || ''}`;
+      const match = /\b(?:open(?:ed)?|launch(?:ed)?|start(?:ed)?|switch(?:ed)? to)\s+([A-Za-z][A-Za-z0-9+._-]{1,24})/i.exec(hintSource);
+      if (match && !/^(the|an|a|app|it|this|settings|screen|note|chat|video|search)$/i.test(match[1])) {
+        resolvedText = match[1];
+      }
+    }
+  }
+
   return {
     action: normalizedAction,
     node_id: typeof parsed.node_id === 'number' ? parsed.node_id : null,
@@ -311,7 +327,7 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
     y_pct: yPct,
     x: typeof parsed.x === 'number' ? parsed.x : null,
     y: typeof parsed.y === 'number' ? parsed.y : null,
-    text: parsed.text != null ? String(parsed.text) : null,
+    text: resolvedText,
     submit: Boolean(parsed.submit),
     direction: parsed.direction != null ? String(parsed.direction) : null,
     short_label: deriveShortLabel({ ...parsed, action: normalizedAction }),
@@ -543,7 +559,8 @@ async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxToke
     });
   }
 
-  const supportsThinkingConfig = /2\.5|3\.|flash|pro/i.test(cfg.model);
+  const isGemini3 = /^gemini-3/i.test(cfg.model);
+  const supportsThinkingConfig = /2\.5|3\.|flash|pro/i.test(cfg.model) && !noThinkingModels.has(cfg.model);
   const sendRequest = async (includeThinking) => {
     const generationConfig = {
       temperature: 0.1,
@@ -551,7 +568,10 @@ async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxToke
       responseMimeType: 'application/json',
     };
     if (includeThinking && supportsThinkingConfig && thinkingBudget !== null) {
-      generationConfig.thinkingConfig = { thinkingBudget };
+      // Gemini 3.x uses discrete thinkingLevel ("minimal"|"low") and rejects thinkingBudget: 0 with HTTP 400.
+      generationConfig.thinkingConfig = isGemini3
+        ? { thinkingLevel: thinkingBudget > 0 ? 'low' : 'minimal' }
+        : { thinkingBudget };
     }
     return fetchImpl(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
@@ -570,12 +590,14 @@ async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxToke
 
   let response = await sendRequest(true);
   if (!response.ok && response.status === 400 && supportsThinkingConfig && thinkingBudget !== null) {
-    const errText = await response.text();
-    if (/thinking/i.test(errText)) {
-      response = await sendRequest(false);
-    } else {
-      throw classifyHttpFailure(cfg.label, response.status, errText, response.headers?.get?.('retry-after'));
+    // Some Gemini models reject thinkingConfig with generic "Request contains an invalid argument."
+    // Retry once without thinkingConfig and remember the model in memory.
+    await response.text().catch(() => '');
+    const retryResp = await sendRequest(false);
+    if (retryResp.ok) {
+      noThinkingModels.add(cfg.model);
     }
+    response = retryResp;
   }
 
   if (!response.ok) {
@@ -895,7 +917,8 @@ async function runResilientInference(
           );
         } else if (id === 'groq') {
           const isGptOss = cfg.model.toLowerCase().includes('gpt-oss');
-          const groqMaxTokens = isGptOss ? Math.max(maxTokens, 900) : maxTokens;
+          // Keep gpt-oss reservation compact (420) so Groq's 8,000 TPM free tier lasts 2x longer.
+          const groqMaxTokens = isGptOss ? Math.min(Math.max(maxTokens, 360), 420) : maxTokens;
           const groqExtraBody = isGptOss ? { reasoning_effort: 'low' } : {};
           result = await invokeOpenAiCompatible(
             cfg,

@@ -31,7 +31,9 @@ SCREEN: APP_NAME=Zomato SCROLLABLE_DOWN=true (target item absent)
 OUT: {"action":"scroll","node_id":null,"x":null,"y":null,"text":null,"submit":false,"direction":"down","short_label":"Scrolled down","thought":"Reveal more list items"}
 
 CRITICAL RULES:
+- For open_app, ALWAYS put the app name in "text" (e.g. {"action":"open_app","node_id":null,"text":"YouTube","short_label":"Opened YouTube","thought":"Launch YouTube first"}).
 - Never repeat BLOCKED_ACTIONS. Never invent unlisted node_id.
+- Once a note/task/item is typed and saved (returned to home_feed/list), return "done" immediately — never re-type into a home_feed button or mic icon.
 - After type_text(submit=true), inspect suggestions before re-typing.
 - For send/share tasks, use the source app's Share button.
 - On is_completion_check=true, return "done" ONLY with visible proof on SCREEN; once the verified quota is met, never add another item.

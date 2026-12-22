@@ -60,8 +60,8 @@ test('completion-check prompt treats planner completion as unverified and requir
 
 test('bounds max_tokens per task instead of defaulting to 65536', () => {
   assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 320);
-  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 768);
-  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 600, {}), 600);
+  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 450);
+  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 380, {}), 380);
 });
 
 test('does not retry HTTP 402 insufficient credits and deprioritizes exhausted provider', async () => {
@@ -435,7 +435,7 @@ test('NVIDIA NIM disables thinking mode and Groq gpt-oss uses low reasoning_effo
   assert.equal(groqFallback.ok, true);
   assert.equal(nvidiaTimeouts, 1, '408 timeout must not retry twice');
   assert.equal(groqBody.reasoning_effort, 'low');
-  assert.ok(groqBody.max_tokens >= 900);
+  assert.ok(groqBody.max_tokens >= 360 && groqBody.max_tokens <= 420);
 });
 
 test('createGeminiLiveSession discovers Live model and mints ephemeral token without leaking key', async () => {
@@ -874,7 +874,7 @@ test('disables Gemini thinking on routine UI steps and keeps light thinking on p
   const seenThinking = [];
   const fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body);
-    seenThinking.push(body.generationConfig?.thinkingConfig?.thinkingBudget);
+    seenThinking.push(body.generationConfig?.thinkingConfig);
     return jsonResponse(200, {
       candidates: [{ content: { parts: [{ text: JSON.stringify({ action: 'tap_node', node_id: 1, short_label: 'Tapped next', thought: 'Advance screen' }) }] } }],
     });
@@ -893,10 +893,40 @@ test('disables Gemini thinking on routine UI steps and keeps light thinking on p
     { env: { GEMINI_API_KEY: 'gem-key' }, fetchImpl, healthRegistry: new ProviderHealthRegistry(), sleepImpl: async () => {}, logger: () => {} },
   );
 
-  assert.deepEqual(seenThinking, [0, 0, 128]);
+  // Default Gemini 3.5 Flash-Lite uses discrete thinkingLevel ("minimal" / "low") instead of thinkingBudget: 0.
+  assert.deepEqual(seenThinking, [
+    { thinkingLevel: 'minimal' },
+    { thinkingLevel: 'minimal' },
+    { thinkingLevel: 'low' },
+  ]);
   assert.equal(routine.body.decision.action, 'tap');
   assert.equal(planning.body.decision.action, 'tap');
   assert.equal(recovery.body.decision.action, 'tap');
+});
+
+test('retries Gemini HTTP 400 INVALID_ARGUMENT without thinkingConfig and infers missing open_app text', async () => {
+  const bodies = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if (bodies.length === 1) {
+      return jsonResponse(400, { error: { code: 400, message: 'Request contains an invalid argument.', status: 'INVALID_ARGUMENT' } });
+    }
+    return jsonResponse(200, {
+      candidates: [{ content: { parts: [{ text: JSON.stringify({ action: 'open_app', text: null, short_label: 'Opened YouTube', thought: 'Launch YouTube app' }) }] } }],
+    });
+  };
+
+  const res = await executeWithOrchestration(
+    { goal: 'Open YouTube', step: 1, maxSteps: 10, prunedScreenText: '#1 View "Home"' },
+    { env: { GEMINI_API_KEY: 'gem-key', GEMINI_MODEL: 'gemini-3.5-flash-lite-test-400' }, fetchImpl, healthRegistry: new ProviderHealthRegistry(), sleepImpl: async () => {}, logger: () => {} },
+  );
+
+  assert.equal(res.ok, true);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].generationConfig.thinkingConfig, undefined);
+  assert.equal(res.body.decision.action, 'open_app');
+  assert.equal(res.body.decision.text, 'YouTube');
 });
 
 test('normalizes new tap_xy / type_text schema and supports self-hosted GUI warm-up & fallback', async () => {

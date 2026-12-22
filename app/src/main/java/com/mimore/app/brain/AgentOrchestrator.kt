@@ -1301,10 +1301,17 @@ class AgentOrchestrator @Inject constructor(
                 ExecutionOutcome(true, "Waited for UI update")
             }
             AgentActionType.OPEN_APP -> {
-                val target = decision.text.orEmpty()
-                val outcome = tier0Gateway.launchApp(target)
-                if (outcome.success && stepSettleMs > 0L) delay(stepSettleMs)
-                ExecutionOutcome(outcome.success, outcome.detail)
+                val rawTarget = decision.text?.trim().orEmpty()
+                val target = rawTarget.ifEmpty {
+                    tier0Gateway.resolvePackageHint("${decision.shortLabel} ${decision.thought}").orEmpty()
+                }
+                if (target.isEmpty()) {
+                    ExecutionOutcome(false, "Missing app name for open_app")
+                } else {
+                    val outcome = tier0Gateway.launchApp(target)
+                    if (outcome.success && stepSettleMs > 0L) delay(stepSettleMs)
+                    ExecutionOutcome(outcome.success, outcome.detail)
+                }
             }
             AgentActionType.OPEN_SETTINGS -> {
                 val target = decision.text.orEmpty()
