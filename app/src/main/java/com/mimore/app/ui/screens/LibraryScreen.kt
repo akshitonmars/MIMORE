@@ -49,14 +49,15 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mimore.app.data.db.LibraryItemEntity
 import com.mimore.app.data.db.MemoryApprovalStatus
 import com.mimore.app.data.db.MemoryCategory
 import com.mimore.app.data.db.MemoryRecordEntity
+import com.mimore.app.data.db.RoomLibrarySink
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.usage.MemoryStorageStats
-import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimoreEmptyState
 import com.mimore.app.ui.components.MimorePrimaryButton
@@ -91,6 +92,7 @@ fun LibraryScreen(
     onUpdateMemory: (Long, String, String) -> Unit = { _, _, _ -> },
     onDeleteMemory: (Long) -> Unit = {},
     onOpenPro: () -> Unit = {},
+    bottomOverlayDp: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
@@ -119,21 +121,38 @@ fun LibraryScreen(
     }
 
     // Files are reserved for Mimore Pro — exclude them from Library completely.
-    val visibleLibraryItems = remember(items) {
-        items.filterNot { it.category.equals("file", ignoreCase = true) }
+    val categorizedLibraryItems = remember(items) {
+        items
+            .filterNot { it.category.equals("file", ignoreCase = true) || it.category.equals("files", ignoreCase = true) }
+            .map { item ->
+                val displayCategory = RoomLibrarySink.normalizeCategory(
+                    raw = item.category,
+                    goal = item.promptGoal.ifBlank { item.title },
+                    content = item.content,
+                )
+                item to displayCategory
+            }
     }
 
-    val filteredItems = remember(visibleLibraryItems, searchQuery, selectedFilter) {
-        visibleLibraryItems.filter { item ->
-            val tabOk = when (selectedFilter) {
-                "Prices" -> item.category.equals("comparison", ignoreCase = true) || item.category.equals("prices", ignoreCase = true)
-                "Notes" -> item.category.equals("note", ignoreCase = true) || item.category.equals("fact", ignoreCase = true)
-                else -> true
-            }
+    val dynamicFilterTabs = remember(categorizedLibraryItems) {
+        val cats = categorizedLibraryItems.map { it.second }.distinct().sorted()
+        listOf("All") + cats
+    }
+
+    LaunchedEffect(dynamicFilterTabs) {
+        if (selectedFilter !in dynamicFilterTabs) {
+            selectedFilter = "All"
+        }
+    }
+
+    val filteredItems = remember(categorizedLibraryItems, searchQuery, selectedFilter) {
+        categorizedLibraryItems.filter { (item, category) ->
+            val tabOk = selectedFilter == "All" || category.equals(selectedFilter, ignoreCase = true)
             val queryOk = searchQuery.isBlank() ||
                 item.title.contains(searchQuery, ignoreCase = true) ||
                 item.content.contains(searchQuery, ignoreCase = true) ||
-                item.sourceApp.contains(searchQuery, ignoreCase = true)
+                item.sourceApp.contains(searchQuery, ignoreCase = true) ||
+                category.contains(searchQuery, ignoreCase = true)
             tabOk && queryOk
         }
     }
@@ -142,7 +161,7 @@ fun LibraryScreen(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = MimoreSpacing.screenMargin),
-        contentPadding = PaddingValues(top = 18.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(top = 18.dp, bottom = bottomOverlayDp + 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -335,7 +354,7 @@ fun LibraryScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
-                        listOf("All", "Prices", "Notes").forEach { tab ->
+                        dynamicFilterTabs.forEach { tab ->
                             val active = selectedFilter == tab
                             val tabColor by animateColorAsState(
                                 targetValue = if (active) p.primaryText else p.mutedText,
@@ -372,7 +391,7 @@ fun LibraryScreen(
                         }
                     }
 
-                    if (visibleLibraryItems.isNotEmpty()) {
+                    if (categorizedLibraryItems.isNotEmpty()) {
                         Text(
                             text = "Clear all",
                             style = MaterialTheme.typography.labelMedium,
@@ -388,18 +407,19 @@ fun LibraryScreen(
             if (filteredItems.isEmpty()) {
                 item {
                     MimoreEmptyState(
-                        title = if (visibleLibraryItems.isEmpty()) "Nothing saved yet" else "No matches",
-                        description = if (visibleLibraryItems.isEmpty()) {
-                            "Price comparisons and notes you keep will appear here."
+                        title = if (categorizedLibraryItems.isEmpty()) "Nothing saved yet" else "No matches",
+                        description = if (categorizedLibraryItems.isEmpty()) {
+                            "Saved insights and notes will be organized automatically into categories here."
                         } else {
                             "No saved items match \"$searchQuery\"."
                         },
                     )
                 }
             } else {
-                items(filteredItems, key = { it.id }) { item ->
+                items(filteredItems, key = { it.first.id }) { (item, categoryLabel) ->
                     LibraryItemCard(
                         item = item,
+                        categoryLabel = categoryLabel,
                         onCopy = { clipboard.setText(AnnotatedString("${item.title}\n${item.content}")) },
                         onDelete = { onDeleteItem(item.id) },
                         modifier = Modifier.animateItem(),
@@ -444,7 +464,7 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "${UsagePolicy.formatBytes(memoryStorage.usedBytes)} / ${UsagePolicy.formatBytes(memoryStorage.limitBytes)} · ${memoryStorage.itemCount} items",
+                                text = "${memoryStorage.itemCount} items",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = p.mutedText,
                             )
@@ -507,16 +527,13 @@ fun LibraryScreen(
 @Composable
 private fun LibraryItemCard(
     item: LibraryItemEntity,
+    categoryLabel: String,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
     val interaction = remember { MutableInteractionSource() }
-    val categoryLabel = when (item.category.lowercase()) {
-        "comparison", "prices" -> "Price"
-        else -> "Note"
-    }
     val metaLine = if (item.sourceApp.isNotBlank()) {
         "$categoryLabel · ${item.sourceApp.replaceFirstChar { it.uppercase() }}"
     } else {

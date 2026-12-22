@@ -122,8 +122,8 @@ private val PRO_COMPARISON_METRICS = listOf(
     ),
     ProComparisonMetric(
         label = "Memory space",
-        freeText = UsagePolicy.formatBytes(UsagePolicy.FREE_LIMITS.memoryLimitBytes),
-        proText = UsagePolicy.formatBytes(UsagePolicy.PRO_LIMITS.memoryLimitBytes),
+        freeText = "1×",
+        proText = "8×",
         freeValue = (UsagePolicy.FREE_LIMITS.memoryLimitBytes / 1024L).toInt(),
         proValue = (UsagePolicy.PRO_LIMITS.memoryLimitBytes / 1024L).toInt(),
     ),

@@ -31,10 +31,11 @@ class RoomLibrarySink @Inject constructor(
                 val content = piiRedactor.redactText(item.content.trim())
                 if (title.isBlank() || content.length < 16) continue
                 if (isMundaneChatter(title, content) || containsRedactedSecretMarker(content)) continue
+                val cleanCategory = normalizeCategory(item.category, goal, "$title $content")
                 entities += LibraryItemEntity(
                     title = title,
                     content = content,
-                    category = item.category.trim().ifEmpty { "fact" },
+                    category = cleanCategory,
                     sourceApp = item.sourceApp.trim(),
                     promptGoal = piiRedactor.redactText(goal),
                 )
@@ -51,7 +52,7 @@ class RoomLibrarySink @Inject constructor(
                 entities += LibraryItemEntity(
                     title = piiRedactor.redactText(goal).take(60),
                     content = formatted,
-                    category = "comparison",
+                    category = inferCategory(goal, formatted),
                     sourceApp = summaryCards.firstOrNull()?.targetPackage
                         ?.substringAfterLast('.')
                         ?.replaceFirstChar { it.uppercase() }
@@ -84,5 +85,46 @@ class RoomLibrarySink @Inject constructor(
             combined.contains("scrolled down") ||
             combined.contains("message sent successfully") ||
             combined.contains("navigated back")
+    }
+
+    companion object {
+        fun normalizeCategory(raw: String, goal: String, content: String): String {
+            val trimmed = raw.trim().replace(Regex("\\s+"), " ")
+            if (trimmed.isEmpty()) return inferCategory(goal, content)
+            val lower = trimmed.lowercase()
+            return when {
+                lower == "fact" || lower == "note" || lower == "general" -> inferCategory(goal, content)
+                lower == "comparison" || lower == "prices" || lower == "price" -> {
+                    if (looksLikePriceOrComparison("$goal $content")) "Prices" else inferCategory(goal, content)
+                }
+                lower == "file" -> "Files"
+                else -> trimmed.split(' ')
+                    .take(2)
+                    .joinToString(" ") { word ->
+                        word.replaceFirstChar { if (it.isLowerCase()) it.uppercase() else it.toString() }
+                    }
+                    .take(20)
+            }
+        }
+
+        fun inferCategory(goal: String, content: String): String {
+            val text = "$goal $content".lowercase()
+            return when {
+                looksLikePriceOrComparison(text) -> "Prices"
+                listOf("ticket", "train", "flight", "pnr", "boarding", "booking", "hotel").any { text.contains(it) } -> "Travel"
+                listOf("receipt", "invoice", "bill", "paid", "order").any { text.contains(it) } -> "Receipts"
+                listOf("coffee", "restaurant", "cafe", "menu", "food", "pizza", "biryani", "zomato", "swiggy").any { text.contains(it) } -> "Food"
+                listOf("map", "directions", "nearby", "route", "address", "location").any { text.contains(it) } -> "Places"
+                listOf("youtube", "video", "song", "music", "playlist", "podcast", "movie").any { text.contains(it) } -> "Media"
+                listOf("cart", "buy", "product", "amazon", "flipkart", "blinkit", "zepto", "grocery").any { text.contains(it) } -> "Shopping"
+                listOf("setting", "wifi", "wi-fi", "bluetooth", "battery", "display").any { text.contains(it) } -> "Device"
+                listOf("message", "whatsapp", "email", "mail", "chat", "reply").any { text.contains(it) } -> "Messages"
+                else -> "Notes"
+            }
+        }
+
+        private fun looksLikePriceOrComparison(text: String): Boolean {
+            return Regex("""\b(compare|price|prices|cheaper|cost|rs\.?|inr|usd|\$)\b|₹\s*\d""").containsMatchIn(text)
+        }
     }
 }

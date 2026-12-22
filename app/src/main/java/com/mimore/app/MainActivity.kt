@@ -19,10 +19,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -42,6 +45,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -310,6 +315,7 @@ class MainActivity : ComponentActivity() {
                 val navBottomPx = WindowInsets.navigationBars.getBottom(density)
                 val dockSpacePx = navBottomPx + with(density) { 70.dp.roundToPx() }
                 val effectiveBottomDp = with(density) { maxOf(dockSpacePx, imeBottomPx).toDp() }
+                val vignetteHeightDp = with(density) { (navBottomPx + with(density) { 108.dp.roundToPx() }).toDp() }
                 val dockFade = (1f - (imeBottomPx.toFloat() / dockSpacePx.coerceAtLeast(1))).coerceIn(0f, 1f)
                 val currentStepCount = (agentState as? AgentRuntimeState.Running)?.step ?: 0
 
@@ -356,8 +362,7 @@ class MainActivity : ComponentActivity() {
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .statusBarsPadding()
-                                    .padding(bottom = effectiveBottomDp),
+                                    .statusBarsPadding(),
                             ) {
                                 AnimatedContent(
                                     targetState = activeTab,
@@ -408,6 +413,7 @@ class MainActivity : ComponentActivity() {
                                             onDismissProBanner = viewModel::dismissProBanner,
                                             onDismissUsageLimit = viewModel::dismissUsageLimitNotice,
                                             onOpenVoiceAssist = viewModel::openAssistSheet,
+                                            bottomOverlayDp = effectiveBottomDp,
                                         )
                                         MimoreTab.LIBRARY -> LibraryScreen(
                                             items = libraryItems,
@@ -428,6 +434,7 @@ class MainActivity : ComponentActivity() {
                                                 viewModel.refreshProWaitlistStatus()
                                                 pushSubpage(MimoreSubpage.PRO)
                                             },
+                                            bottomOverlayDp = effectiveBottomDp,
                                         )
                                         MimoreTab.PRIVACY -> PrivacyScreen(
                                             permissions = permissions,
@@ -459,14 +466,30 @@ class MainActivity : ComponentActivity() {
                                                 librarySection = LibrarySection.MEMORY
                                                 activeTab = MimoreTab.LIBRARY
                                             },
+                                            bottomOverlayDp = effectiveBottomDp,
                                         )
                                     }
                                 }
                             }
 
-                            // Floating pill dock overlaid outside the IME inset column so
-                            // keyboard animation tracks 1:1 with zero height jump or flicker.
+                            // Linear vignette fading page content smoothly behind the floating pill dock
                             if (dockFade > 0.01f) {
+                                val bg = MimoreTheme.palette.background
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height(vignetteHeightDp)
+                                        .graphicsLayer { alpha = dockFade }
+                                        .background(
+                                            Brush.verticalGradient(
+                                                0.0f to Color.Transparent,
+                                                0.40f to bg.copy(alpha = 0.50f),
+                                                0.78f to bg.copy(alpha = 0.88f),
+                                                1.0f to bg,
+                                            ),
+                                        ),
+                                )
                                 MimoreIconBottomNav(
                                     activeTab = activeTab,
                                     onSelectTab = { activeTab = it },

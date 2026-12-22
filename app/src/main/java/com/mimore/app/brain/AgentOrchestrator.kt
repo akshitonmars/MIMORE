@@ -166,6 +166,17 @@ class AgentOrchestrator @Inject constructor(
         val traces = mutableListOf<RecordedExecutionTrace>()
         val usedMemoryIds = linkedSetOf<Long>()
         hudGateway.showHud()
+        updateState(
+            AgentRuntimeState.Running(
+                taskId = taskId,
+                goal = goal,
+                step = 1,
+                maxSteps = maxSteps,
+                statusLabel = "Starting…",
+                lastThought = "Preparing task",
+                currentApp = "",
+            ),
+        )
 
         var lastActionSummary = resumeContext?.completedSteps?.lastOrNull().orEmpty()
         var lastScreen: PrunedScreen? = null

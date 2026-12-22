@@ -1,5 +1,6 @@
 package com.mimore.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -15,6 +16,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -68,6 +72,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -163,6 +168,7 @@ fun CommandScreen(
     onDismissProBanner: () -> Unit,
     onDismissUsageLimit: () -> Unit,
     onOpenVoiceAssist: () -> Unit,
+    bottomOverlayDp: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
@@ -195,8 +201,8 @@ fun CommandScreen(
     val heroSubtitles = remember {
         listOf(
             "What should we handle on your phone?",
-            "One thought is enough. Mimore can take it from here.",
-            "Find it, compare it, send it — just ask.",
+            "One thought is enough. Just ask.",
+            "Find it, compare it, send it.",
             "Your phone, ready when you are.",
         )
     }
@@ -280,14 +286,14 @@ fun CommandScreen(
                             indication = null,
                             onClick = onOpenPro,
                         )
-                        .semantics { contentDescription = if (isPro) "Mimore Pro" else "Explore Mimore Pro" },
+                        .semantics { contentDescription = if (isPro) "Mimore Pro" else "Upgrade to Mimore Pro" },
                 ) {
                     Box(
                         modifier = Modifier.padding(horizontal = 11.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (isPro) "PRO" else "Pro",
+                            text = if (isPro) "PRO" else "Upgrade",
                             color = if (isPro) onProGreen else p.success,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -342,17 +348,30 @@ fun CommandScreen(
                     textAlign = TextAlign.Center,
                 )
 
-                Crossfade(
-                    targetState = heroSubtitles[heroSubtitleIndex],
-                    animationSpec = tween(320),
-                    label = "hero_subheading",
-                ) { subtitle ->
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = p.secondaryText,
-                        textAlign = TextAlign.Center,
-                    )
+                // Fixed-height slot eliminates vertical jump/glitch when subtitles swap
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    AnimatedContent(
+                        targetState = heroSubtitles[heroSubtitleIndex],
+                        transitionSpec = {
+                            (fadeIn(tween(380)) + slideInVertically(tween(380)) { 10 })
+                                .togetherWith(fadeOut(tween(240)) + slideOutVertically(tween(240)) { -8 })
+                        },
+                        label = "hero_subheading",
+                    ) { subtitle ->
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = p.secondaryText,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
 
@@ -576,21 +595,29 @@ fun CommandScreen(
 
         }
 
-        // Sculpted elevated bottom composer — layered depth, warm focus ring, tactile spring controls
-        val borderColor by animateColorAsState(
-            targetValue = if (isComposerFocused) p.accent.copy(alpha = 0.58f) else p.border,
-            animationSpec = tween(180),
-            label = "composer_border",
+        // Elevated bottom composer — no active outline; expands smoothly when active
+        val isExpanded = isComposerFocused || goalInput.isNotBlank()
+        val composerVerticalPadding by animateDpAsState(
+            targetValue = if (isExpanded) 16.dp else 10.dp,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+            label = "composer_v_pad",
         )
-        val borderWidth by animateDpAsState(
-            targetValue = if (isComposerFocused) 1.25.dp else 0.85.dp,
-            animationSpec = tween(180),
-            label = "composer_border_width",
+        val composerRowGap by animateDpAsState(
+            targetValue = if (isExpanded) 18.dp else 8.dp,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+            label = "composer_row_gap",
         )
         val composerElevation by animateDpAsState(
             targetValue = when {
-                p.isDark -> 0.dp
-                isComposerFocused -> 0.dp
+                isExpanded && !p.isDark -> 4.dp
+                isExpanded && p.isDark -> 2.dp
+                !p.isDark -> 1.5.dp
                 else -> 0.dp
             },
             animationSpec = tween(200),
@@ -642,17 +669,17 @@ fun CommandScreen(
         val addInteraction = remember { MutableInteractionSource() }
         val voiceInteraction = remember { MutableInteractionSource() }
         val sendInteraction = remember { MutableInteractionSource() }
-        val libraryChipInteraction = remember { MutableInteractionSource() }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(bottom = bottomOverlayDp)
                 .padding(horizontal = MimoreSpacing.screenMargin, vertical = 8.dp),
         ) {
             Surface(
                 color = p.elevatedSurface,
                 shape = RoundedCornerShape(28.dp),
-                border = BorderStroke(borderWidth, borderColor),
+                border = if (isComposerFocused) null else BorderStroke(0.75.dp, p.border),
                 shadowElevation = composerElevation,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -666,8 +693,8 @@ fun CommandScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(horizontal = 14.dp, vertical = composerVerticalPadding),
+                    verticalArrangement = Arrangement.spacedBy(composerRowGap),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -695,8 +722,8 @@ fun CommandScreen(
                                     lineHeight = 23.sp,
                                 ),
                                 cursorBrush = SolidColor(p.accent),
-                                minLines = 1,
-                                maxLines = 4,
+                                minLines = if (isExpanded) 2 else 1,
+                                maxLines = 5,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .onFocusChanged { isComposerFocused = it.isFocused },
@@ -733,200 +760,149 @@ fun CommandScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box {
-                                Surface(
-                                    color = plusBg,
-                                    shape = CircleShape,
-                                    border = BorderStroke(0.7.dp, p.hairline),
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .springyPressScale(addInteraction, pressedScale = 0.90f)
-                                        .clickable(
-                                            interactionSource = addInteraction,
-                                            indication = null,
-                                            onClick = { quickSettingsExpanded = true },
-                                        )
-                                        .semantics { contentDescription = "Quick settings" },
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Box(modifier = Modifier.rotate(plusRotation)) {
-                                            MimorePlusIcon(tint = plusTint, size = 15.dp)
-                                        }
-                                    }
-                                }
-
-                                DropdownMenu(
-                                    expanded = quickSettingsExpanded,
-                                    onDismissRequest = { quickSettingsExpanded = false },
-                                    offset = DpOffset(0.dp, (-8).dp),
-                                    shape = RoundedCornerShape(18.dp),
-                                    containerColor = p.elevatedSurface,
-                                    border = BorderStroke(0.8.dp, p.hairline),
-                                    shadowElevation = 0.dp,
-                                    tonalElevation = 0.dp,
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .width(248.dp)
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        val isLibraryActive = preferences.allowLibraryCapture
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (isLibraryActive) p.accentSubtle.copy(alpha = 0.45f) else Color.Transparent)
-                                                .clickable {
-                                                    quickSettingsExpanded = false
-                                                    onToggleMemory(!preferences.allowLibraryCapture)
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(30.dp)
-                                                    .clip(RoundedCornerShape(9.dp))
-                                                    .background(if (isLibraryActive) p.accentSubtle else p.surface),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                MimoreFolderIcon(
-                                                    tint = if (isLibraryActive) p.accent else p.secondaryText,
-                                                    size = 15.dp,
-                                                )
-                                            }
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(1.dp),
-                                            ) {
-                                                Text(
-                                                    text = "Save to Library",
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = p.primaryText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Text(
-                                                    text = if (isLibraryActive) "Capturing task context" else "Keep runs out of Library",
-                                                    fontSize = 11.5.sp,
-                                                    color = p.secondaryText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            if (isLibraryActive) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(7.dp)
-                                                        .clip(CircleShape)
-                                                        .background(p.accent),
-                                                )
-                                            } else {
-                                                Text(
-                                                    text = "Off",
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = p.mutedText,
-                                                )
-                                            }
-                                        }
-
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
-                                            thickness = 0.6.dp,
-                                            color = p.hairline,
-                                        )
-
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .padding(horizontal = 10.dp, vertical = 9.dp)
-                                                .alpha(0.88f),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(30.dp)
-                                                    .clip(RoundedCornerShape(9.dp))
-                                                    .background(p.surface),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                MimoreTagIcon(
-                                                    tint = p.secondaryText,
-                                                    size = 15.dp,
-                                                )
-                                            }
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(1.dp),
-                                            ) {
-                                                Text(
-                                                    text = "Model",
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = p.primaryText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Text(
-                                                    text = "Automatic routing",
-                                                    fontSize = 11.5.sp,
-                                                    color = p.secondaryText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            Text(
-                                                text = "Auto",
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = p.secondaryText,
-                                            )
-                                        }
+                        Box {
+                            Surface(
+                                color = plusBg,
+                                shape = CircleShape,
+                                border = BorderStroke(0.7.dp, p.hairline),
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .springyPressScale(addInteraction, pressedScale = 0.90f)
+                                    .clickable(
+                                        interactionSource = addInteraction,
+                                        indication = null,
+                                        onClick = { quickSettingsExpanded = true },
+                                    )
+                                    .semantics { contentDescription = "Quick settings" },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Box(modifier = Modifier.rotate(plusRotation)) {
+                                        MimorePlusIcon(tint = plusTint, size = 15.dp)
                                     }
                                 }
                             }
 
-                            AnimatedVisibility(
-                                visible = preferences.allowLibraryCapture,
-                                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)),
-                                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140)),
+                            DropdownMenu(
+                                expanded = quickSettingsExpanded,
+                                onDismissRequest = { quickSettingsExpanded = false },
+                                offset = DpOffset(0.dp, (-8).dp),
+                                shape = RoundedCornerShape(18.dp),
+                                containerColor = p.elevatedSurface,
+                                border = BorderStroke(0.8.dp, p.hairline),
+                                shadowElevation = 0.dp,
+                                tonalElevation = 0.dp,
                             ) {
-                                Surface(
-                                    color = p.secondaryBackground.copy(alpha = 0.72f),
-                                    shape = CircleShape,
-                                    border = BorderStroke(0.7.dp, p.hairline),
+                                Column(
                                     modifier = Modifier
-                                        .springyPressScale(libraryChipInteraction, pressedScale = 0.95f)
-                                        .clickable(
-                                            interactionSource = libraryChipInteraction,
-                                            indication = null,
-                                            onClick = { quickSettingsExpanded = true },
-                                        ),
+                                        .width(248.dp)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
+                                    val isLibraryActive = preferences.allowLibraryCapture
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isLibraryActive) p.accentSubtle.copy(alpha = 0.45f) else Color.Transparent)
+                                            .clickable {
+                                                quickSettingsExpanded = false
+                                                onToggleMemory(!preferences.allowLibraryCapture)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(5.dp)
-                                                .clip(CircleShape)
-                                                .background(p.accent),
-                                        )
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(if (isLibraryActive) p.accentSubtle else p.surface),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            MimoreFolderIcon(
+                                                tint = if (isLibraryActive) p.accent else p.secondaryText,
+                                                size = 15.dp,
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                                        ) {
+                                            Text(
+                                                text = "Save to Library",
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = p.primaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (isLibraryActive) "Capturing task context" else "Keep runs out of Library",
+                                                fontSize = 11.5.sp,
+                                                color = p.secondaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                         Text(
-                                            text = "Library",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            text = if (isLibraryActive) "On" else "Off",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isLibraryActive) p.accent else p.mutedText,
+                                        )
+                                    }
+
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
+                                        thickness = 0.6.dp,
+                                        color = p.hairline,
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                                            .alpha(0.88f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(p.surface),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            MimoreTagIcon(
+                                                tint = p.secondaryText,
+                                                size = 15.dp,
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                                        ) {
+                                            Text(
+                                                text = "Model",
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = p.primaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "Automatic routing",
+                                                fontSize = 11.5.sp,
+                                                color = p.secondaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = "Auto",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
                                             color = p.secondaryText,
                                         )
                                     }

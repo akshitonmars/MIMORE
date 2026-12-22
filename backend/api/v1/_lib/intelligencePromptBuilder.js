@@ -21,7 +21,7 @@ Output ONLY valid JSON:
   "submit": true,
   "direction": "up | down",
   "summary_cards": [{ "title": "Name", "subtitle": "Details", "meta": "Price · ETA", "action_label": "Open", "target_package": "pkg" }],
-  "captured_items": [{ "title": "Reusable insight", "content": "Details", "category": "comparison | fact | file | workflow | preference", "source_app": "App" }]
+  "captured_items": [{ "title": "Reusable insight", "content": "Details", "category": "Short custom 1-2 word category name created for this item (e.g. Tickets, Shopping, Receipts, Travel, Food, Notes, Research, Prices)", "source_app": "App" }]
 }
 RULES:
 1. Interpret live semantic roles ([...|role=...]); role=cart_button means open/view the cart. A plain Add/+ control adjacent to a product card mutates the cart. Never blindly replay stale layouts if screen changed.

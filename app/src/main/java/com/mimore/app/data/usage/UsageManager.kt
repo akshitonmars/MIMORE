@@ -57,6 +57,88 @@ class UsageManager @Inject constructor(
         }
     }
 
+    /**
+     * Fast local-only quota check (<5ms) so Execute starts immediately without waiting
+     * for a cold-starting HTTPS round-trip.
+     */
+    suspend fun reserveTaskSlotLocal(
+        goal: String,
+        maxSteps: Int,
+        explicitRequestId: String? = null,
+    ): ReservationOutcome {
+        val requestId = explicitRequestId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val nowMs = System.currentTimeMillis()
+        val zoneId = ZoneId.systemDefault()
+        val sinceMs = nowMs - 32L * 24L * 60L * 60L * 1000L
+        val localEvents = usageDao.listSince(sinceMs)
+        val activeLimits = UsagePolicy.limitsForPlan(_serverSnapshot.value?.plan)
+
+        return when (val localOutcome = UsagePolicy.checkLocalReservation(localEvents, requestId, nowMs, zoneId, activeLimits)) {
+            is ReservationOutcome.Blocked -> localOutcome
+            is ReservationOutcome.Allowed -> {
+                val effectiveMaxSteps = maxSteps.coerceIn(1, activeLimits.maxStepsPerTask)
+                if (!localOutcome.duplicate) {
+                    recordLocalStart(requestId, goal, nowMs, zoneId, effectiveMaxSteps)
+                }
+                activeClientRequestId = requestId
+                val updated = UsagePolicy.evaluate(
+                    usageDao.listSince(sinceMs), nowMs, zoneId,
+                    limits = activeLimits, syncedWithServer = false,
+                )
+                localOutcome.copy(
+                    maxSteps = if (localOutcome.duplicate) localOutcome.maxSteps else effectiveMaxSteps,
+                    snapshot = updated,
+                )
+            }
+        }
+    }
+
+    /**
+     * Reconciles a locally-started reservation with the server off the UI critical path.
+     * Returns Blocked only if the server explicitly enforces a hard quota limit.
+     */
+    suspend fun verifyReservationWithServer(
+        requestId: String,
+        goal: String,
+        maxSteps: Int,
+    ): ReservationOutcome.Blocked? {
+        if (!authClient.isSignedIn) return null
+        val nowMs = System.currentTimeMillis()
+        val zoneId = ZoneId.systemDefault()
+        val sinceMs = nowMs - 32L * 24L * 60L * 60L * 1000L
+        return when (val serverRes = authClient.reserveTaskSlotOnServer(requestId, goal, maxSteps)) {
+            is ServerReservationResult.Blocked -> {
+                val localEvents = usageDao.listSince(sinceMs)
+                val snap = UsagePolicy.evaluate(
+                    localEvents, nowMs, zoneId,
+                    limits = UsagePolicy.limitsForPlan(_serverSnapshot.value?.plan),
+                    syncedWithServer = true,
+                ).copy(
+                    limitReason = serverRes.reason,
+                    nextEligibleAtMs = serverRes.nextEligibleAtMs,
+                    dailyResetAtMs = serverRes.resetAtMs,
+                )
+                _serverSnapshot.value = snap
+                usageDao.updateOutcome(requestId, "cancelled", 0, System.currentTimeMillis())
+                if (activeClientRequestId == requestId) {
+                    activeClientRequestId = null
+                }
+                ReservationOutcome.Blocked(
+                    reason = serverRes.reason,
+                    message = serverRes.message,
+                    nextEligibleAtMs = serverRes.nextEligibleAtMs,
+                    resetAtMs = serverRes.resetAtMs,
+                    snapshot = snap,
+                )
+            }
+            is ServerReservationResult.Allowed -> {
+                refreshFromServer()
+                null
+            }
+            is ServerReservationResult.Unavailable -> null
+        }
+    }
+
     suspend fun reserveTaskSlot(
         goal: String,
         maxSteps: Int,
@@ -95,7 +177,6 @@ class UsageManager @Inject constructor(
                         recordLocalStart(requestId, goal, nowMs, zoneId, serverRes.maxSteps)
                     }
                     activeClientRequestId = requestId
-                    refreshFromServer()
                     val snap = _serverSnapshot.value
                         ?: UsagePolicy.evaluate(usageDao.listSince(sinceMs), nowMs, zoneId, syncedWithServer = true)
                     return ReservationOutcome.Allowed(
@@ -134,11 +215,12 @@ class UsageManager @Inject constructor(
         val requestId = activeClientRequestId ?: return
         val finishedAt = if (status == "running") null else System.currentTimeMillis()
         usageDao.updateOutcome(requestId, status, stepsUsed.coerceAtLeast(0), finishedAt)
-        if (authClient.isSignedIn) {
-            authClient.reportTaskCompletionToServer(requestId, status, stepsUsed)
-            refreshFromServer()
-        }
+        // Only sync terminal outcomes over the network so step loops never stall on HTTP.
         if (status != "running") {
+            if (authClient.isSignedIn) {
+                authClient.reportTaskCompletionToServer(requestId, status, stepsUsed)
+                refreshFromServer()
+            }
             activeClientRequestId = null
         }
     }

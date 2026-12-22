@@ -58,10 +58,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.ui.components.ChevronRightIcon
-import com.mimore.app.ui.components.MimoreAvatar
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimoreSearchIcon
+import com.mimore.app.ui.components.MimoreSlidersIcon
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
@@ -143,7 +143,6 @@ fun ActionsHistoryDrawer(
 
     val closeInteraction = remember { MutableInteractionSource() }
     val proInteraction = remember { MutableInteractionSource() }
-    val profileInteraction = remember { MutableInteractionSource() }
     val settingsInteraction = remember { MutableInteractionSource() }
 
     ModalDrawerSheet(
@@ -387,129 +386,96 @@ fun ActionsHistoryDrawer(
             }
 
             Spacer(Modifier.height(10.dp))
-            HorizontalDivider(thickness = 0.7.dp, color = p.hairline)
-            Spacer(Modifier.height(10.dp))
 
-            // Unified Account & Pro Dock
-            Surface(
-                color = p.elevatedSurface,
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(0.75.dp, p.hairline),
+            // Pro Upgrade Banner & Settings Dock (profile accessible from top bar & Settings)
+            Column(
                 modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(
+                val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)
+                Surface(
+                    color = p.successSubtle,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .springyPressScale(proInteraction, pressedScale = 0.975f)
+                        .clickable(
+                            interactionSource = proInteraction,
+                            indication = null,
+                            onClick = onOpenPro,
+                        ),
                 ) {
-                    val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)
-                    Surface(
-                        color = p.successSubtle,
-                        shape = RoundedCornerShape(13.dp),
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .springyPressScale(proInteraction, pressedScale = 0.97f)
-                            .clickable(
-                                interactionSource = proInteraction,
-                                indication = null,
-                                onClick = onOpenPro,
-                            ),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 11.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
-                            Surface(
-                                color = p.success,
-                                shape = RoundedCornerShape(6.dp),
-                            ) {
-                                Text(
-                                    text = "PRO",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 10.sp,
-                                    ),
-                                    color = onProGreen,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                                )
-                            }
                             Text(
-                                text = if (preferences.proWaitlistJoined) "You're on the waitlist" else "Explore Mimore Pro",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                text = if (preferences.proWaitlistJoined) "Mimore Pro waitlist" else "Mimore Pro",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = p.primaryText,
-                                modifier = Modifier.weight(1f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            ChevronRightIcon(tint = p.success, size = 12.dp)
+                            Text(
+                                text = if (preferences.proWaitlistJoined) "Spot reserved" else "Higher limits & faster AI",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = p.secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            color = p.success,
+                            shape = RoundedCornerShape(9.dp),
+                        ) {
+                            Text(
+                                text = if (preferences.proWaitlistJoined) "Joined" else "Upgrade",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                ),
+                                color = onProGreen,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                maxLines = 1,
+                            )
                         }
                     }
+                }
 
+                Surface(
+                    color = p.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .springyPressScale(settingsInteraction, pressedScale = 0.975f)
+                        .clickable(
+                            interactionSource = settingsInteraction,
+                            indication = null,
+                            onClick = onOpenSettings,
+                        ),
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(13.dp))
-                                .springyPressScale(profileInteraction, pressedScale = 0.98f)
-                                .clickable(
-                                    interactionSource = profileInteraction,
-                                    indication = null,
-                                    onClick = onOpenProfile,
-                                )
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            MimoreAvatar(
-                                displayName = preferences.effectiveDisplayName,
-                                photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
-                                size = 36.dp,
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(1.dp),
-                            ) {
-                                Text(
-                                    text = preferences.effectiveDisplayName,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = p.primaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = if (preferences.isSignedIn) "Signed in" else "Local profile",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = p.mutedText,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-
-                        Surface(
-                            color = p.secondaryBackground,
-                            shape = CircleShape,
-                            border = BorderStroke(0.7.dp, p.hairline),
-                            modifier = Modifier
-                                .size(38.dp)
-                                .springyPressScale(settingsInteraction, pressedScale = 0.90f)
-                                .clickable(
-                                    interactionSource = settingsInteraction,
-                                    indication = null,
-                                    onClick = onOpenSettings,
-                                ),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                MimoreGearIcon(tint = p.secondaryText, size = 18.dp)
-                            }
-                        }
+                        MimoreSlidersIcon(tint = p.secondaryText, size = 18.dp)
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = p.primaryText,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ChevronRightIcon(tint = p.mutedText, size = 13.dp)
                     }
                 }
             }

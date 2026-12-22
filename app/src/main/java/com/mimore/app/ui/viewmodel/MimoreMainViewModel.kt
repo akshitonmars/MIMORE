@@ -295,7 +295,8 @@ class MimoreMainViewModel @Inject constructor(
 
         viewModelScope.launch {
             val maxSteps = securePreferences.currentConfig().maxStepsCap.coerceIn(5, usageSnapshot.value.maxStepsPerTask)
-            when (val outcome = usageManager.reserveTaskSlot(goal = goal, maxSteps = maxSteps)) {
+            // Fast local quota gate so Execute reacts immediately without blocking on cold HTTPS calls.
+            when (val outcome = usageManager.reserveTaskSlotLocal(goal = goal, maxSteps = maxSteps)) {
                 is ReservationOutcome.Blocked -> {
                     _usageLimitNotice.value = UsageLimitNotice(
                         reason = outcome.reason,
@@ -303,12 +304,29 @@ class MimoreMainViewModel @Inject constructor(
                         nextEligibleAtMs = outcome.nextEligibleAtMs,
                         resetAtMs = outcome.resetAtMs,
                     )
-                    // Allow retrying immediately if user checks back after reset.
                     lastGoalSubmitKey = ""
                 }
                 is ReservationOutcome.Allowed -> {
                     _usageLimitNotice.value = null
                     MimoreAgentForegroundService.startGoal(context, goal, maxSteps = outcome.maxSteps)
+                    // Verify server-side quota in parallel without stalling initial execution.
+                    viewModelScope.launch {
+                        val blocked = usageManager.verifyReservationWithServer(
+                            requestId = outcome.clientRequestId,
+                            goal = goal,
+                            maxSteps = outcome.maxSteps,
+                        )
+                        if (blocked != null) {
+                            orchestrator.killSwitch()
+                            _usageLimitNotice.value = UsageLimitNotice(
+                                reason = blocked.reason,
+                                message = blocked.message,
+                                nextEligibleAtMs = blocked.nextEligibleAtMs,
+                                resetAtMs = blocked.resetAtMs,
+                            )
+                            lastGoalSubmitKey = ""
+                        }
+                    }
                 }
             }
         }
@@ -596,7 +614,7 @@ class MimoreMainViewModel @Inject constructor(
                 LibraryItemEntity(
                     title = goal.take(60).ifBlank { cards.first().title },
                     content = content,
-                    category = "comparison",
+                    category = com.mimore.app.data.db.RoomLibrarySink.inferCategory(goal, content),
                     sourceApp = cards.firstOrNull()?.targetPackage?.substringAfterLast('.').orEmpty(),
                     promptGoal = goal,
                 ),

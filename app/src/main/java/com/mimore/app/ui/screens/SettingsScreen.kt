@@ -387,9 +387,7 @@ fun SettingsScreen(
                         }
                         Text(
                             text = buildString {
-                                append(UsagePolicy.formatBytes(memoryStorage.usedBytes))
-                                append(" / ")
-                                append(UsagePolicy.formatBytes(memoryStorage.limitBytes))
+                                append("${memoryStorage.itemCount} saved")
                                 if (!isPro) append(" · More space in Pro")
                             },
                             style = MaterialTheme.typography.labelSmall,

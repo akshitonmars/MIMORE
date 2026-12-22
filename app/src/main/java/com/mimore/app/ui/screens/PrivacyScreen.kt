@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.data.prefs.AppPreferencesState
@@ -106,6 +107,7 @@ fun PrivacyScreen(
     onOpenAccount: () -> Unit,
     memoryStorage: MemoryStorageStats = MemoryStorageStats(),
     onOpenMemory: () -> Unit = {},
+    bottomOverlayDp: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
@@ -199,7 +201,7 @@ fun PrivacyScreen(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = MimoreSpacing.screenMargin),
-        contentPadding = PaddingValues(top = 18.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(top = 18.dp, bottom = bottomOverlayDp + 24.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         item {
@@ -298,7 +300,7 @@ fun PrivacyScreen(
                 MimoreGroupDivider()
                 MimoreSettingsRow(
                     title = "Memory space",
-                    subtitle = "${UsagePolicy.formatBytes(memoryStorage.usedBytes)} of ${UsagePolicy.formatBytes(memoryStorage.limitBytes)} used · ${memoryStorage.itemCount} saved",
+                    subtitle = "${memoryStorage.itemCount} saved",
                     trailing = "${memoryStorage.usedPercent}%",
                     trailingTone = when {
                         memoryStorage.usedPercent >= 95 -> MimoreBadgeTone.DANGER
