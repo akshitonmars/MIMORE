@@ -14,8 +14,9 @@ enum class PerceptionMode(val wireValue: String) {
  */
 @Singleton
 class PerceptionModeDecider @Inject constructor(
-    private val uiTreePruner: UiTreePruner = UiTreePruner(PiiRedactor()),
+    private val uiTreePruner: UiTreePruner,
 ) {
+    constructor() : this(UiTreePruner(PiiRedactor()))
     private val textHeavyPackages = setOf(
         "com.android.settings",
         "com.samsung.android.settings",
