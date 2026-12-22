@@ -198,10 +198,13 @@ fun PrivacyScreen(
     }
 
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = MimoreSpacing.screenMargin),
-        contentPadding = PaddingValues(top = 18.dp, bottom = bottomOverlayDp + 24.dp),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = MimoreSpacing.screenMargin,
+            end = MimoreSpacing.screenMargin,
+            top = 18.dp,
+            bottom = bottomOverlayDp + 24.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         item {

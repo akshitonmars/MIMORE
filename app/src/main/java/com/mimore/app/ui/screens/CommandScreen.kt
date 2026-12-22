@@ -66,12 +66,15 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -101,6 +104,7 @@ import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreStatusBadge
 import com.mimore.app.ui.components.MimoreTagIcon
 import com.mimore.app.ui.components.NorthEastArrowIcon
+import com.mimore.app.ui.components.mimoreSoftShadow
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.theme.NewsreaderFontFamily
@@ -111,6 +115,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private data class SuggestedActionItem(
     val label: String,
@@ -546,13 +551,21 @@ fun CommandScreen(
                         )
                     }
 
+                    val recentShape = RoundedCornerShape(MimoreSpacing.cardRadius)
                     Surface(
                         color = p.surface,
-                        shape = RoundedCornerShape(MimoreSpacing.cardRadius),
-                        shadowElevation = if (p.isDark) 1.dp else 2.dp,
+                        shape = recentShape,
+                        border = BorderStroke(0.6.dp, if (p.isDark) p.hairline else p.border),
+                        shadowElevation = 0.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = MimoreSpacing.screenMargin),
+                            .padding(horizontal = MimoreSpacing.screenMargin)
+                            .mimoreSoftShadow(
+                                shape = recentShape,
+                                elevation = if (p.isDark) 1.dp else 4.dp,
+                                isDark = p.isDark,
+                                tint = p.primaryText,
+                            ),
                     ) {
                         Column {
                             visibleRecents.forEachIndexed { idx, session ->
@@ -572,10 +585,10 @@ fun CommandScreen(
                     }
 
                     if (suggestedActions.isNotEmpty()) {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(8.dp))
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(horizontal = MimoreSpacing.screenMargin),
+                            contentPadding = PaddingValues(horizontal = MimoreSpacing.screenMargin, vertical = 6.dp),
                         ) {
                             items(suggestedActions, key = { "${it.label}:${it.prompt}" }) { item ->
                                 SuggestionPill(
@@ -595,33 +608,17 @@ fun CommandScreen(
 
         }
 
-        // Elevated bottom composer — no active outline; expands smoothly when active
+        // ChatGPT-style morphing composer: crisp single-row pill <-> expanded 2-row card.
+        // Single spring + custom Layout keeps the exact same BasicTextField alive so focus never drops
+        // and eliminates competing layout/shadow passes that cause lag and clipping.
         val isExpanded = isComposerFocused || goalInput.isNotBlank()
-        val composerVerticalPadding by animateDpAsState(
-            targetValue = if (isExpanded) 16.dp else 10.dp,
+        val expandProgress by animateFloatAsState(
+            targetValue = if (isExpanded) 1f else 0f,
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
+                stiffness = 380f,
             ),
-            label = "composer_v_pad",
-        )
-        val composerRowGap by animateDpAsState(
-            targetValue = if (isExpanded) 18.dp else 8.dp,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
-            ),
-            label = "composer_row_gap",
-        )
-        val composerElevation by animateDpAsState(
-            targetValue = when {
-                isExpanded && !p.isDark -> 4.dp
-                isExpanded && p.isDark -> 2.dp
-                !p.isDark -> 1.5.dp
-                else -> 0.dp
-            },
-            animationSpec = tween(200),
-            label = "composer_elevation",
+            label = "composer_morph",
         )
         val plusRotation by animateFloatAsState(
             targetValue = if (quickSettingsExpanded) 45f else 0f,
@@ -647,68 +644,55 @@ fun CommandScreen(
             targetValue = when {
                 isRunning -> p.danger
                 canSubmit -> p.accent
-                else -> p.accent.copy(alpha = 0.16f)
+                else -> p.secondaryBackground
             },
-            animationSpec = tween(180),
+            animationSpec = tween(160),
             label = "composer_send_bg",
         )
         val sendTint by animateColorAsState(
-            targetValue = if (canSubmit) p.onAccent else p.accent.copy(alpha = 0.65f),
-            animationSpec = tween(180),
+            targetValue = if (canSubmit) p.onAccent else p.mutedText,
+            animationSpec = tween(160),
             label = "composer_send_tint",
-        )
-        val sendReadyScale by animateFloatAsState(
-            targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium,
-            ),
-            label = "composer_send_scale",
         )
 
         val addInteraction = remember { MutableInteractionSource() }
         val voiceInteraction = remember { MutableInteractionSource() }
         val sendInteraction = remember { MutableInteractionSource() }
+        val collapseInteraction = remember { MutableInteractionSource() }
+        val composerShape = RoundedCornerShape(28.dp)
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = bottomOverlayDp)
-                .padding(horizontal = MimoreSpacing.screenMargin, vertical = 8.dp),
+                .padding(horizontal = MimoreSpacing.screenMargin)
+                .padding(top = 6.dp, bottom = 10.dp),
         ) {
             Surface(
                 color = p.elevatedSurface,
-                shape = RoundedCornerShape(28.dp),
-                border = if (isComposerFocused) null else BorderStroke(0.75.dp, p.border),
-                shadowElevation = composerElevation,
+                shape = composerShape,
+                border = if (isComposerFocused) null else BorderStroke(0.65.dp, if (p.isDark) p.hairline else p.border),
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
+                    .mimoreSoftShadow(
+                        shape = composerShape,
+                        elevation = if (p.isDark) 3.dp else 8.dp,
+                        isDark = p.isDark,
+                        tint = p.primaryText,
                     ),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = composerVerticalPadding),
-                    verticalArrangement = Arrangement.spacedBy(composerRowGap),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(top = 2.dp, end = 6.dp),
-                        ) {
+                Layout(
+                    content = {
+                        // Slot 0: single persistent BasicTextField (never recreated on focus change)
+                        Box(contentAlignment = Alignment.CenterStart) {
                             if (goalInput.isEmpty()) {
                                 Text(
-                                    text = "Ask Mimore to do something…",
-                                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 23.sp),
+                                    text = "Ask Mimore…",
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontWeight = FontWeight.Normal,
+                                        lineHeight = 22.sp,
+                                    ),
                                     color = p.mutedText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -718,11 +702,12 @@ fun CommandScreen(
                                 value = goalInput,
                                 onValueChange = onGoalChange,
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = FontWeight.Normal,
                                     color = p.primaryText,
-                                    lineHeight = 23.sp,
+                                    lineHeight = 22.sp,
                                 ),
                                 cursorBrush = SolidColor(p.accent),
-                                minLines = if (isExpanded) 2 else 1,
+                                singleLine = false,
                                 maxLines = 5,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -730,43 +715,13 @@ fun CommandScreen(
                             )
                         }
 
-                        AnimatedVisibility(
-                            visible = isComposerFocused,
-                            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.85f, animationSpec = tween(150)),
-                            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f, animationSpec = tween(120)),
-                        ) {
-                            val collapseInteraction = remember { MutableInteractionSource() }
+                        // Slot 1: + quick settings button & dropdown
+                        Box {
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(p.elevatedSurface)
-                                    .springyPressScale(collapseInteraction, pressedScale = 0.90f)
-                                    .clickable(
-                                        interactionSource = collapseInteraction,
-                                        indication = null,
-                                        onClick = { focusManager.clearFocus() },
-                                    )
-                                    .semantics { contentDescription = "Hide keyboard" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                MimoreCloseIcon(tint = p.secondaryText, size = 14.dp)
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box {
-                            Surface(
-                                color = plusBg,
-                                shape = CircleShape,
-                                border = BorderStroke(0.7.dp, p.hairline),
-                                modifier = Modifier
-                                    .size(36.dp)
+                                    .background(plusBg)
                                     .springyPressScale(addInteraction, pressedScale = 0.90f)
                                     .clickable(
                                         interactionSource = addInteraction,
@@ -774,11 +729,10 @@ fun CommandScreen(
                                         onClick = { quickSettingsExpanded = true },
                                     )
                                     .semantics { contentDescription = "Quick settings" },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Box(modifier = Modifier.rotate(plusRotation)) {
-                                        MimorePlusIcon(tint = plusTint, size = 15.dp)
-                                    }
+                                Box(modifier = Modifier.rotate(plusRotation)) {
+                                    MimorePlusIcon(tint = plusTint, size = 15.dp)
                                 }
                             }
 
@@ -910,15 +864,15 @@ fun CommandScreen(
                             }
                         }
 
+                        // Slot 2: mic + send controls
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Surface(
-                                color = p.elevatedSurface,
-                                shape = CircleShape,
+                            Box(
                                 modifier = Modifier
                                     .size(36.dp)
+                                    .clip(CircleShape)
                                     .springyPressScale(voiceInteraction, pressedScale = 0.90f)
                                     .semantics { contentDescription = "Voice command" }
                                     .clickable(
@@ -926,19 +880,16 @@ fun CommandScreen(
                                         indication = null,
                                         onClick = onOpenVoiceAssist,
                                     ),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    MicOutlineIcon(tint = p.secondaryText, size = 17.dp)
-                                }
+                                MicOutlineIcon(tint = p.secondaryText, size = 18.dp)
                             }
 
-                            Surface(
-                                color = sendBg,
-                                shape = CircleShape,
-                                shadowElevation = if (canSubmit && !p.isDark) 2.dp else 0.dp,
+                            Box(
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .scale(sendReadyScale)
+                                    .clip(CircleShape)
+                                    .background(sendBg)
                                     .springyPressScale(sendInteraction, pressedScale = 0.90f)
                                     .semantics { contentDescription = if (isRunning) "Stop task" else "Run command" }
                                     .clickable(
@@ -949,26 +900,105 @@ fun CommandScreen(
                                         focusManager.clearFocus()
                                         if (isRunning) onKillSwitch() else onRunGoal(null)
                                     },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Crossfade(
-                                        targetState = isRunning,
-                                        animationSpec = tween(160),
-                                        label = "composer_send_icon",
-                                    ) { running ->
-                                        if (running) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(11.dp)
-                                                    .background(sendTint, RoundedCornerShape(2.5.dp)),
-                                            )
-                                        } else {
-                                            ArrowUpwardIcon(tint = sendTint, size = 17.dp)
-                                        }
+                                Crossfade(
+                                    targetState = isRunning,
+                                    animationSpec = tween(150),
+                                    label = "composer_send_icon",
+                                ) { running ->
+                                    if (running) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(11.dp)
+                                                .background(sendTint, RoundedCornerShape(2.5.dp)),
+                                        )
+                                    } else {
+                                        ArrowUpwardIcon(tint = sendTint, size = 17.dp)
                                     }
                                 }
                             }
                         }
+
+                        // Slot 3: subtle collapse/hide-keyboard button (fades in when focused)
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .graphicsLayer {
+                                    alpha = expandProgress
+                                    val s = 0.85f + 0.15f * expandProgress
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .clip(CircleShape)
+                                .springyPressScale(collapseInteraction, pressedScale = 0.90f)
+                                .clickable(
+                                    interactionSource = collapseInteraction,
+                                    indication = null,
+                                    enabled = isComposerFocused,
+                                    onClick = { focusManager.clearFocus() },
+                                )
+                                .semantics { contentDescription = "Hide keyboard" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MimoreCloseIcon(tint = p.mutedText, size = 13.dp)
+                        }
+                    },
+                ) { measurables, constraints ->
+                    val t = expandProgress.coerceIn(0f, 1f)
+                    val w = constraints.maxWidth
+                    val sidePad = 8.dp.roundToPx()
+                    val fieldSidePadExpanded = 18.dp.roundToPx()
+                    val gapH = 10.dp.roundToPx()
+                    val topPadExpanded = 14.dp.roundToPx()
+                    val bottomPad = 8.dp.roundToPx()
+                    val rowGapExpanded = 12.dp.roundToPx()
+                    val minPillH = 52.dp.roundToPx()
+                    val minExpandedFieldH = 44.dp.roundToPx()
+
+                    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                    val plusP = measurables[1].measure(loose)
+                    val actionsP = measurables[2].measure(loose)
+                    val closeP = measurables[3].measure(loose)
+
+                    val collapsedFieldW = (w - (sidePad + plusP.width + gapH) - (gapH + actionsP.width + sidePad)).coerceAtLeast(48)
+                    val expandedFieldW = (w - fieldSidePadExpanded - (closeP.width + sidePad + 6.dp.roundToPx())).coerceAtLeast(48)
+                    val fieldW = (collapsedFieldW + (expandedFieldW - collapsedFieldW) * t).roundToInt()
+
+                    val fieldP = measurables[0].measure(
+                        Constraints(
+                            minWidth = fieldW,
+                            maxWidth = fieldW,
+                            minHeight = 0,
+                            maxHeight = Constraints.Infinity,
+                        ),
+                    )
+
+                    val bottomRowH = maxOf(plusP.height, actionsP.height)
+                    val collapsedH = maxOf(minPillH, maxOf(bottomRowH, fieldP.height) + bottomPad * 2)
+                    val expandedFieldH = maxOf(minExpandedFieldH, fieldP.height)
+                    val expandedH = topPadExpanded + expandedFieldH + rowGapExpanded + bottomRowH + bottomPad
+                    val totalH = (collapsedH + (expandedH - collapsedH) * t).roundToInt()
+
+                    layout(w, totalH) {
+                        val fieldX = ((sidePad + plusP.width + gapH) + (fieldSidePadExpanded - (sidePad + plusP.width + gapH)) * t).roundToInt()
+                        val fieldYCollapsed = (collapsedH - fieldP.height) / 2f
+                        val fieldYExpanded = topPadExpanded.toFloat()
+                        val fieldY = (fieldYCollapsed + (fieldYExpanded - fieldYCollapsed) * t).roundToInt()
+                        fieldP.placeRelative(fieldX, fieldY)
+
+                        val plusYCollapsed = (collapsedH - plusP.height) / 2f
+                        val plusYExpanded = (totalH - bottomPad - plusP.height).toFloat()
+                        plusP.placeRelative(sidePad, (plusYCollapsed + (plusYExpanded - plusYCollapsed) * t).roundToInt())
+
+                        val actionsYCollapsed = (collapsedH - actionsP.height) / 2f
+                        val actionsYExpanded = (totalH - bottomPad - actionsP.height).toFloat()
+                        actionsP.placeRelative(
+                            w - sidePad - actionsP.width,
+                            (actionsYCollapsed + (actionsYExpanded - actionsYCollapsed) * t).roundToInt(),
+                        )
+
+                        closeP.placeRelative(w - sidePad - closeP.width, 10.dp.roundToPx())
                     }
                 }
             }
@@ -1024,9 +1054,16 @@ private fun SuggestionPill(
     Surface(
         color = p.surface,
         shape = CircleShape,
-        shadowElevation = if (p.isDark) 0.dp else 1.5.dp,
+        border = BorderStroke(0.6.dp, if (p.isDark) p.hairline else p.border),
+        shadowElevation = 0.dp,
         modifier = Modifier
             .springyPressScale(interaction, pressedScale = 0.95f)
+            .mimoreSoftShadow(
+                shape = CircleShape,
+                elevation = if (p.isDark) 0.dp else 3.dp,
+                isDark = p.isDark,
+                tint = p.primaryText,
+            )
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
     ) {
         Row(

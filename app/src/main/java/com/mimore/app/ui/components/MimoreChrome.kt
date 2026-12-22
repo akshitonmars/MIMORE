@@ -285,8 +285,14 @@ fun MimoreIconBottomNav(
         Surface(
             color = p.dockSurface,
             shape = CircleShape,
-            border = BorderStroke(0.7.dp, p.dockBorder),
-            shadowElevation = if (isDragging) 10.dp else if (p.isDark) 6.dp else 5.dp,
+            border = BorderStroke(0.65.dp, if (p.isDark) p.dockBorder else p.border),
+            shadowElevation = 0.dp,
+            modifier = Modifier.mimoreSoftShadow(
+                shape = CircleShape,
+                elevation = if (isDragging) 12.dp else if (p.isDark) 6.dp else 8.dp,
+                isDark = p.isDark,
+                tint = p.primaryText,
+            ),
         ) {
             Box(
                 modifier = Modifier

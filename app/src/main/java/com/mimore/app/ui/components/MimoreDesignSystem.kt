@@ -59,11 +59,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -115,7 +117,27 @@ fun rememberReducedMotion(): Boolean {
 }
 
 /**
- * Tactile stationery card with soft physical elevation — zero heavy wireframe borders.
+ * Warm, unclipped stationery shadow that avoids harsh black Android RenderNode clipping.
+ */
+fun Modifier.mimoreSoftShadow(
+    shape: Shape,
+    elevation: Dp,
+    isDark: Boolean,
+    tint: Color,
+): Modifier = if (elevation <= 0.dp) {
+    this
+} else {
+    shadow(
+        elevation = elevation,
+        shape = shape,
+        clip = false,
+        ambientColor = tint.copy(alpha = if (isDark) 0.28f else 0.08f),
+        spotColor = tint.copy(alpha = if (isDark) 0.36f else 0.12f),
+    )
+}
+
+/**
+ * Tactile stationery card with soft unclipped warm elevation and hairline edge.
  * Pass borderColor only when explicit emphasis (warning, selection, error) is needed.
  */
 @Composable
@@ -137,9 +159,12 @@ fun MimoreSurfaceCard(
     }
     val elevation = when {
         subtle -> 0.dp
-        p.isDark -> if (elevated) 3.dp else 1.dp
-        else -> if (elevated) 4.dp else 2.dp
+        p.isDark -> if (elevated) 2.dp else 1.dp
+        else -> if (elevated) 6.dp else 4.dp
     }
+    val shape = RoundedCornerShape(cornerRadius)
+    val effectiveBorder = borderColor?.let { BorderStroke(0.8.dp, it) }
+        ?: if (!subtle) BorderStroke(0.6.dp, if (p.isDark) p.hairline else p.border) else null
     val interaction = remember { MutableInteractionSource() }
     val clickModifier = if (onClick != null) {
         Modifier
@@ -151,11 +176,12 @@ fun MimoreSurfaceCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .then(clickModifier),
+            .then(clickModifier)
+            .mimoreSoftShadow(shape = shape, elevation = elevation, isDark = p.isDark, tint = p.primaryText),
         color = container,
-        shape = RoundedCornerShape(cornerRadius),
-        shadowElevation = elevation,
-        border = borderColor?.let { BorderStroke(0.8.dp, it) },
+        shape = shape,
+        shadowElevation = 0.dp,
+        border = effectiveBorder,
     ) {
         Column(
             modifier = Modifier.padding(contentPadding),

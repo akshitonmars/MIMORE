@@ -11,6 +11,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -66,6 +67,7 @@ import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreSurfaceCard
 import com.mimore.app.ui.components.MimoreTextField
 import com.mimore.app.ui.components.MimoreUsageProgressBar
+import com.mimore.app.ui.components.mimoreSoftShadow
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
 import kotlin.math.roundToInt
@@ -158,10 +160,13 @@ fun LibraryScreen(
     }
 
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = MimoreSpacing.screenMargin),
-        contentPadding = PaddingValues(top = 18.dp, bottom = bottomOverlayDp + 24.dp),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = MimoreSpacing.screenMargin,
+            end = MimoreSpacing.screenMargin,
+            top = 18.dp,
+            bottom = bottomOverlayDp + 24.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -540,14 +545,22 @@ private fun LibraryItemCard(
         categoryLabel
     }
 
+    val shape = RoundedCornerShape(MimoreSpacing.cardRadius)
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .springyPressScale(interaction, pressedScale = 0.985f)
+            .mimoreSoftShadow(
+                shape = shape,
+                elevation = if (p.isDark) 1.dp else 4.dp,
+                isDark = p.isDark,
+                tint = p.primaryText,
+            )
             .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
         color = p.surface,
-        shape = RoundedCornerShape(MimoreSpacing.cardRadius),
-        shadowElevation = if (p.isDark) 1.dp else 2.dp,
+        shape = shape,
+        shadowElevation = 0.dp,
+        border = BorderStroke(0.6.dp, if (p.isDark) p.hairline else p.border),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
