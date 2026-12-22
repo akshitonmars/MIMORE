@@ -168,6 +168,7 @@ class AgentOrchestrator @Inject constructor(
         val runStartedMs = System.currentTimeMillis()
         val stepDurationsMs = mutableListOf<Long>()
         var lastProviderUsed = "Tier0"
+        var lastFailoverReason = ""
         var lastPerceptionModeUsed = PerceptionMode.XML_ONLY.wireValue
         var lastStepExecuted = 0
         var runOutcome = "UNKNOWN"
@@ -189,6 +190,7 @@ class AgentOrchestrator @Inject constructor(
                     totalMs = totalMs,
                     loopGuardTriggers = tracker.loopGuardTriggerCount,
                     outcome = runOutcome,
+                    failoverReason = lastFailoverReason,
                 ),
             )
         }
@@ -736,6 +738,9 @@ class AgentOrchestrator @Inject constructor(
                     decision = modelResult.decision
                     providerUsed = modelResult.providerUsed
                     lastProviderUsed = providerUsed
+                    if (!modelResult.failoverReason.isNullOrBlank()) {
+                        lastFailoverReason = modelResult.failoverReason.take(140)
+                    }
                 }
 
                 // A planner's DONE is a claim, not proof. Refresh the screen and ask

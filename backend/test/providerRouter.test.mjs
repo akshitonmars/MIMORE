@@ -96,6 +96,7 @@ test('does not retry HTTP 402 insufficient credits and deprioritizes exhausted p
       step: 1,
       maxSteps: 15,
       requiresPlanning: true,
+      screenshotBase64: 'YWJj',
       prunedScreenText: '#2 EditText "Search" [click,edit]',
       stepHistory: ['Step 0: open_app Chrome'],
       blockedActions: ['tap#1'],

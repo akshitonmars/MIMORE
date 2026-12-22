@@ -19,6 +19,7 @@ data class RunTelemetrySummary(
     val totalMs: Long,
     val loopGuardTriggers: Int,
     val outcome: String,
+    val failoverReason: String = "",
     val timestampMs: Long = System.currentTimeMillis(),
 )
 

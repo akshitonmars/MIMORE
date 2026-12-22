@@ -258,6 +258,13 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = p.secondaryText,
                                 )
+                                if (run.failoverReason.isNotBlank()) {
+                                    Text(
+                                        text = "Failover: ${run.failoverReason}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = p.warning,
+                                    )
+                                }
                             }
                         }
                     }

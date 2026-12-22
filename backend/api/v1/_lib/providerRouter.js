@@ -13,14 +13,14 @@ import {
 } from './intelligencePromptBuilder.js';
 
 const DEFAULT_TIMEOUTS_MS = {
-  self_hosted_gui: 6000,
-  groq: 5000,
-  gemini_vision: 6500,
-  gemini: 6500,
-  qwen_vl: 5500,
-  cloudflare: 7000,
-  openrouter: 6500,
-  nvidia: 7000,
+  self_hosted_gui: 5000,
+  groq: 4000,
+  gemini_vision: 5000,
+  gemini: 4500,
+  qwen_vl: 4500,
+  cloudflare: 5000,
+  openrouter: 4500,
+  nvidia: 5000,
 };
 
 const PER_PROVIDER_DEFAULT_CAPS = {
@@ -674,21 +674,19 @@ async function invokeOpenAiCompatible(
 }
 
 function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs, preferredProvider = null, isTriage = false, step = 1, perceptionMode = '') {
-  // Speed-first role-based routing:
-  // - Fast XML_ONLY / triage: Groq -> Gemini 3.5 Flash-Lite -> NVIDIA NIM -> OpenRouter
-  // - Multimodal / UI steps: optional Self-Hosted GUI (Step 2+) -> Gemini 3.5 Flash-Lite FIRST
-  //   (much faster than 3.8 Flash / OpenRouter Qwen) -> Gemini Vision -> Cloudflare -> Qwen3-VL -> OpenRouter
+  // Speed-first routing:
+  // - Any call WITHOUT a screenshot (XML_ONLY, triage, text-only step 1/planning/verify):
+  //   Groq (~0.4s) -> Gemini 3.5 Flash-Lite (~0.7s) -> NVIDIA NIM -> OpenRouter -> Cloudflare (LAST; 5-8s)
+  // - Calls WITH a screenshot attached:
+  //   optional Self-Hosted GUI (Step 2+) -> Gemini 3.5 Flash-Lite -> Gemini Vision -> OpenRouter -> Qwen3-VL -> Cloudflare
   let baseOrder;
-  const isXmlOnly = String(perceptionMode || '').toUpperCase() === 'XML_ONLY';
-  if ((isTriage || isXmlOnly) && !needsMultimodal) {
+  if (!needsMultimodal) {
     baseOrder = ['groq', 'gemini', 'nvidia', 'openrouter', 'cloudflare'];
-  } else if (needsMultimodal) {
+  } else {
     const useSelfHosted = Number(step) >= 2 && Boolean(configs.self_hosted_gui?.apiKey);
     baseOrder = useSelfHosted
-      ? ['self_hosted_gui', 'gemini', 'gemini_vision', 'cloudflare', 'qwen_vl', 'openrouter', 'groq', 'nvidia']
-      : ['gemini', 'gemini_vision', 'cloudflare', 'qwen_vl', 'openrouter', 'groq', 'nvidia'];
-  } else {
-    baseOrder = ['gemini', 'cloudflare', 'openrouter', 'groq', 'nvidia'];
+      ? ['self_hosted_gui', 'gemini', 'gemini_vision', 'openrouter', 'qwen_vl', 'cloudflare', 'groq', 'nvidia']
+      : ['gemini', 'gemini_vision', 'openrouter', 'qwen_vl', 'cloudflare', 'groq', 'nvidia'];
   }
 
   const configured = baseOrder.filter((id) => Boolean(configs[id]?.apiKey));
@@ -726,16 +724,10 @@ export async function executeWithOrchestration(payload, opts = {}) {
   const prompt = buildUserPrompt(enrichedPayload);
 
   const rawTaskState = String(payload.task_state || payload.taskState || '');
-  const modeHint = String(payload.perception_mode || '').toUpperCase();
-  const needsMultimodal =
-    modeHint === 'SOM_VISION' ||
-    Boolean(screenshot) ||
-    Boolean(payload.requiresPlanning) ||
-    Boolean(payload.isLoopRecovery) ||
-    Boolean(payload.is_completion_check) ||
-    rawTaskState.includes('VERIFY_CART_CONTENTS') ||
-    rawTaskState.includes('VERIFY_PENDING_ADD') ||
-    Number(payload.step) <= 1;
+  // Only route through multimodal/vision order when a screenshot is actually attached.
+  // Text-only XML calls (including step 1 / completion check / cart verify) stay on
+  // ultra-fast Groq -> Gemini 3.5 Flash-Lite instead of stalling on Cloudflare Llama 4 Scout.
+  const needsMultimodal = Boolean(screenshot);
 
   const voicePersona = String(payload.voice_persona || 'warm_friend');
   const parser = (text, label) => extractDecisionJson(text, label, voicePersona);
@@ -1056,11 +1048,13 @@ async function runResilientInference(
         // Permanent errors (402, 401/403) & slow 408 timeouts -> never retry blindly inside tight budget.
         if (err.permanent || !err.retryable || err.status === 408 || attempt >= maxRetriesForProvider) {
           healthRegistry.recordFailure(id, err, nowFn());
-          if (err.permanent) {
+          if (err.permanent || (billingGroup === 'gemini' && (err.status === 429 || err.status === 408))) {
             exhaustedBillingGroups.add(billingGroup);
-            for (const siblingId of orderedIds) {
-              if (siblingId !== id && billingGroupFor(siblingId, configs[siblingId]) === billingGroup) {
-                healthRegistry.recordFailure(siblingId, err, nowFn());
+            if (err.permanent) {
+              for (const siblingId of orderedIds) {
+                if (siblingId !== id && billingGroupFor(siblingId, configs[siblingId]) === billingGroup) {
+                  healthRegistry.recordFailure(siblingId, err, nowFn());
+                }
               }
             }
           }
