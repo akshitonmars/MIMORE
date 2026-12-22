@@ -32,8 +32,8 @@ android {
         applicationId = "com.mimore.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 24
-        versionName = "0.4.17"
+        versionCode = 25
+        versionName = "0.4.18"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

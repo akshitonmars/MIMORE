@@ -65,9 +65,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.BuildConfig
-import com.mimore.app.data.db.VipRuleEntity
 import com.mimore.app.data.prefs.AppPreferencesState
+import com.mimore.app.data.prefs.SensitiveTapLevel
 import com.mimore.app.data.prefs.VoiceLanguageStyle
+import com.mimore.app.data.usage.MemoryStorageStats
+import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.data.usage.UsageSnapshot
 import com.mimore.app.ui.MimorePermissionsSnapshot
 import com.mimore.app.ui.components.ChevronRightIcon
@@ -93,7 +95,7 @@ fun SettingsScreen(
     backendHealth: BackendHealthUi,
     permissions: MimorePermissionsSnapshot,
     usageSnapshot: UsageSnapshot,
-    vipRules: List<VipRuleEntity>,
+    memoryStorage: MemoryStorageStats = MemoryStorageStats(),
     onBack: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onUpdatePreferences: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
@@ -106,23 +108,12 @@ fun SettingsScreen(
     onOpenPrivacy: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onOpenNotificationListener: () -> Unit,
-    onAddVipRule: (String, String, String, String, Boolean) -> Unit,
-    onToggleVipEnabled: (VipRuleEntity) -> Unit,
-    onToggleVipAutoSend: (VipRuleEntity) -> Unit,
-    onDeleteVipRule: (Long) -> Unit,
+    onOpenMemory: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
-    var showVipSheet by remember { mutableStateOf(false) }
-    var showAddVip by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showAboutNote by remember { mutableStateOf<String?>(null) }
-
-    var vipSender by remember { mutableStateOf("") }
-    var vipTrigger by remember { mutableStateOf("") }
-    var vipReply by remember { mutableStateOf("Okay, finding it") }
-    var vipFileKeyword by remember { mutableStateOf("") }
-    var vipAutoSend by remember { mutableStateOf(false) }
 
     val isPro = usageSnapshot.plan.equals("pro", ignoreCase = true)
     val maxStepsLimit = usageSnapshot.maxStepsPerTask.coerceAtLeast(10)
@@ -137,6 +128,11 @@ fun SettingsScreen(
         targetValue = dailyRatio,
         animationSpec = tween(durationMillis = 520),
         label = "daily_usage_progress",
+    )
+    val animatedMemoryProgress by animateFloatAsState(
+        targetValue = memoryStorage.usedRatio,
+        animationSpec = tween(durationMillis = 520),
+        label = "memory_usage_progress",
     )
 
     if (showSignOutConfirm) {
@@ -161,260 +157,6 @@ fun SettingsScreen(
             onConfirm = { showAboutNote = null },
             onDismiss = { showAboutNote = null },
         )
-    }
-
-    if (showVipSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showVipSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = p.background,
-            contentColor = p.primaryText,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = MimoreSpacing.screenMargin, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "VIP Contacts",
-                            fontFamily = NewsreaderFontFamily,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = (-0.4).sp,
-                            color = p.primaryText,
-                        )
-                        Text(
-                            text = "Auto-respond when priority senders message you.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = p.mutedText,
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val addInteraction = remember { MutableInteractionSource() }
-                        Surface(
-                            color = if (showAddVip) p.elevatedSurface else p.accentSubtle,
-                            shape = CircleShape,
-                            border = BorderStroke(0.8.dp, if (showAddVip) p.hairline else p.accent.copy(alpha = 0.25f)),
-                            shadowElevation = 0.dp,
-                            modifier = Modifier
-                                .springyPressScale(addInteraction)
-                                .clickable(
-                                    interactionSource = addInteraction,
-                                    indication = null,
-                                    onClick = { showAddVip = !showAddVip },
-                                ),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (!showAddVip) {
-                                    MimorePlusIcon(size = 13.dp, tint = p.accent)
-                                }
-                                Text(
-                                    text = if (showAddVip) "Cancel" else "Add",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (showAddVip) p.secondaryText else p.accent,
-                                )
-                            }
-                        }
-
-                        val closeInteraction = remember { MutableInteractionSource() }
-                        Surface(
-                            color = p.elevatedSurface,
-                            shape = CircleShape,
-                            border = BorderStroke(0.8.dp, p.hairline),
-                            shadowElevation = 0.dp,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .springyPressScale(closeInteraction)
-                                .clickable(
-                                    interactionSource = closeInteraction,
-                                    indication = null,
-                                    onClick = { showVipSheet = false },
-                                ),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                MimoreCloseIcon(size = 14.dp, tint = p.primaryText)
-                            }
-                        }
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = showAddVip,
-                    enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
-                ) {
-                    Surface(
-                        color = p.elevatedSurface,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(0.8.dp, p.hairline),
-                        shadowElevation = 0.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            MimoreTextField(value = vipSender, onValueChange = { vipSender = it }, placeholder = "Sender name (e.g., Mom)")
-                            MimoreTextField(value = vipTrigger, onValueChange = { vipTrigger = it }, placeholder = "Trigger keyword (e.g., ticket)")
-                            MimoreTextField(value = vipReply, onValueChange = { vipReply = it }, placeholder = "Quick reply")
-                            MimoreTextField(value = vipFileKeyword, onValueChange = { vipFileKeyword = it }, placeholder = "PDF keyword (optional)")
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Auto-send when unlocked",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                    color = p.primaryText,
-                                )
-                                Switch(
-                                    checked = vipAutoSend,
-                                    onCheckedChange = { vipAutoSend = it },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = p.onAccent,
-                                        checkedTrackColor = p.accent,
-                                        uncheckedThumbColor = p.mutedText,
-                                        uncheckedTrackColor = p.secondaryBackground,
-                                        uncheckedBorderColor = p.hairline,
-                                    ),
-                                )
-                            }
-                            MimorePrimaryButton(
-                                text = "Save rule",
-                                enabled = vipSender.isNotBlank() && vipTrigger.isNotBlank(),
-                                onClick = {
-                                    onAddVipRule(vipSender, vipTrigger, vipReply, vipFileKeyword, vipAutoSend)
-                                    vipSender = ""
-                                    vipTrigger = ""
-                                    vipFileKeyword = ""
-                                    vipAutoSend = false
-                                    showAddVip = false
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
-
-                if (vipRules.isEmpty()) {
-                    Surface(
-                        color = p.elevatedSurface,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(0.8.dp, p.hairline),
-                        shadowElevation = 0.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "No VIP rules yet",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = p.primaryText,
-                            )
-                            Text(
-                                text = "Tap Add to create a priority sender shortcut.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = p.mutedText,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        vipRules.forEach { rule ->
-                            Surface(
-                                color = p.elevatedSurface,
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(0.8.dp, p.hairline),
-                                shadowElevation = 0.dp,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(end = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = "${rule.senderPattern} · \"${rule.triggerKeyword}\"",
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = p.primaryText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Surface(
-                                                color = if (rule.autoSendWhenUnlocked) p.accentSubtle else p.secondaryBackground,
-                                                shape = RoundedCornerShape(8.dp),
-                                                modifier = Modifier.clickable { onToggleVipAutoSend(rule) },
-                                            ) {
-                                                Text(
-                                                    text = if (rule.autoSendWhenUnlocked) "Auto-send" else "Ask first",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                                    color = if (rule.autoSendWhenUnlocked) p.accent else p.secondaryText,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                )
-                                            }
-                                            Surface(
-                                                color = p.secondaryBackground,
-                                                shape = RoundedCornerShape(8.dp),
-                                                modifier = Modifier.clickable { onDeleteVipRule(rule.id) },
-                                            ) {
-                                                Text(
-                                                    text = "Remove",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                                    color = p.danger,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Switch(
-                                        checked = rule.enabled,
-                                        onCheckedChange = { onToggleVipEnabled(rule) },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = p.onAccent,
-                                            checkedTrackColor = p.accent,
-                                            uncheckedThumbColor = p.mutedText,
-                                            uncheckedTrackColor = p.secondaryBackground,
-                                            uncheckedBorderColor = p.hairline,
-                                        ),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(24.dp))
-            }
-        }
     }
 
     Column(
@@ -580,6 +322,81 @@ fun SettingsScreen(
                                 maxLines = 1,
                             )
                         }
+                    }
+
+                    SettingsHairline()
+
+                    // Memory Space usage meter
+                    val memoryInteraction = remember { MutableInteractionSource() }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .springyPressScale(memoryInteraction)
+                            .clickable(
+                                interactionSource = memoryInteraction,
+                                indication = null,
+                                onClick = onOpenMemory,
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Memory space",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = p.secondaryText,
+                            )
+                            Text(
+                                text = "${memoryStorage.usedPercent}% used",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = when {
+                                    memoryStorage.usedPercent >= 95 -> p.danger
+                                    memoryStorage.usedPercent >= 80 -> p.warning
+                                    isPro -> p.success
+                                    else -> p.primaryText
+                                },
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(CircleShape)
+                                .background(p.secondaryBackground),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(
+                                        animatedMemoryProgress.coerceAtLeast(if (memoryStorage.usedBytes > 0L) 0.03f else 0f),
+                                    )
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            memoryStorage.usedPercent >= 95 -> p.danger
+                                            memoryStorage.usedPercent >= 80 -> p.warning
+                                            isPro -> p.success
+                                            else -> p.accent
+                                        },
+                                    ),
+                            )
+                        }
+                        Text(
+                            text = buildString {
+                                append(UsagePolicy.formatBytes(memoryStorage.usedBytes))
+                                append(" / ")
+                                append(UsagePolicy.formatBytes(memoryStorage.limitBytes))
+                                if (!isPro) append(" · More space in Pro")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
 
                     if (!preferences.isSignedIn) {
@@ -773,10 +590,20 @@ fun SettingsScreen(
                         SettingsHairline()
                         SettingsEditorialToggleRow(
                             title = "Confirm sensitive taps",
-                            subtitle = "Pause before sending, ordering, or deleting.",
-                            checked = preferences.strictLevel3Confirm,
+                            subtitle = "Pause before high-impact actions on screen.",
+                            checked = preferences.strictLevel3Confirm && preferences.sensitiveTapLevel != SensitiveTapLevel.OFF,
                             onCheckedChange = { checked ->
-                                onUpdatePreferences { it.copy(strictLevel3Confirm = checked) }
+                                onUpdatePreferences { current ->
+                                    current.copy(
+                                        strictLevel3Confirm = checked,
+                                        sensitiveTapLevel = if (checked) {
+                                            if (current.sensitiveTapLevel == SensitiveTapLevel.OFF) SensitiveTapLevel.STANDARD
+                                            else current.sensitiveTapLevel
+                                        } else {
+                                            SensitiveTapLevel.OFF
+                                        },
+                                    )
+                                }
                             },
                         )
                         SettingsHairline()
@@ -789,10 +616,10 @@ fun SettingsScreen(
                 }
             }
 
-            // Notifications & VIP
+            // Notifications
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsSectionHeader("NOTIFICATIONS & VIP")
+                    SettingsSectionHeader("NOTIFICATIONS")
                     SettingsCard {
                         SettingsEditorialToggleRow(
                             title = "Task alerts",
@@ -805,7 +632,7 @@ fun SettingsScreen(
                         SettingsHairline()
                         SettingsEditorialRow(
                             title = "Notification access",
-                            subtitle = "Read incoming messages for VIP rules.",
+                            subtitle = "Reads notification context for supported features.",
                             badgeText = if (permissions.notificationListenerEnabled) "Active" else "Enable",
                             badgeTextColor = if (permissions.notificationListenerEnabled) p.success else p.warning,
                             badgeBgColor = if (permissions.notificationListenerEnabled) {
@@ -814,15 +641,6 @@ fun SettingsScreen(
                                 p.warning.copy(alpha = 0.14f)
                             },
                             onClick = onOpenNotificationListener,
-                        )
-                        SettingsHairline()
-                        SettingsEditorialRow(
-                            title = "VIP contacts",
-                            subtitle = "Priority sender replies and file triggers.",
-                            badgeText = if (vipRules.isNotEmpty()) "${vipRules.size} rules" else "Set up",
-                            badgeTextColor = if (vipRules.isNotEmpty()) p.accent else p.secondaryText,
-                            badgeBgColor = if (vipRules.isNotEmpty()) p.accentSubtle else p.secondaryBackground,
-                            onClick = { showVipSheet = true },
                         )
                     }
                 }

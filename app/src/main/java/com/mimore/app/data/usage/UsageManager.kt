@@ -42,6 +42,10 @@ class UsageManager @Inject constructor(
     @Volatile
     private var activeClientRequestId: String? = null
 
+    fun currentMemoryLimitBytes(): Long {
+        return UsagePolicy.limitsForPlan(_serverSnapshot.value?.plan).memoryLimitBytes
+    }
+
     suspend fun refreshFromServer() {
         if (!authClient.isSignedIn) {
             _serverSnapshot.value = null

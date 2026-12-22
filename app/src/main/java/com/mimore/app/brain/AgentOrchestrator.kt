@@ -724,11 +724,23 @@ class AgentOrchestrator @Inject constructor(
                 lastTargetNode = targetNode
 
                 // 3. CHECK PERMISSION & SAFETY CONFIRMATION
-                val strictConfirm = configSource.currentConfig().strictLevel3Confirm
+                val currentPrefs = configSource.currentConfig()
+                val tapPolicy = SensitiveTapPolicy(
+                    enabled = currentPrefs.strictLevel3Confirm && currentPrefs.sensitiveTapLevel.wireValue != "off",
+                    level = currentPrefs.sensitiveTapLevel.wireValue,
+                    confirmPaymentsAndOrders = currentPrefs.confirmPaymentsAndOrders,
+                    confirmMessagesAndPosts = currentPrefs.confirmMessagesAndPosts,
+                    confirmDeleteAndRemove = currentPrefs.confirmDeleteAndRemove,
+                    confirmPermissionsAndSettings = currentPrefs.confirmPermissionsAndSettings,
+                    confirmLoginsAndAccounts = currentPrefs.confirmLoginsAndAccounts,
+                    confirmFileShares = currentPrefs.confirmFileShares,
+                )
+                val strictConfirm = tapPolicy.enabled
                 val permissionLevel = PermissionEvaluator.classify(
                     decision = decision,
                     targetNode = targetNode,
                     vipAutoApproved = vipAutoApproved,
+                    policy = tapPolicy,
                 )
 
                 if (permissionLevel == PermissionLevel.LEVEL_4_BLOCKED) {

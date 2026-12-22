@@ -12,7 +12,21 @@ data class UsagePlanLimits(
     val hourlyLimit: Int,
     val dailyLimit: Int,
     val maxStepsPerTask: Int,
+    val memoryLimitBytes: Long = 64L * 1024L,
 )
+
+data class MemoryStorageStats(
+    val usedBytes: Long = 0L,
+    val limitBytes: Long = UsagePolicy.FREE_LIMITS.memoryLimitBytes,
+    val itemCount: Int = 0,
+    val isPro: Boolean = false,
+) {
+    val usedRatio: Float
+        get() = (usedBytes.toDouble() / limitBytes.coerceAtLeast(1L).toDouble()).toFloat().coerceIn(0f, 1f)
+    val usedPercent: Int
+        get() = if (usedBytes <= 0L) 0 else ((usedBytes.toDouble() / limitBytes.coerceAtLeast(1L).toDouble()) * 100.0).toInt().coerceIn(1, 100)
+    val isFull: Boolean get() = usedBytes >= limitBytes
+}
 
 data class UsageDailyBucket(
     val localDate: String,
@@ -77,6 +91,7 @@ object UsagePolicy {
         hourlyLimit = 3,
         dailyLimit = 10,
         maxStepsPerTask = 15,
+        memoryLimitBytes = 64L * 1024L,
     )
 
     val PRO_LIMITS = UsagePlanLimits(
@@ -84,10 +99,24 @@ object UsagePolicy {
         hourlyLimit = 5,
         dailyLimit = 30,
         maxStepsPerTask = 30,
+        memoryLimitBytes = 512L * 1024L,
     )
 
     fun limitsForPlan(plan: String?): UsagePlanLimits =
         if (plan.equals("pro", ignoreCase = true)) PRO_LIMITS else FREE_LIMITS
+
+    fun formatBytes(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe < 1024L -> "$safe B"
+            safe < 1024L * 1024L -> {
+                val kb = safe / 1024.0
+                if (kb >= 10.0) String.format(Locale.US, "%.0f KB", kb)
+                else String.format(Locale.US, "%.1f KB", kb)
+            }
+            else -> String.format(Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
+        }
+    }
 
     fun localDateString(epochMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
         return Instant.ofEpochMilli(epochMs).atZone(zoneId).toLocalDate().toString()

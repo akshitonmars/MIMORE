@@ -5,8 +5,11 @@ import com.mimore.app.data.db.MemoryCategory
 import com.mimore.app.data.db.MemoryDao
 import com.mimore.app.data.db.MemoryRecordEntity
 import com.mimore.app.data.db.MemorySource
+import com.mimore.app.data.db.estimatedSizeBytes
+import com.mimore.app.data.usage.UsageManager
 import com.mimore.app.perception.PiiRedactor
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
@@ -20,6 +23,7 @@ import kotlin.math.min
 class RoomMemoryStore @Inject constructor(
     private val memoryDao: MemoryDao,
     private val piiRedactor: PiiRedactor,
+    private val usageManager: UsageManager,
 ) : MemoryStore {
 
     override fun observeManageable(): Flow<List<MemoryRecordEntity>> = memoryDao.observeAllManageable()
@@ -89,6 +93,11 @@ class RoomMemoryStore @Inject constructor(
             approvalStatus = approval.wireValue,
             isSensitive = sensitive,
         )
+        val currentUsedBytes = memoryDao.observeAllManageable().first().sumOf { it.estimatedSizeBytes() }
+        val limitBytes = usageManager.currentMemoryLimitBytes()
+        if (currentUsedBytes + entity.estimatedSizeBytes() > limitBytes) {
+            return null
+        }
         return memoryDao.insert(entity)
     }
 

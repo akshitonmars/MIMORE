@@ -16,6 +16,9 @@ import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.db.LibraryItemEntity
 import com.mimore.app.data.db.MemoryCategory
 import com.mimore.app.data.db.MemoryRecordEntity
+import com.mimore.app.data.db.estimatedSizeBytes
+import com.mimore.app.data.usage.MemoryStorageStats
+import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.data.db.MemorySource
 import com.mimore.app.data.db.TaskLogDao
 import com.mimore.app.data.db.TaskLogEntity
@@ -161,6 +164,21 @@ class MimoreMainViewModel @Inject constructor(
     ) { local, server ->
         server ?: local
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UsageSnapshot())
+
+    val memoryStorage: StateFlow<MemoryStorageStats> = combine(
+        memories,
+        usageSnapshot,
+    ) { list, usage ->
+        val isPro = usage.plan.equals("pro", ignoreCase = true)
+        val limitBytes = UsagePolicy.limitsForPlan(usage.plan).memoryLimitBytes
+        val usedBytes = list.sumOf { it.estimatedSizeBytes() }
+        MemoryStorageStats(
+            usedBytes = usedBytes,
+            limitBytes = limitBytes,
+            itemCount = list.size,
+            isPro = isPro,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MemoryStorageStats())
 
     private val _usageLimitNotice = MutableStateFlow<UsageLimitNotice?>(null)
     val usageLimitNotice: StateFlow<UsageLimitNotice?> = _usageLimitNotice.asStateFlow()

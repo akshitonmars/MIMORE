@@ -36,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mimore.app.data.db.LibraryItemEntity
@@ -53,19 +55,24 @@ import com.mimore.app.data.db.MemoryApprovalStatus
 import com.mimore.app.data.db.MemoryCategory
 import com.mimore.app.data.db.MemoryRecordEntity
 import com.mimore.app.data.prefs.AppPreferencesState
-import com.mimore.app.ui.components.MimoreBadgeTone
+import com.mimore.app.data.usage.MemoryStorageStats
+import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimoreEmptyState
 import com.mimore.app.ui.components.MimorePrimaryButton
-import com.mimore.app.ui.components.MimorePulseDot
 import com.mimore.app.ui.components.MimoreSearchIcon
 import com.mimore.app.ui.components.MimoreSpacing
-import com.mimore.app.ui.components.MimoreStatusBadge
 import com.mimore.app.ui.components.MimoreSurfaceCard
 import com.mimore.app.ui.components.MimoreTextField
+import com.mimore.app.ui.components.MimoreUsageProgressBar
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
 import kotlin.math.roundToInt
+
+enum class LibrarySection {
+    SAVED,
+    MEMORY,
+}
 
 @Composable
 fun LibraryScreen(
@@ -76,19 +83,28 @@ fun LibraryScreen(
     onDeleteItem: (Long) -> Unit,
     onClearAll: () -> Unit,
     memories: List<MemoryRecordEntity> = emptyList(),
+    memoryStorage: MemoryStorageStats = MemoryStorageStats(),
+    initialSection: LibrarySection = LibrarySection.SAVED,
+    onSectionChanged: (LibrarySection) -> Unit = {},
     onApproveMemory: (Long) -> Unit = {},
     onRejectMemory: (Long) -> Unit = {},
     onUpdateMemory: (Long, String, String) -> Unit = { _, _, _ -> },
     onDeleteMemory: (Long) -> Unit = {},
+    onOpenPro: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
+    var activeSection by remember { mutableStateOf(initialSection) }
     var searchQuery by remember { mutableStateOf("") }
-    var selectedTab by remember { mutableStateOf("All") }
+    var selectedFilter by remember { mutableStateOf("All") }
     var showAddComposer by remember { mutableStateOf(false) }
     var noteTitle by remember { mutableStateOf("") }
     var noteBody by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
+
+    LaunchedEffect(initialSection) {
+        activeSection = initialSection
+    }
 
     val pendingMemories = remember(memories) {
         memories.filter { it.approvalStatus == MemoryApprovalStatus.PENDING_APPROVAL.wireValue }
@@ -102,11 +118,15 @@ fun LibraryScreen(
         }
     }
 
-    val filtered = remember(items, searchQuery, selectedTab) {
-        items.filter { item ->
-            val tabOk = when (selectedTab) {
+    // Files are reserved for Mimore Pro — exclude them from Library completely.
+    val visibleLibraryItems = remember(items) {
+        items.filterNot { it.category.equals("file", ignoreCase = true) }
+    }
+
+    val filteredItems = remember(visibleLibraryItems, searchQuery, selectedFilter) {
+        visibleLibraryItems.filter { item ->
+            val tabOk = when (selectedFilter) {
                 "Prices" -> item.category.equals("comparison", ignoreCase = true) || item.category.equals("prices", ignoreCase = true)
-                "Files" -> item.category.equals("file", ignoreCase = true)
                 "Notes" -> item.category.equals("note", ignoreCase = true) || item.category.equals("fact", ignoreCase = true)
                 else -> true
             }
@@ -132,145 +152,206 @@ fun LibraryScreen(
                     .height(48.dp),
             ) {
                 Text(
-                    text = "Library",
+                    text = if (activeSection == LibrarySection.MEMORY) "Memory" else "Library",
                     style = MaterialTheme.typography.displaySmall,
                     color = p.primaryText,
                     modifier = Modifier.align(Alignment.Center),
                 )
-                Text(
-                    text = if (showAddComposer) "Cancel" else "+ Add note",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = p.accent,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .clickable { showAddComposer = !showAddComposer }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
+                if (activeSection == LibrarySection.SAVED) {
+                    Text(
+                        text = if (showAddComposer) "Cancel" else "+ Add note",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = p.accent,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .clickable { showAddComposer = !showAddComposer }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
 
+        // Dedicated top-level tab layer separating Saved from Memory
         item {
-            MimoreSurfaceCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+            Surface(
+                color = p.secondaryBackground,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onToggleLibraryCapture(!preferences.allowLibraryCapture) },
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(LibrarySection.SAVED, LibrarySection.MEMORY).forEach { section ->
+                        val active = activeSection == section
+                        val bg by animateColorAsState(
+                            targetValue = if (active) p.surface else p.secondaryBackground,
+                            animationSpec = tween(160),
+                            label = "library_section_bg",
+                        )
+                        val labelColor by animateColorAsState(
+                            targetValue = if (active) p.primaryText else p.mutedText,
+                            animationSpec = tween(160),
+                            label = "library_section_fg",
+                        )
+                        val label = when (section) {
+                            LibrarySection.SAVED -> "Saved"
+                            LibrarySection.MEMORY -> if (pendingMemories.isNotEmpty()) {
+                                "Memory (${pendingMemories.size})"
+                            } else {
+                                "Memory"
+                            }
+                        }
+                        Surface(
+                            color = bg,
+                            shape = RoundedCornerShape(11.dp),
+                            shadowElevation = if (active && !p.isDark) 1.dp else 0.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    activeSection = section
+                                    showAddComposer = false
+                                    searchQuery = ""
+                                    onSectionChanged(section)
+                                },
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = labelColor,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (activeSection == LibrarySection.SAVED) {
+            item {
+                MimoreSurfaceCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleLibraryCapture(!preferences.allowLibraryCapture) },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Save useful results automatically",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = p.primaryText,
+                        )
+                        Switch(
+                            checked = preferences.allowLibraryCapture,
+                            onCheckedChange = onToggleLibraryCapture,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = p.onAccent,
+                                checkedTrackColor = p.accent,
+                                uncheckedThumbColor = p.secondaryText,
+                                uncheckedTrackColor = p.secondaryBackground,
+                                uncheckedBorderColor = p.border,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            item {
+                AnimatedVisibility(
+                    visible = showAddComposer,
+                    enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                    exit = shrinkVertically(tween(160)) + fadeOut(tween(130)),
+                ) {
+                    MimoreSurfaceCard(elevated = true) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            MimoreTextField(
+                                value = noteTitle,
+                                onValueChange = { noteTitle = it },
+                                placeholder = "Title",
+                            )
+                            MimoreTextField(
+                                value = noteBody,
+                                onValueChange = { noteBody = it },
+                                placeholder = "Details to keep in your Library",
+                                singleLine = false,
+                                minLines = 2,
+                            )
+                            MimorePrimaryButton(
+                                text = "Save note",
+                                enabled = noteTitle.isNotBlank() && noteBody.isNotBlank(),
+                                onClick = {
+                                    onAddManualNote(noteTitle, noteBody)
+                                    noteTitle = ""
+                                    noteBody = ""
+                                    showAddComposer = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                MimoreTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = "Search saved items",
+                    trailing = {
+                        if (searchQuery.isNotEmpty()) {
+                            MimoreCloseIcon(
+                                tint = p.mutedText,
+                                size = 14.dp,
+                                modifier = Modifier
+                                    .clickable { searchQuery = "" }
+                                    .padding(4.dp),
+                            )
+                        } else {
+                            MimoreSearchIcon(tint = p.mutedText, size = 15.dp)
+                        }
+                    },
+                )
+            }
+
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "Save useful results automatically",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = p.primaryText,
-                    )
-                    Switch(
-                        checked = preferences.allowLibraryCapture,
-                        onCheckedChange = onToggleLibraryCapture,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = p.onAccent,
-                            checkedTrackColor = p.accent,
-                            uncheckedThumbColor = p.secondaryText,
-                            uncheckedTrackColor = p.secondaryBackground,
-                            uncheckedBorderColor = p.border,
-                        ),
-                    )
-                }
-            }
-        }
-
-        item {
-            AnimatedVisibility(
-                visible = showAddComposer,
-                enter = expandVertically(tween(200)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(160)) + fadeOut(tween(130)),
-            ) {
-                MimoreSurfaceCard(elevated = true) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MimoreTextField(
-                            value = noteTitle,
-                            onValueChange = { noteTitle = it },
-                            placeholder = "Title",
-                        )
-                        MimoreTextField(
-                            value = noteBody,
-                            onValueChange = { noteBody = it },
-                            placeholder = "Details to keep in your Library",
-                            singleLine = false,
-                            minLines = 2,
-                        )
-                        MimorePrimaryButton(
-                            text = "Save note",
-                            enabled = noteTitle.isNotBlank() && noteBody.isNotBlank(),
-                            onClick = {
-                                onAddManualNote(noteTitle, noteBody)
-                                noteTitle = ""
-                                noteBody = ""
-                                showAddComposer = false
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            MimoreTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = "Search saved items",
-                trailing = {
-                    if (searchQuery.isNotEmpty()) {
-                        MimoreCloseIcon(
-                            tint = p.mutedText,
-                            size = 14.dp,
-                            modifier = Modifier
-                                .clickable { searchQuery = "" }
-                                .padding(4.dp),
-                        )
-                    } else {
-                        MimoreSearchIcon(tint = p.mutedText, size = 15.dp)
-                    }
-                },
-            )
-        }
-
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    listOf("All", "Prices", "Files", "Notes", "Memories").forEach { tab ->
-                        val active = selectedTab == tab
-                        val showPendingDot = tab == "Memories" && pendingMemories.isNotEmpty()
-                        val tabColor by animateColorAsState(
-                            targetValue = if (active) p.primaryText else p.mutedText,
-                            animationSpec = tween(160),
-                            label = "lib_tab_color",
-                        )
-                        val barWidth by animateDpAsState(
-                            targetValue = if (active) 20.dp else 0.dp,
-                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                            label = "lib_tab_bar",
-                        )
-                        Column(
-                            modifier = Modifier
-                                .clickable { selectedTab = tab }
-                                .padding(top = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        listOf("All", "Prices", "Notes").forEach { tab ->
+                            val active = selectedFilter == tab
+                            val tabColor by animateColorAsState(
+                                targetValue = if (active) p.primaryText else p.mutedText,
+                                animationSpec = tween(160),
+                                label = "lib_filter_color",
+                            )
+                            val barWidth by animateDpAsState(
+                                targetValue = if (active) 20.dp else 0.dp,
+                                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                                label = "lib_filter_bar",
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .clickable { selectedFilter = tab }
+                                    .padding(top = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Text(
                                     text = tab,
@@ -279,102 +360,127 @@ fun LibraryScreen(
                                     ),
                                     color = tabColor,
                                 )
-                                if (showPendingDot) {
-                                    MimorePulseDot(active = true, color = p.success)
-                                }
+                                Spacer(Modifier.height(5.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(barWidth)
+                                        .height(2.5.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(p.accent),
+                                )
                             }
-                            Spacer(Modifier.height(5.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(barWidth)
-                                    .height(2.5.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(p.accent),
-                            )
                         }
                     }
-                }
 
-                if (selectedTab != "Memories" && items.isNotEmpty()) {
-                    Text(
-                        text = "Clear all",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.mutedText,
-                        modifier = Modifier
-                            .clickable(onClick = onClearAll)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    if (visibleLibraryItems.isNotEmpty()) {
+                        Text(
+                            text = "Clear all",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.mutedText,
+                            modifier = Modifier
+                                .clickable(onClick = onClearAll)
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            if (filteredItems.isEmpty()) {
+                item {
+                    MimoreEmptyState(
+                        title = if (visibleLibraryItems.isEmpty()) "Nothing saved yet" else "No matches",
+                        description = if (visibleLibraryItems.isEmpty()) {
+                            "Price comparisons and notes you keep will appear here."
+                        } else {
+                            "No saved items match \"$searchQuery\"."
+                        },
+                    )
+                }
+            } else {
+                items(filteredItems, key = { it.id }) { item ->
+                    LibraryItemCard(
+                        item = item,
+                        onCopy = { clipboard.setText(AnnotatedString("${item.title}\n${item.content}")) },
+                        onDelete = { onDeleteItem(item.id) },
+                        modifier = Modifier.animateItem(),
                     )
                 }
             }
-        }
-
-        if (pendingMemories.isNotEmpty() && selectedTab != "Memories") {
+        } else {
+            // Dedicated Memory tab with storage meter
             item {
-                val latestPending = pendingMemories.first()
-                MimoreSurfaceCard(borderColor = p.warning.copy(alpha = 0.35f)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MimoreSurfaceCard(
+                    onClick = if (!memoryStorage.isPro) onOpenPro else null,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            MimoreStatusBadge(
-                                label = "Review needed (${pendingMemories.size})",
-                                tone = MimoreBadgeTone.WARNING,
+                            Text(
+                                text = "Memory space",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = p.primaryText,
                             )
                             Text(
-                                text = MemoryCategory.fromWire(latestPending.category).label,
+                                text = "${memoryStorage.usedPercent}% used",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = when {
+                                    memoryStorage.usedPercent >= 95 -> p.danger
+                                    memoryStorage.usedPercent >= 80 -> p.warning
+                                    memoryStorage.isPro -> p.success
+                                    else -> p.primaryText
+                                },
+                            )
+                        }
+                        MimoreUsageProgressBar(
+                            progress = memoryStorage.usedRatio,
+                            highlightColor = if (memoryStorage.isPro && memoryStorage.usedPercent < 80) p.success else null,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${UsagePolicy.formatBytes(memoryStorage.usedBytes)} / ${UsagePolicy.formatBytes(memoryStorage.limitBytes)} · ${memoryStorage.itemCount} items",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = p.mutedText,
                             )
-                        }
-                        Text(
-                            text = latestPending.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = p.primaryText,
-                        )
-                        Text(
-                            text = latestPending.content,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = p.secondaryText,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier.padding(top = 2.dp),
-                        ) {
-                            Text(
-                                text = "Approve",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = p.success,
-                                modifier = Modifier
-                                    .clickable { onApproveMemory(latestPending.id) }
-                                    .padding(vertical = 4.dp),
-                            )
-                            Text(
-                                text = "Dismiss",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.mutedText,
-                                modifier = Modifier
-                                    .clickable { onRejectMemory(latestPending.id) }
-                                    .padding(vertical = 4.dp),
-                            )
-                            Text(
-                                text = "Review all",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.accent,
-                                modifier = Modifier
-                                    .clickable { selectedTab = "Memories" }
-                                    .padding(vertical = 4.dp),
-                            )
+                            if (!memoryStorage.isPro) {
+                                Text(
+                                    text = "More in Pro",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = p.success,
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        if (selectedTab == "Memories") {
+            item {
+                MimoreTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = "Search memories",
+                    trailing = {
+                        if (searchQuery.isNotEmpty()) {
+                            MimoreCloseIcon(
+                                tint = p.mutedText,
+                                size = 14.dp,
+                                modifier = Modifier
+                                    .clickable { searchQuery = "" }
+                                    .padding(4.dp),
+                            )
+                        } else {
+                            MimoreSearchIcon(tint = p.mutedText, size = 15.dp)
+                        }
+                    },
+                )
+            }
+
             if (filteredMemories.isEmpty()) {
                 item {
                     MimoreEmptyState(
@@ -394,26 +500,6 @@ fun LibraryScreen(
                     )
                 }
             }
-        } else if (filtered.isEmpty()) {
-            item {
-                MimoreEmptyState(
-                    title = if (items.isEmpty()) "Nothing saved yet" else "No matches",
-                    description = if (items.isEmpty()) {
-                        "Price comparisons, files, and notes you keep will appear here."
-                    } else {
-                        "No saved items match \"$searchQuery\"."
-                    },
-                )
-            }
-        } else {
-            items(filtered, key = { it.id }) { item ->
-                LibraryItemCard(
-                    item = item,
-                    onCopy = { clipboard.setText(AnnotatedString("${item.title}\n${item.content}")) },
-                    onDelete = { onDeleteItem(item.id) },
-                    modifier = Modifier.animateItem(),
-                )
-            }
         }
     }
 }
@@ -429,7 +515,6 @@ private fun LibraryItemCard(
     val interaction = remember { MutableInteractionSource() }
     val categoryLabel = when (item.category.lowercase()) {
         "comparison", "prices" -> "Price"
-        "file" -> "File"
         else -> "Note"
     }
     val metaLine = if (item.sourceApp.isNotBlank()) {

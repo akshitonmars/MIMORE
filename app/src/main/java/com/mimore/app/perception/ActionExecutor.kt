@@ -3,6 +3,7 @@ package com.mimore.app.perception
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import com.mimore.app.brain.UiActionGateway
+import com.mimore.app.data.prefs.BackendConfigSource
 import kotlinx.coroutines.delay
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -22,6 +23,7 @@ sealed interface ActionResult {
 class ActionExecutor @Inject constructor(
     private val accessibilityBridge: AccessibilityBridge,
     private val hardBlockGuard: HardBlockGuard,
+    private val configSource: BackendConfigSource,
 ) : UiActionGateway {
     override suspend fun tap(nodeId: Int, expectedScreenHash: String?): ActionResult {
         checkBlocked()?.let { return it }
@@ -234,7 +236,10 @@ class ActionExecutor @Inject constructor(
 
     private fun checkBlocked(): ActionResult.Blocked? {
         val pkg = accessibilityBridge.activePackage.value
-        val guard = hardBlockGuard.evaluate(pkg)
+        val guard = hardBlockGuard.evaluate(
+            packageName = pkg,
+            userBlockedPackages = configSource.currentConfig().protectedAppPackages,
+        )
         return if (guard.isBlocked) {
             ActionResult.Blocked(guard.reason ?: HardBlockGuard.PAUSED_MESSAGE)
         } else {

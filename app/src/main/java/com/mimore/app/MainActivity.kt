@@ -65,6 +65,7 @@ import com.mimore.app.ui.screens.AppOnboardingScreen
 import com.mimore.app.ui.screens.AuthScreen
 import com.mimore.app.ui.screens.CommandScreen
 import com.mimore.app.ui.screens.LibraryScreen
+import com.mimore.app.ui.screens.LibrarySection
 import com.mimore.app.ui.screens.PrivacyScreen
 import com.mimore.app.ui.screens.ProWaitlistScreen
 import com.mimore.app.ui.screens.ProfileScreen
@@ -113,8 +114,8 @@ class MainActivity : ComponentActivity() {
                 val backendHealth by viewModel.backendHealth.collectAsStateWithLifecycle()
                 val libraryItems by viewModel.libraryItems.collectAsStateWithLifecycle()
                 val memories by viewModel.memories.collectAsStateWithLifecycle()
+                val memoryStorage by viewModel.memoryStorage.collectAsStateWithLifecycle()
                 val taskSessions by viewModel.taskSessions.collectAsStateWithLifecycle()
-                val vipRules by viewModel.vipRules.collectAsStateWithLifecycle()
                 val usageSnapshot by viewModel.usageSnapshot.collectAsStateWithLifecycle()
                 val usageLimitNotice by viewModel.usageLimitNotice.collectAsStateWithLifecycle()
                 val authState by viewModel.authUiState.collectAsStateWithLifecycle()
@@ -128,6 +129,7 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
                 var activeTab by remember { mutableStateOf(MimoreTab.COMMANDS) }
+                var librarySection by remember { mutableStateOf(LibrarySection.SAVED) }
                 val subpageStack = remember { mutableStateListOf<MimoreSubpage>() }
                 val topSubpage = subpageStack.lastOrNull()
                 var selectedTaskDetail by remember { mutableStateOf<TaskSessionUi?>(null) }
@@ -415,10 +417,17 @@ class MainActivity : ComponentActivity() {
                                             onDeleteItem = viewModel::deleteLibraryItem,
                                             onClearAll = viewModel::clearLibrary,
                                             memories = memories,
+                                            memoryStorage = memoryStorage,
+                                            initialSection = librarySection,
+                                            onSectionChanged = { librarySection = it },
                                             onApproveMemory = viewModel::approveMemory,
                                             onRejectMemory = viewModel::rejectMemory,
                                             onUpdateMemory = viewModel::updateMemory,
                                             onDeleteMemory = viewModel::deleteMemory,
+                                            onOpenPro = {
+                                                viewModel.refreshProWaitlistStatus()
+                                                pushSubpage(MimoreSubpage.PRO)
+                                            },
                                         )
                                         MimoreTab.PRIVACY -> PrivacyScreen(
                                             permissions = permissions,
@@ -444,6 +453,11 @@ class MainActivity : ComponentActivity() {
                                                     viewModel.clearAuthMessages()
                                                     pushSubpage(MimoreSubpage.AUTH)
                                                 }
+                                            },
+                                            memoryStorage = memoryStorage,
+                                            onOpenMemory = {
+                                                librarySection = LibrarySection.MEMORY
+                                                activeTab = MimoreTab.LIBRARY
                                             },
                                         )
                                     }
@@ -503,7 +517,7 @@ class MainActivity : ComponentActivity() {
                                 backendHealth = backendHealth,
                                 permissions = permissions,
                                 usageSnapshot = usageSnapshot,
-                                vipRules = vipRules,
+                                memoryStorage = memoryStorage,
                                 onBack = ::popSubpage,
                                 onSelectTheme = viewModel::setThemeMode,
                                 onUpdatePreferences = viewModel::updatePreferences,
@@ -528,10 +542,11 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onOpenVoiceSettings = { pushSubpage(MimoreSubpage.VOICE_SETTINGS) },
                                 onOpenNotificationListener = viewModel::openNotificationListenerSettings,
-                                onAddVipRule = viewModel::addVipRule,
-                                onToggleVipEnabled = viewModel::toggleVipRuleEnabled,
-                                onToggleVipAutoSend = viewModel::toggleVipAutoSend,
-                                onDeleteVipRule = viewModel::deleteVipRule,
+                                onOpenMemory = {
+                                    subpageStack.clear()
+                                    librarySection = LibrarySection.MEMORY
+                                    activeTab = MimoreTab.LIBRARY
+                                },
                             )
                             MimoreSubpage.USAGE -> UsageDashboardScreen(
                                 usageSnapshot = usageSnapshot,

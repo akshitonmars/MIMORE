@@ -120,6 +120,13 @@ private val PRO_COMPARISON_METRICS = listOf(
         freeValue = UsagePolicy.FREE_LIMITS.maxStepsPerTask,
         proValue = UsagePolicy.PRO_LIMITS.maxStepsPerTask,
     ),
+    ProComparisonMetric(
+        label = "Memory space",
+        freeText = UsagePolicy.formatBytes(UsagePolicy.FREE_LIMITS.memoryLimitBytes),
+        proText = UsagePolicy.formatBytes(UsagePolicy.PRO_LIMITS.memoryLimitBytes),
+        freeValue = (UsagePolicy.FREE_LIMITS.memoryLimitBytes / 1024L).toInt(),
+        proValue = (UsagePolicy.PRO_LIMITS.memoryLimitBytes / 1024L).toInt(),
+    ),
 )
 
 private val PRO_FEATURE_ITEMS = listOf(

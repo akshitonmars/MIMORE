@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.mimore.app.brain.ScreenPerceptionGateway
+import com.mimore.app.data.prefs.BackendConfigSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +33,7 @@ sealed interface PerceptionState {
 class AccessibilityBridge @Inject constructor(
     private val uiTreePruner: UiTreePruner,
     private val hardBlockGuard: HardBlockGuard,
+    private val configSource: BackendConfigSource,
 ) : ScreenPerceptionGateway {
     @Volatile
     private var service: MimoreAccessibilityService? = null
@@ -69,7 +71,11 @@ class AccessibilityBridge @Inject constructor(
 
     fun onForegroundPackageChanged(packageName: String, signals: List<String> = emptyList()) {
         _activePackage.value = packageName
-        val check = hardBlockGuard.evaluate(packageName, signals)
+        val check = hardBlockGuard.evaluate(
+            packageName = packageName,
+            screenSignals = signals,
+            userBlockedPackages = configSource.currentConfig().protectedAppPackages,
+        )
         _blockedBanner.value = if (check.isBlocked) check.reason else null
     }
 
@@ -90,7 +96,11 @@ class AccessibilityBridge @Inject constructor(
         val pkg = root.packageName?.toString().orEmpty()
 
         val signals = collectQuickSignals(root)
-        val blockCheck = hardBlockGuard.evaluate(pkg, signals)
+        val blockCheck = hardBlockGuard.evaluate(
+            packageName = pkg,
+            screenSignals = signals,
+            userBlockedPackages = configSource.currentConfig().protectedAppPackages,
+        )
         if (blockCheck.isBlocked) {
             _blockedBanner.value = blockCheck.reason
             clearNodeCache()
@@ -109,7 +119,12 @@ class AccessibilityBridge @Inject constructor(
         val svc = service ?: return null
         val pkg = svc.rootInActiveWindow?.packageName?.toString().orEmpty()
         val signals = svc.rootInActiveWindow?.let(::collectQuickSignals).orEmpty()
-        if (hardBlockGuard.evaluate(pkg, signals).isBlocked) {
+        if (hardBlockGuard.evaluate(
+                packageName = pkg,
+                screenSignals = signals,
+                userBlockedPackages = configSource.currentConfig().protectedAppPackages,
+            ).isBlocked
+        ) {
             _blockedBanner.value = HardBlockGuard.PAUSED_MESSAGE
             return null
         }

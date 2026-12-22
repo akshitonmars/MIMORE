@@ -146,6 +146,19 @@ enum class VoiceMatchStrictness(val wireValue: String, val threshold: Float, val
     }
 }
 
+enum class SensitiveTapLevel(val wireValue: String, val label: String, val subtitle: String) {
+    OFF("off", "Off", "Skip tap confirmations (not recommended)"),
+    STANDARD("standard", "Standard", "Payments, orders, deletes, and messages"),
+    STRICT("strict", "Strict", "Also confirms logins, settings, and shares"),
+    PARANOID("paranoid", "Maximum", "Confirms every state-changing tap"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): SensitiveTapLevel =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: STANDARD
+    }
+}
+
 data class AppPreferencesState(
     val backendBaseUrl: String = BuildConfig.MIMORE_BACKEND_URL,
     val clientAccessToken: String = "",
@@ -156,6 +169,14 @@ data class AppPreferencesState(
     val askBeforeSavingToLibrary: Boolean = false,
     val maxStepsCap: Int = 15,
     val strictLevel3Confirm: Boolean = true,
+    val sensitiveTapLevel: SensitiveTapLevel = SensitiveTapLevel.STANDARD,
+    val confirmPaymentsAndOrders: Boolean = true,
+    val confirmMessagesAndPosts: Boolean = true,
+    val confirmDeleteAndRemove: Boolean = true,
+    val confirmPermissionsAndSettings: Boolean = false,
+    val confirmLoginsAndAccounts: Boolean = false,
+    val confirmFileShares: Boolean = true,
+    val protectedAppPackages: Set<String> = emptySet(),
     val voicePersona: VoicePersona = VoicePersona.WARM_FRIEND,
     val voiceLanguageStyle: VoiceLanguageStyle = VoiceLanguageStyle.ENGLISH,
     val voiceProfile: VoiceProfile = VoiceProfile.ARIA,
@@ -193,6 +214,15 @@ data class AppPreferencesState(
     val hasFirebaseAuthConfig: Boolean get() = BuildConfig.FIREBASE_PROJECT_ID.isNotBlank()
     val hasNeonAuthConfig: Boolean get() = hasFirebaseAuthConfig
     val isSignedIn: Boolean get() = authUserId.isNotBlank()
+    val activeSensitiveGuardCount: Int
+        get() = listOf(
+            confirmPaymentsAndOrders,
+            confirmMessagesAndPosts,
+            confirmDeleteAndRemove,
+            confirmPermissionsAndSettings,
+            confirmLoginsAndAccounts,
+            confirmFileShares,
+        ).count { it }
     val effectiveDisplayName: String
         get() = profileDisplayName.ifBlank {
             profileEmail.substringBefore('@').replaceFirstChar { it.uppercase() }.ifBlank { "Mimore User" }
@@ -369,6 +399,24 @@ class SecurePreferences @Inject constructor(
             askBeforeSavingToLibrary = prefs.getBoolean(KEY_ASK_BEFORE_LIBRARY_SAVE, false),
             maxStepsCap = prefs.getInt(KEY_MAX_STEPS_CAP, 15).coerceIn(5, 30),
             strictLevel3Confirm = prefs.getBoolean(KEY_STRICT_LEVEL3_CONFIRM, true),
+            sensitiveTapLevel = SensitiveTapLevel.fromWire(
+                prefs.getString(
+                    KEY_SENSITIVE_TAP_LEVEL,
+                    if (prefs.getBoolean(KEY_STRICT_LEVEL3_CONFIRM, true)) SensitiveTapLevel.STANDARD.wireValue else SensitiveTapLevel.OFF.wireValue,
+                ),
+            ),
+            confirmPaymentsAndOrders = prefs.getBoolean(KEY_CONFIRM_PAYMENTS, true),
+            confirmMessagesAndPosts = prefs.getBoolean(KEY_CONFIRM_MESSAGES, true),
+            confirmDeleteAndRemove = prefs.getBoolean(KEY_CONFIRM_DELETES, true),
+            confirmPermissionsAndSettings = prefs.getBoolean(KEY_CONFIRM_PERMISSIONS, false),
+            confirmLoginsAndAccounts = prefs.getBoolean(KEY_CONFIRM_LOGINS, false),
+            confirmFileShares = prefs.getBoolean(KEY_CONFIRM_FILE_SHARES, true),
+            protectedAppPackages = prefs.getString(KEY_PROTECTED_APP_PACKAGES, "")
+                .orEmpty()
+                .split('\n', ',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet(),
             voicePersona = VoicePersona.fromWire(prefs.getString(KEY_VOICE_PERSONA, null)),
             voiceLanguageStyle = VoiceLanguageStyle.fromWire(prefs.getString(KEY_VOICE_LANG_STYLE, null)),
             voiceProfile = VoiceProfile.fromWire(prefs.getString(KEY_VOICE_PROFILE, null)),
@@ -414,6 +462,14 @@ class SecurePreferences @Inject constructor(
             .putBoolean(KEY_ASK_BEFORE_LIBRARY_SAVE, config.askBeforeSavingToLibrary)
             .putInt(KEY_MAX_STEPS_CAP, config.maxStepsCap.coerceIn(5, 30))
             .putBoolean(KEY_STRICT_LEVEL3_CONFIRM, config.strictLevel3Confirm)
+            .putString(KEY_SENSITIVE_TAP_LEVEL, config.sensitiveTapLevel.wireValue)
+            .putBoolean(KEY_CONFIRM_PAYMENTS, config.confirmPaymentsAndOrders)
+            .putBoolean(KEY_CONFIRM_MESSAGES, config.confirmMessagesAndPosts)
+            .putBoolean(KEY_CONFIRM_DELETES, config.confirmDeleteAndRemove)
+            .putBoolean(KEY_CONFIRM_PERMISSIONS, config.confirmPermissionsAndSettings)
+            .putBoolean(KEY_CONFIRM_LOGINS, config.confirmLoginsAndAccounts)
+            .putBoolean(KEY_CONFIRM_FILE_SHARES, config.confirmFileShares)
+            .putString(KEY_PROTECTED_APP_PACKAGES, config.protectedAppPackages.sorted().joinToString("\n"))
             .putString(KEY_VOICE_PERSONA, config.voicePersona.wireValue)
             .putString(KEY_VOICE_LANG_STYLE, config.voiceLanguageStyle.wireValue)
             .putString(KEY_VOICE_PROFILE, config.voiceProfile.wireValue)
@@ -459,6 +515,14 @@ class SecurePreferences @Inject constructor(
         private const val KEY_ASK_BEFORE_LIBRARY_SAVE = "ask_before_library_save"
         private const val KEY_MAX_STEPS_CAP = "max_steps_cap"
         private const val KEY_STRICT_LEVEL3_CONFIRM = "strict_level3_confirm"
+        private const val KEY_SENSITIVE_TAP_LEVEL = "sensitive_tap_level"
+        private const val KEY_CONFIRM_PAYMENTS = "confirm_payments_orders"
+        private const val KEY_CONFIRM_MESSAGES = "confirm_messages_posts"
+        private const val KEY_CONFIRM_DELETES = "confirm_deletes_remove"
+        private const val KEY_CONFIRM_PERMISSIONS = "confirm_permissions_settings"
+        private const val KEY_CONFIRM_LOGINS = "confirm_logins_accounts"
+        private const val KEY_CONFIRM_FILE_SHARES = "confirm_file_shares"
+        private const val KEY_PROTECTED_APP_PACKAGES = "protected_app_packages"
         private const val KEY_SAF_TREE_URI = "saf_tree_uri"
         private const val KEY_VOICE_PERSONA = "voice_persona"
         private const val KEY_VOICE_LANG_STYLE = "voice_lang_style"

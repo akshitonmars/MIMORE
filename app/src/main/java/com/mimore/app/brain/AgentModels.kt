@@ -167,39 +167,100 @@ sealed interface AgentRuntimeState {
     ) : AgentRuntimeState
 }
 
+data class SensitiveTapPolicy(
+    val enabled: Boolean = true,
+    val level: String = "standard",
+    val confirmPaymentsAndOrders: Boolean = true,
+    val confirmMessagesAndPosts: Boolean = true,
+    val confirmDeleteAndRemove: Boolean = true,
+    val confirmPermissionsAndSettings: Boolean = false,
+    val confirmLoginsAndAccounts: Boolean = false,
+    val confirmFileShares: Boolean = true,
+)
+
 object PermissionEvaluator {
-    private val highRiskVerbs = listOf(
-        "send",
+    private val paymentVerbs = listOf(
         "pay",
         "place order",
         "order now",
         "confirm order",
         "checkout",
         "proceed to pay",
-        "post",
-        "publish",
-        "delete",
-        "remove",
         "transfer",
         "buy now",
         "submit payment",
+        "confirm payment",
+    )
+
+    private val messageVerbs = listOf(
+        "send",
+        "post",
+        "publish",
+        "reply",
+        "submit",
+    )
+
+    private val deleteVerbs = listOf(
+        "delete",
+        "remove",
+        "clear all",
+        "uninstall",
+        "erase",
+        "reset",
+    )
+
+    private val permissionVerbs = listOf(
+        "allow",
+        "grant",
+        "permission",
+        "install",
+        "disable",
+        "turn off",
+        "enable accessibility",
+        "factory reset",
+    )
+
+    private val loginVerbs = listOf(
+        "sign in",
+        "log in",
+        "login",
+        "sign out",
+        "log out",
+        "logout",
+        "change password",
+        "link account",
+        "authorize",
     )
 
     fun classify(
         decision: AgentDecision,
         targetNode: PrunedUiNode?,
         vipAutoApproved: Boolean = false,
+        policy: SensitiveTapPolicy = SensitiveTapPolicy(),
     ): PermissionLevel {
+        val levelLower = policy.level.lowercase()
+        if (!policy.enabled || levelLower == "off") {
+            return PermissionLevel.LEVEL_1_READ
+        }
+        val isStrictOrHigher = levelLower == "strict" || levelLower == "paranoid"
+        val isParanoid = levelLower == "paranoid"
+
         return when (decision.actionType) {
             AgentActionType.SHARE_FILE -> {
-                if (vipAutoApproved) PermissionLevel.LEVEL_2_VIP_AUTO else PermissionLevel.LEVEL_3_CONFIRM
+                if (vipAutoApproved && !isParanoid) PermissionLevel.LEVEL_2_VIP_AUTO
+                else if (policy.confirmFileShares || isStrictOrHigher) PermissionLevel.LEVEL_3_CONFIRM
+                else PermissionLevel.LEVEL_1_READ
             }
             AgentActionType.TAP -> {
-                val role = targetNode?.semanticRole.orEmpty()
-                if (role == "checkout_cta") {
+                if (isParanoid) {
                     return PermissionLevel.LEVEL_3_CONFIRM
                 }
+                val role = targetNode?.semanticRole.orEmpty()
+                if (role == "checkout_cta") {
+                    return if (policy.confirmPaymentsAndOrders) PermissionLevel.LEVEL_3_CONFIRM else PermissionLevel.LEVEL_1_READ
+                }
                 if (role == "send_action") {
+                    if (!policy.confirmMessagesAndPosts) return PermissionLevel.LEVEL_1_READ
                     return if (vipAutoApproved) PermissionLevel.LEVEL_2_VIP_AUTO else PermissionLevel.LEVEL_3_CONFIRM
                 }
                 val combined = buildString {
@@ -208,17 +269,28 @@ object PermissionEvaluator {
                     append(targetNode?.resId.orEmpty()).append(' ')
                     append(decision.thought)
                 }.lowercase()
-                val matchesHighRisk = highRiskVerbs.any { verb ->
+
+                fun matchesAny(verbs: List<String>): Boolean = verbs.any { verb ->
                     Regex("""\b${Regex.escape(verb)}\b""").containsMatchIn(combined)
                 }
-                if (matchesHighRisk) {
-                    if (vipAutoApproved && combined.contains("send")) {
-                        PermissionLevel.LEVEL_2_VIP_AUTO
-                    } else {
+
+                when {
+                    policy.confirmPaymentsAndOrders && matchesAny(paymentVerbs) ->
                         PermissionLevel.LEVEL_3_CONFIRM
+                    policy.confirmDeleteAndRemove && matchesAny(deleteVerbs) ->
+                        PermissionLevel.LEVEL_3_CONFIRM
+                    policy.confirmMessagesAndPosts && matchesAny(messageVerbs) -> {
+                        if (vipAutoApproved && combined.contains("send")) {
+                            PermissionLevel.LEVEL_2_VIP_AUTO
+                        } else {
+                            PermissionLevel.LEVEL_3_CONFIRM
+                        }
                     }
-                } else {
-                    PermissionLevel.LEVEL_1_READ
+                    (policy.confirmPermissionsAndSettings || isStrictOrHigher) && matchesAny(permissionVerbs) ->
+                        PermissionLevel.LEVEL_3_CONFIRM
+                    (policy.confirmLoginsAndAccounts || isStrictOrHigher) && matchesAny(loginVerbs) ->
+                        PermissionLevel.LEVEL_3_CONFIRM
+                    else -> PermissionLevel.LEVEL_1_READ
                 }
             }
             else -> PermissionLevel.LEVEL_1_READ

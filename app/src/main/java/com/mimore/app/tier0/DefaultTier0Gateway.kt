@@ -2,6 +2,8 @@ package com.mimore.app.tier0
 
 import com.mimore.app.brain.Tier0ActionOutcome
 import com.mimore.app.brain.Tier0Gateway
+import com.mimore.app.data.prefs.BackendConfigSource
+import com.mimore.app.perception.HardBlockGuard
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -9,6 +11,8 @@ import javax.inject.Singleton
 class DefaultTier0Gateway @Inject constructor(
     private val intentExecutor: IntentExecutor,
     private val localFileFinder: LocalFileFinder,
+    private val hardBlockGuard: HardBlockGuard,
+    private val configSource: BackendConfigSource,
 ) : Tier0Gateway {
 
     override fun resolvePackageHint(goalOrAppName: String): String? {
@@ -26,9 +30,26 @@ class DefaultTier0Gateway @Inject constructor(
     }
 
     override suspend fun launchApp(appNameOrPackage: String): Tier0ActionOutcome {
-        val ok = intentExecutor.launchApp(appNameOrPackage)
+        val resolvedPkg = if (appNameOrPackage.contains('.') && !appNameOrPackage.contains(' ')) {
+            appNameOrPackage.trim()
+        } else {
+            intentExecutor.resolvePackageFromText(appNameOrPackage)
+        }
+        if (!resolvedPkg.isNullOrBlank()) {
+            val block = hardBlockGuard.evaluate(
+                packageName = resolvedPkg,
+                userBlockedPackages = configSource.currentConfig().protectedAppPackages,
+            )
+            if (block.isBlocked) {
+                return Tier0ActionOutcome(
+                    success = false,
+                    detail = "${block.reason ?: HardBlockGuard.PAUSED_MESSAGE}: $resolvedPkg is blocked in Privacy settings.",
+                )
+            }
+        }
+        val ok = intentExecutor.launchApp(resolvedPkg ?: appNameOrPackage)
         return if (ok) {
-            Tier0ActionOutcome(true, "Launched $appNameOrPackage")
+            Tier0ActionOutcome(true, "Launched ${resolvedPkg ?: appNameOrPackage}")
         } else {
             Tier0ActionOutcome(false, "Could not launch '$appNameOrPackage'")
         }
@@ -48,11 +69,19 @@ class DefaultTier0Gateway @Inject constructor(
         targetPackage: String?,
         caption: String?,
     ): Tier0ActionOutcome {
+        val pkg = targetPackage ?: "com.whatsapp"
+        val block = hardBlockGuard.evaluate(
+            packageName = pkg,
+            userBlockedPackages = configSource.currentConfig().protectedAppPackages,
+        )
+        if (block.isBlocked) {
+            return Tier0ActionOutcome(false, "${block.reason ?: HardBlockGuard.PAUSED_MESSAGE}: $pkg is blocked in Privacy settings.")
+        }
         val pdf = localFileFinder.findBestPdf(keywordOrPath)
             ?: return Tier0ActionOutcome(false, "No local PDF matched '$keywordOrPath'")
         val shared = intentExecutor.launchSharePdf(
             pdfUri = pdf.uri,
-            targetPackage = targetPackage ?: "com.whatsapp",
+            targetPackage = pkg,
             caption = caption,
         )
         return if (shared) {

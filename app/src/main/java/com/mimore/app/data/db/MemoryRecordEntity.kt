@@ -100,6 +100,17 @@ data class MemoryRecordEntity(
     val isSensitive: Boolean = false,
 )
 
+fun MemoryRecordEntity.estimatedSizeBytes(): Long {
+    return (
+        title.toByteArray(Charsets.UTF_8).size +
+            content.toByteArray(Charsets.UTF_8).size +
+            structuredPayloadJson.toByteArray(Charsets.UTF_8).size +
+            scopePackage.toByteArray(Charsets.UTF_8).size +
+            category.toByteArray(Charsets.UTF_8).size +
+            64
+        ).toLong()
+}
+
 @Dao
 interface MemoryDao {
     @Query("SELECT * FROM memory_records WHERE approvalStatus != 'REJECTED' ORDER BY CASE WHEN approvalStatus = 'PENDING_APPROVAL' THEN 0 ELSE 1 END, confidence DESC, lastVerifiedAtMs DESC")
