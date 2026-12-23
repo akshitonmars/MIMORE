@@ -15,7 +15,9 @@ import {
 const DEFAULT_TIMEOUTS_MS = {
   self_hosted_gui: 5000,
   groq: 4000,
-  gemini_vision: 5000,
+  groq_120b: 4500,
+  gemini_helium: 6000,
+  gemini_vision: 6000,
   gemini: 4500,
   qwen_vl: 4500,
   cloudflare: 5000,
@@ -26,6 +28,8 @@ const DEFAULT_TIMEOUTS_MS = {
 const PER_PROVIDER_DEFAULT_CAPS = {
   self_hosted_gui: 512,
   groq: 1024,
+  groq_120b: 1024,
+  gemini_helium: 1024,
   gemini_vision: 1536,
   gemini: 1536,
   qwen_vl: 1024,
@@ -34,7 +38,8 @@ const PER_PROVIDER_DEFAULT_CAPS = {
   nvidia: 1024,
 };
 
-const TOTAL_REQUEST_BUDGET_MS = 12000;
+// Capped safely under Android OkHttp's 15s readTimeout so the phone never hits a socket timeout.
+const TOTAL_REQUEST_BUDGET_MS = 13500;
 const noThinkingModels = new Set();
 const PERMANENT_BILLING_COOLDOWN_MS = 15 * 60 * 1000;
 const PERMANENT_AUTH_COOLDOWN_MS = 30 * 60 * 1000;
@@ -85,6 +90,7 @@ export function getProviderConfigs(env = process.env) {
   const openRouterKey = String(env.OPENROUTER_API_KEY || '').trim();
   const nvidiaKey = String(env.NVIDIA_NIM_API_KEY || '').trim();
   const geminiKey = String(env.GEMINI_API_KEY || '').trim();
+  const groqKey = String(env.GROQ_API_KEY || '').trim();
   const qwenVlModel = String(env.QWEN_VL_MODEL || 'qwen/qwen3-vl-8b-instruct').trim();
   const qwenVlKey = openRouterKey || nvidiaKey;
   const qwenVlBaseUrl = openRouterKey
@@ -102,6 +108,15 @@ export function getProviderConfigs(env = process.env) {
       model: String(env.SELF_HOSTED_GUI_MODEL || 'MAI-UI-8B').trim(),
       timeoutMs: parseIntEnv(env, 'SELF_HOSTED_GUI_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.self_hosted_gui, 1500, 20000),
       maxTokensCap: parseIntEnv(env, 'SELF_HOSTED_GUI_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.self_hosted_gui, 128, 2048),
+      supportsVision: true,
+    },
+    gemini_helium: {
+      id: 'gemini_helium',
+      label: 'Gemini Helium',
+      apiKey: geminiKey,
+      model: String(env.GEMINI_HELIUM_MODEL || 'gemini-helium').trim(),
+      timeoutMs: parseIntEnv(env, 'GEMINI_HELIUM_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.gemini_helium, 2000, 25000),
+      maxTokensCap: parseIntEnv(env, 'GEMINI_HELIUM_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.gemini_helium, 256, 4096),
       supportsVision: true,
     },
     gemini_vision: {
@@ -135,10 +150,19 @@ export function getProviderConfigs(env = process.env) {
     groq: {
       id: 'groq',
       label: 'Groq',
-      apiKey: String(env.GROQ_API_KEY || '').trim(),
+      apiKey: groqKey,
       model: String(env.GROQ_MODEL || 'openai/gpt-oss-20b').trim(),
       timeoutMs: parseIntEnv(env, 'GROQ_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.groq, 2000, 25000),
       maxTokensCap: parseIntEnv(env, 'GROQ_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.groq, 128, 4096),
+      supportsVision: false,
+    },
+    groq_120b: {
+      id: 'groq_120b',
+      label: 'Groq 120B',
+      apiKey: groqKey,
+      model: String(env.GROQ_FALLBACK_MODEL || 'openai/gpt-oss-120b').trim(),
+      timeoutMs: parseIntEnv(env, 'GROQ_FALLBACK_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.groq_120b, 2000, 25000),
+      maxTokensCap: parseIntEnv(env, 'GROQ_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.groq_120b, 128, 4096),
       supportsVision: false,
     },
     cloudflare: {
@@ -583,7 +607,7 @@ async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxTokens, timeoutMs, fetchImpl, parser, thinkingBudget = null) {
+async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxTokens, timeoutMs, fetchImpl, parser, thinkingLevel = null) {
   const parts = [{ text: prompt }];
   if (screenshotBase64) {
     parts.push({
@@ -591,19 +615,22 @@ async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxToke
     });
   }
 
-  const isGemini3 = /^gemini-3/i.test(cfg.model);
-  const supportsThinkingConfig = /2\.5|3\.|flash|pro/i.test(cfg.model) && !noThinkingModels.has(cfg.model);
+  const isGemini3Or4 = /helium|^gemini-[34]/i.test(cfg.model);
+  const supportsThinkingConfig = (isGemini3Or4 || /2\.5|flash|pro/i.test(cfg.model)) && !noThinkingModels.has(cfg.model);
   const sendRequest = async (includeThinking) => {
     const generationConfig = {
       temperature: 0.1,
       maxOutputTokens: maxTokens,
       responseMimeType: 'application/json',
     };
-    if (includeThinking && supportsThinkingConfig && thinkingBudget !== null) {
-      // Gemini 3.x uses discrete thinkingLevel ("minimal"|"low") and rejects thinkingBudget: 0 with HTTP 400.
-      generationConfig.thinkingConfig = isGemini3
-        ? { thinkingLevel: thinkingBudget > 0 ? 'low' : 'minimal' }
-        : { thinkingBudget };
+    if (includeThinking && supportsThinkingConfig && thinkingLevel !== null) {
+      // Never pass thinking_budget / thinkingBudget on Gemini 3/4 calls; always use thinkingLevel.
+      // For legacy non-3/4 models (if configured via env), omit thinkingBudget entirely when disabled.
+      if (isGemini3Or4) {
+        generationConfig.thinkingConfig = { thinkingLevel };
+      } else {
+        generationConfig.thinkingConfig = { thinkingLevel: thinkingLevel === 'minimal' ? 'low' : thinkingLevel };
+      }
     }
     return fetchImpl(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
@@ -612,6 +639,8 @@ async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxToke
         headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({
+          // Byte-identical static system prompt at the start of every request enables
+          // automatic implicit prefix caching on gemini-helium (no explicit cache API).
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts }],
           generationConfig,
@@ -621,7 +650,7 @@ async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxToke
   };
 
   let response = await sendRequest(true);
-  if (!response.ok && response.status === 400 && supportsThinkingConfig && thinkingBudget !== null) {
+  if (!response.ok && response.status === 400 && supportsThinkingConfig && thinkingLevel !== null) {
     // Some Gemini models reject thinkingConfig with generic "Request contains an invalid argument."
     // Retry once without thinkingConfig and remember the model in memory.
     await response.text().catch(() => '');
@@ -728,19 +757,17 @@ async function invokeOpenAiCompatible(
 }
 
 function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs, preferredProvider = null, isTriage = false, step = 1, perceptionMode = '') {
-  // Speed-first routing:
-  // - Any call WITHOUT a screenshot (XML_ONLY, triage, text-only step 1/planning/verify):
-  //   Groq (~0.4s) -> Gemini 3.5 Flash-Lite (~0.7s) -> NVIDIA NIM -> OpenRouter -> Cloudflare (LAST; 5-8s)
-  // - Calls WITH a screenshot attached:
-  //   optional Self-Hosted GUI (Step 2+) -> Gemini 3.5 Flash-Lite -> Gemini Vision -> OpenRouter -> Qwen3-VL -> Cloudflare
+  // Failover order:
+  // - XML_ONLY (no screenshot): Groq (20B) -> Groq (120B) -> Gemini 3.5 Flash-Lite -> Gemini Helium -> NVIDIA NIM
+  // - SOM_VISION (screenshot attached): optional Self-Hosted GUI (Step 2+) -> Gemini Helium (6s) -> Gemini 3.8 Flash (6s) -> Cloudflare Llama 4 Scout
   let baseOrder;
   if (!needsMultimodal) {
-    baseOrder = ['groq', 'gemini', 'nvidia', 'openrouter', 'cloudflare'];
+    baseOrder = ['groq', 'groq_120b', 'gemini', 'gemini_helium', 'nvidia', 'openrouter', 'cloudflare'];
   } else {
     const useSelfHosted = Number(step) >= 2 && Boolean(configs.self_hosted_gui?.apiKey);
     baseOrder = useSelfHosted
-      ? ['self_hosted_gui', 'gemini', 'gemini_vision', 'openrouter', 'qwen_vl', 'cloudflare', 'groq', 'nvidia']
-      : ['gemini', 'gemini_vision', 'openrouter', 'qwen_vl', 'cloudflare', 'groq', 'nvidia'];
+      ? ['self_hosted_gui', 'gemini_helium', 'gemini_vision', 'cloudflare', 'openrouter', 'qwen_vl', 'groq', 'groq_120b', 'nvidia']
+      : ['gemini_helium', 'gemini_vision', 'cloudflare', 'openrouter', 'qwen_vl', 'groq', 'groq_120b', 'nvidia'];
   }
 
   const configured = baseOrder.filter((id) => Boolean(configs[id]?.apiKey));
@@ -874,7 +901,8 @@ async function runResilientInference(
   const exhaustedBillingGroups = new Set();
 
   const billingGroupFor = (providerId, providerCfg) => {
-    if (providerId === 'gemini' || providerId === 'gemini_vision') return 'gemini';
+    if (providerId === 'gemini_helium' || providerId === 'gemini' || providerId === 'gemini_vision') return 'gemini';
+    if (providerId === 'groq' || providerId === 'groq_120b') return 'groq';
     if (providerId === 'qwen_vl') {
       return String(providerCfg?.endpointUrl || '').includes('openrouter.ai') ? 'openrouter' : 'nvidia';
     }
@@ -888,7 +916,10 @@ async function runResilientInference(
     if (exhaustedBillingGroups.has(billingGroup)) {
       continue;
     }
-    const maxTokens = computeTaskMaxTokens(payload, cfg.maxTokensCap, env);
+    // Always give gemini-helium 1024 output tokens so internal thinking never truncates JSON action.
+    const maxTokens = id === 'gemini_helium'
+      ? Math.min(1024, cfg.maxTokensCap)
+      : computeTaskMaxTokens(payload, cfg.maxTokensCap, env);
     const maxRetriesForProvider = orderedIds.length - i === 1 ? 1 : 0;
 
     for (let attempt = 0; attempt <= maxRetriesForProvider; attempt++) {
@@ -904,12 +935,14 @@ async function runResilientInference(
 
       try {
         let result;
-        if (id === 'gemini' || id === 'gemini_vision') {
+        if (id === 'gemini_helium' || id === 'gemini' || id === 'gemini_vision') {
           const isComplexStep =
             Boolean(payload.isLoopRecovery) ||
             Boolean(payload.is_completion_check);
-          // Disable hidden thinking on Step 1 and all routine steps (XML & SoM) for instant response.
-          const thinkingBudget = isComplexStep ? 128 : 0;
+          // gemini-helium always uses thinking_level="low" (safe across SOM_VISION and XML_ONLY fallback).
+          const thinkingLevel = id === 'gemini_helium'
+            ? 'low'
+            : (isComplexStep ? 'low' : 'minimal');
           result = await invokeGemini(
             cfg,
             systemPrompt,
@@ -919,7 +952,7 @@ async function runResilientInference(
             callTimeoutMs,
             fetchImpl,
             parser,
-            thinkingBudget,
+            thinkingLevel,
           );
         } else if (id === 'self_hosted_gui') {
           result = await invokeOpenAiCompatible(
@@ -947,7 +980,7 @@ async function runResilientInference(
             parser,
             headers,
           );
-        } else if (id === 'groq') {
+        } else if (id === 'groq' || id === 'groq_120b') {
           const isGptOss = cfg.model.toLowerCase().includes('gpt-oss');
           // Keep gpt-oss reservation compact (420) so Groq's 8,000 TPM free tier lasts 2x longer.
           const groqMaxTokens = isGptOss ? Math.min(Math.max(maxTokens, 360), 420) : maxTokens;
@@ -1101,15 +1134,15 @@ async function runResilientInference(
         });
 
         // Permanent errors (402, 401/403) & slow 408 timeouts -> never retry blindly inside tight budget.
+        // Only cross-skip sibling models on permanent auth/billing errors so backup buckets
+        // (gemini-helium -> gemini-3.8-flash, groq-20b -> groq-120b) remain active on 429/408/503.
         if (err.permanent || !err.retryable || err.status === 408 || attempt >= maxRetriesForProvider) {
           healthRegistry.recordFailure(id, err, nowFn());
-          if (err.permanent || (billingGroup === 'gemini' && (err.status === 429 || err.status === 408))) {
+          if (err.permanent) {
             exhaustedBillingGroups.add(billingGroup);
-            if (err.permanent) {
-              for (const siblingId of orderedIds) {
-                if (siblingId !== id && billingGroupFor(siblingId, configs[siblingId]) === billingGroup) {
-                  healthRegistry.recordFailure(siblingId, err, nowFn());
-                }
+            for (const siblingId of orderedIds) {
+              if (siblingId !== id && billingGroupFor(siblingId, configs[siblingId]) === billingGroup) {
+                healthRegistry.recordFailure(siblingId, err, nowFn());
               }
             }
           }

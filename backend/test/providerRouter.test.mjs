@@ -123,6 +123,8 @@ test('does not retry HTTP 402 insufficient credits and deprioritizes exhausted p
 
 test('retries last healthy provider with jittered backoff on 503 and succeeds', async () => {
   const registry = new ProviderHealthRegistry();
+  // Put sibling gemini_helium in cooldown so gemini really is the last healthy provider.
+  registry.recordFailure('gemini_helium', { status: 503, message: 'Temporary overload' });
   const sleepCalls = [];
   let geminiAttempts = 0;
 
@@ -947,6 +949,119 @@ test('extracts first balanced JSON object when Groq emits trailing/duplicate JSO
   assert.equal(res.ok, true);
   assert.equal(res.body.decision.action, 'tap');
   assert.equal(res.body.decision.node_id, 5);
+});
+
+test('routes SOM_VISION through gemini-helium (low, 1024 tok, no thinkingBudget) -> gemini-3.8-flash -> cloudflare', async () => {
+  const seenCalls = [];
+  const seenSystems = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.includes('generativelanguage.googleapis.com')) {
+      seenSystems.push(body.system_instruction?.parts?.[0]?.text);
+      const modelMatch = url.match(/models\/([^:]+):generateContent/);
+      const model = decodeURIComponent(modelMatch?.[1] || '');
+      seenCalls.push({
+        model,
+        maxOutputTokens: body.generationConfig?.maxOutputTokens,
+        thinkingConfig: body.generationConfig?.thinkingConfig,
+      });
+      if (model === 'gemini-helium' || model === 'gemini-3.8-flash') {
+        return jsonResponse(429, { error: { message: 'rate limited' } });
+      }
+    }
+    if (url.includes('api.cloudflare.com')) {
+      seenCalls.push({ model: 'cloudflare' });
+      return jsonResponse(200, {
+        choices: [{ message: { content: JSON.stringify({ action: 'tap_node', node_id: 2, short_label: 'Tapped item', thought: 'Select result' }) } }],
+      });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+
+  const res = await executeWithOrchestration(
+    {
+      goal: 'Tap item',
+      step: 2,
+      maxSteps: 10,
+      perception_mode: 'SOM_VISION',
+      screenshotBase64: 'ZmFrZQ==',
+      prunedScreenText: '#2 Button "Item" [CLICKABLE]',
+    },
+    {
+      env: {
+        GEMINI_API_KEY: 'gem-key',
+        CLOUDFLARE_API_KEY: 'cf-key',
+        CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+      },
+      fetchImpl,
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+    },
+  );
+
+  assert.equal(res.ok, true);
+  assert.deepEqual(
+    seenCalls.map((c) => c.model),
+    ['gemini-helium', 'gemini-3.8-flash', 'cloudflare'],
+  );
+  assert.equal(seenCalls[0].maxOutputTokens, 1024);
+  assert.deepEqual(seenCalls[0].thinkingConfig, { thinkingLevel: 'low' });
+  assert.equal(seenCalls[0].thinkingConfig.thinkingBudget, undefined);
+  assert.equal(seenSystems[0], seenSystems[1]);
+});
+
+test('routes XML_ONLY through groq 20b -> groq 120b -> gemini-3.5-flash-lite -> gemini-helium -> nvidia', async () => {
+  const seenModels = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.includes('api.groq.com')) {
+      seenModels.push(body.model);
+      return jsonResponse(429, { error: { message: 'TPM limit' } });
+    }
+    if (url.includes('generativelanguage.googleapis.com')) {
+      const m = decodeURIComponent(url.match(/models\/([^:]+):generateContent/)?.[1] || '');
+      seenModels.push(m);
+      return jsonResponse(503, { error: { message: 'overloaded' } });
+    }
+    if (url.includes('integrate.api.nvidia.com')) {
+      seenModels.push(body.model);
+      return jsonResponse(200, {
+        choices: [{ message: { content: JSON.stringify({ action: 'tap_node', node_id: 1, short_label: 'Tapped', thought: 'Fallback worked' }) } }],
+      });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+
+  const res = await executeWithOrchestration(
+    {
+      goal: 'Tap button',
+      step: 2,
+      maxSteps: 10,
+      perception_mode: 'XML_ONLY',
+      prunedScreenText: '#1 Button "Go" [CLICKABLE]',
+    },
+    {
+      env: {
+        GROQ_API_KEY: 'groq-key',
+        GEMINI_API_KEY: 'gem-key',
+        NVIDIA_NIM_API_KEY: 'nv-key',
+      },
+      fetchImpl,
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+    },
+  );
+
+  assert.equal(res.ok, true);
+  assert.deepEqual(seenModels, [
+    'openai/gpt-oss-20b',
+    'openai/gpt-oss-120b',
+    'gemini-3.5-flash-lite',
+    'gemini-helium',
+    'nvidia/nemotron-3.5-lightning-30b-a3b',
+  ]);
 });
 
 test('normalizes new tap_xy / type_text schema and supports self-hosted GUI warm-up & fallback', async () => {
