@@ -106,6 +106,44 @@ class IntentExecutor @Inject constructor(
         }.getOrDefault(false)
     }
 
+    fun isAppInstalled(appNameOrPackage: String): Boolean {
+        val pkg = if (appNameOrPackage.contains('.')) {
+            appNameOrPackage.trim()
+        } else {
+            resolvePackageFromText(appNameOrPackage) ?: return false
+        }
+        return context.packageManager.getLaunchIntentForPackage(pkg) != null
+    }
+
+    fun openPlayStoreForApp(appNameOrPackage: String): Boolean {
+        val trimmed = appNameOrPackage.trim()
+        val isPackageName = trimmed.contains('.') && !trimmed.contains(' ')
+        val marketUri = if (isPackageName) {
+            "market://details?id=${Uri.encode(trimmed)}"
+        } else {
+            "market://search?q=${Uri.encode(trimmed)}"
+        }
+        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse(marketUri)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            setPackage("com.android.vending")
+        }
+        if (runCatching { context.startActivity(marketIntent); true }.getOrDefault(false)) {
+            return true
+        }
+        val genericMarket = Intent(Intent.ACTION_VIEW, Uri.parse(marketUri)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(genericMarket); true }.getOrDefault(false)) {
+            return true
+        }
+        val webUrl = if (isPackageName) {
+            "https://play.google.com/store/apps/details?id=${Uri.encode(trimmed)}"
+        } else {
+            "https://play.google.com/store/search?q=${Uri.encode(trimmed)}&c=apps"
+        }
+        return openWebsite(webUrl)
+    }
+
     fun openSettingsScreen(target: String): Boolean {
         val action = when (target.trim().lowercase()) {
             "wifi", "wi-fi", "internet" -> Settings.ACTION_WIFI_SETTINGS

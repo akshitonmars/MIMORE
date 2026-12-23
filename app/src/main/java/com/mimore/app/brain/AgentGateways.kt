@@ -78,6 +78,8 @@ interface Tier0Gateway {
     fun resolvePackageHint(goalOrAppName: String): String?
     fun isAccessibilitySettingEnabled(): Boolean = false
     suspend fun launchApp(appNameOrPackage: String): Tier0ActionOutcome
+    fun openPlayStore(appNameOrPackage: String): Tier0ActionOutcome =
+        Tier0ActionOutcome(false, "Play Store redirect is unavailable")
     suspend fun openWebsite(url: String): Tier0ActionOutcome = Tier0ActionOutcome(false, "Website navigation is unavailable")
     suspend fun openSettings(target: String): Tier0ActionOutcome
     suspend fun shareLocalFile(keywordOrPath: String, targetPackage: String?, caption: String?): Tier0ActionOutcome

@@ -33,6 +33,7 @@ class ExecutionStateTracker(
     var loopGuardTriggerCount: Int = 0
         private set
     private val failedNavTargets = HashSet<String>()
+    private val failedNavCounts = HashMap<String, Int>()
     private val executedStepKeys = HashSet<String>()
 
     val stepHistory: List<String> get() = recentSteps.toList()
@@ -61,7 +62,13 @@ class ExecutionStateTracker(
             recentSteps.removeFirst()
         }
         if (!succeeded && targetPackageOrUrl.isNotBlank()) {
-            failedNavTargets += targetPackageOrUrl.lowercase()
+            // Do not immediately abort on a single "not installed" observation — let the next step adapt.
+            if (!detail.contains("not installed", ignoreCase = true)) {
+                val key = targetPackageOrUrl.lowercase()
+                val hits = (failedNavCounts[key] ?: 0) + 1
+                failedNavCounts[key] = hits
+                if (hits >= 2) failedNavTargets += key
+            }
         }
     }
 
@@ -218,7 +225,13 @@ class ExecutionStateTracker(
             }
             consecutiveFailureCount++
             if (decision.actionType == AgentActionType.OPEN_APP || decision.actionType == AgentActionType.OPEN_SETTINGS) {
-                decision.text?.trim()?.takeIf { it.isNotBlank() }?.lowercase()?.let { failedNavTargets += it }
+                decision.text?.trim()?.takeIf { it.isNotBlank() }?.lowercase()?.let { key ->
+                    if (!verification.summary.contains("not installed", ignoreCase = true)) {
+                        val hits = (failedNavCounts[key] ?: 0) + 1
+                        failedNavCounts[key] = hits
+                        if (hits >= 2) failedNavTargets += key
+                    }
+                }
             }
             if (decision.actionType != AgentActionType.WAIT) {
                 blockAction(screen.screenHash, sig)

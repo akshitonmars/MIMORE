@@ -52,7 +52,16 @@ class DefaultTier0Gateway @Inject constructor(
         return if (ok) {
             Tier0ActionOutcome(true, "Launched ${resolvedPkg ?: appNameOrPackage}")
         } else {
-            Tier0ActionOutcome(false, "Could not launch '$appNameOrPackage'")
+            Tier0ActionOutcome(false, "App '$appNameOrPackage' is not installed")
+        }
+    }
+
+    override fun openPlayStore(appNameOrPackage: String): Tier0ActionOutcome {
+        val ok = intentExecutor.openPlayStoreForApp(appNameOrPackage)
+        return if (ok) {
+            Tier0ActionOutcome(true, "Opened Play Store for '$appNameOrPackage'")
+        } else {
+            Tier0ActionOutcome(false, "Could not open Play Store for '$appNameOrPackage'")
         }
     }
 

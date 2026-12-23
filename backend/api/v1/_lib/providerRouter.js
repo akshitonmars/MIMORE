@@ -13,15 +13,15 @@ import {
 } from './intelligencePromptBuilder.js';
 
 const DEFAULT_TIMEOUTS_MS = {
-  self_hosted_gui: 5000,
+  self_hosted_gui: 4000,
   groq: 4000,
   groq_120b: 4500,
-  gemini_helium: 6000,
-  gemini_vision: 6000,
+  gemini_helium: 4000,
+  gemini_vision: 4000,
   gemini: 4500,
-  qwen_vl: 4500,
-  cloudflare: 5000,
-  openrouter: 4500,
+  qwen_vl: 4000,
+  cloudflare: 4000,
+  openrouter: 4000,
   nvidia: 5000,
 };
 
@@ -38,8 +38,11 @@ const PER_PROVIDER_DEFAULT_CAPS = {
   nvidia: 1024,
 };
 
-// Capped safely under Android OkHttp's 15s readTimeout so the phone never hits a socket timeout.
+// Overall budgets: XML_ONLY stays snappy at 13.5s; SOM_VISION allows 16s across 4s provider slices
+// (safely inside Android OkHttp's 30s readTimeout / 35s callTimeout).
 const TOTAL_REQUEST_BUDGET_MS = 13500;
+const VISION_REQUEST_BUDGET_MS = 16000;
+const VISION_TRANSIENT_COOLDOWN_MS = 180 * 1000;
 const noThinkingModels = new Set();
 const PERMANENT_BILLING_COOLDOWN_MS = 15 * 60 * 1000;
 const PERMANENT_AUTH_COOLDOWN_MS = 30 * 60 * 1000;
@@ -507,7 +510,7 @@ export class ProviderHealthRegistry {
     state.successCount += 1;
   }
 
-  recordFailure(providerId, err, nowMs = Date.now()) {
+  recordFailure(providerId, err, nowMs = Date.now(), { isVisionCall = false } = {}) {
     const state = this.getState(providerId);
     state.consecutiveFailures += 1;
     state.failureCount += 1;
@@ -520,6 +523,10 @@ export class ProviderHealthRegistry {
     } else if (err.status === 401 || err.status === 403 || err.permanent) {
       state.status = 'exhausted';
       state.cooldownUntilMs = nowMs + PERMANENT_AUTH_COOLDOWN_MS;
+    } else if (isVisionCall && (err.status === 503 || err.status === 408)) {
+      // Short 180s vision circuit breaker so the next step skips straight to healthy fallbacks.
+      state.status = 'cooldown';
+      state.cooldownUntilMs = nowMs + VISION_TRANSIENT_COOLDOWN_MS;
     } else if (err.status === 429) {
       state.status = 'cooldown';
       const backoff = Math.min(
@@ -759,15 +766,16 @@ async function invokeOpenAiCompatible(
 function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs, preferredProvider = null, isTriage = false, step = 1, perceptionMode = '') {
   // Failover order:
   // - XML_ONLY (no screenshot): Groq (20B) -> Groq (120B) -> Gemini 3.5 Flash-Lite -> Gemini Helium -> NVIDIA NIM
-  // - SOM_VISION (screenshot attached): optional Self-Hosted GUI (Step 2+) -> Gemini Helium (6s) -> Gemini 3.8 Flash (6s) -> Cloudflare Llama 4 Scout
+  // - SOM_VISION (screenshot attached): gemini-helium removed (consistently timed out at 6s).
+  //   Optional Self-Hosted GUI (Step 2+) -> Gemini 3.8 Flash (4s) -> Cloudflare Llama 4 Scout (4s) -> Qwen3-VL (4s) -> OpenRouter (4s)
   let baseOrder;
   if (!needsMultimodal) {
     baseOrder = ['groq', 'groq_120b', 'gemini', 'gemini_helium', 'nvidia', 'openrouter', 'cloudflare'];
   } else {
     const useSelfHosted = Number(step) >= 2 && Boolean(configs.self_hosted_gui?.apiKey);
     baseOrder = useSelfHosted
-      ? ['self_hosted_gui', 'gemini_helium', 'gemini_vision', 'cloudflare', 'openrouter', 'qwen_vl', 'groq', 'groq_120b', 'nvidia']
-      : ['gemini_helium', 'gemini_vision', 'cloudflare', 'openrouter', 'qwen_vl', 'groq', 'groq_120b', 'nvidia'];
+      ? ['self_hosted_gui', 'gemini_vision', 'cloudflare', 'qwen_vl', 'openrouter', 'groq', 'groq_120b', 'nvidia']
+      : ['gemini_vision', 'cloudflare', 'qwen_vl', 'openrouter', 'groq', 'groq_120b', 'nvidia'];
   }
 
   const configured = baseOrder.filter((id) => Boolean(configs[id]?.apiKey));
@@ -923,8 +931,9 @@ async function runResilientInference(
     const maxRetriesForProvider = orderedIds.length - i === 1 ? 1 : 0;
 
     for (let attempt = 0; attempt <= maxRetriesForProvider; attempt++) {
+      const requestBudgetMs = needsMultimodal ? VISION_REQUEST_BUDGET_MS : TOTAL_REQUEST_BUDGET_MS;
       const elapsedMs = nowFn() - startedAtMs;
-      const remainingMs = TOTAL_REQUEST_BUDGET_MS - elapsedMs;
+      const remainingMs = requestBudgetMs - elapsedMs;
       if (remainingMs < 1500) {
         failureSummaries.push(`${cfg.label}: skipped due to request time budget`);
         break;
@@ -1137,7 +1146,7 @@ async function runResilientInference(
         // Only cross-skip sibling models on permanent auth/billing errors so backup buckets
         // (gemini-helium -> gemini-3.8-flash, groq-20b -> groq-120b) remain active on 429/408/503.
         if (err.permanent || !err.retryable || err.status === 408 || attempt >= maxRetriesForProvider) {
-          healthRegistry.recordFailure(id, err, nowFn());
+          healthRegistry.recordFailure(id, err, nowFn(), { isVisionCall: Boolean(needsMultimodal) });
           if (err.permanent) {
             exhaustedBillingGroups.add(billingGroup);
             for (const siblingId of orderedIds) {

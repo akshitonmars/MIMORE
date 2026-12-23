@@ -371,41 +371,56 @@ class AgentOrchestrator @Inject constructor(
                                 ),
                             )
                             val launched = tier0Gateway.launchApp(pkg)
-                            lastActionSummary = launched.detail
-                            tracker.recordExternalNavigation(0, "open_app:$pkg", pkg, launched.success, launched.detail)
-                            tempContext = tempContext.copy(
-                                currentPackage = pkg,
-                                completedSteps = tempContext.completedSteps + "Opened $appLabel",
-                                updatedAtMs = System.currentTimeMillis(),
-                            )
-                            taskLogSink.recordStep(taskId, 0, pkg, "Opened $appLabel", "Tier 0 app launch", "open_app", launched.detail, "Tier0")
-                            if (launched.success) {
-                                if (stepSettleMs > 0L) delay(stepSettleMs)
-                                if (fastPathEngine.isSimpleOpenGoal(goal)) {
-                                    when (val postLaunch = perceptionGateway.captureScreenSettled()) {
-                                        is PerceptionState.Ready -> {
-                                            val fastComplete = fastPathEngine.evaluatePostLaunchCompletion(goal, pkg, postLaunch.screen)
-                                            if (fastComplete is FastPathDecision.CompleteImmediately) {
-                                                profiler?.recordFastPathHit()
-                                                lastInterruptedContext = null
-                                                updateState(
-                                                    AgentRuntimeState.Completed(
-                                                        taskId = taskId,
-                                                        goal = goal,
-                                                        summary = fastComplete.summary,
-                                                        spokenSummary = fastComplete.spokenSummary,
-                                                    ),
-                                                )
-                                                taskLogSink.finishTask(taskId, "COMPLETED", fastComplete.summary)
+                            if (!launched.success &&
+                                launched.detail.contains("not installed", ignoreCase = true) &&
+                                INSTALL_GOAL_REGEX.containsMatchIn(goal)
+                            ) {
+                                val storeOutcome = tier0Gateway.openPlayStore(pkg)
+                                lastActionSummary = storeOutcome.detail
+                                tracker.recordExternalNavigation(0, "open_play_store:$pkg", pkg, storeOutcome.success, storeOutcome.detail)
+                                taskLogSink.recordStep(taskId, 0, "com.android.vending", "Opened Play Store", "App not installed; redirected to Play Store", "open_play_store", storeOutcome.detail, "Tier0-Store")
+                                if (storeOutcome.success && stepSettleMs > 0L) {
+                                    waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                                }
+                            } else {
+                                lastActionSummary = launched.detail
+                                tracker.recordExternalNavigation(0, "open_app:$pkg", pkg, launched.success, launched.detail)
+                                tempContext = tempContext.copy(
+                                    currentPackage = pkg,
+                                    completedSteps = tempContext.completedSteps + "Opened $appLabel",
+                                    updatedAtMs = System.currentTimeMillis(),
+                                )
+                                taskLogSink.recordStep(taskId, 0, pkg, "Opened $appLabel", "Tier 0 app launch", "open_app", launched.detail, "Tier0")
+                                if (launched.success) {
+                                    if (stepSettleMs > 0L) {
+                                        waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                                    }
+                                    if (fastPathEngine.isSimpleOpenGoal(goal)) {
+                                        when (val postLaunch = perceptionGateway.captureScreenSettled()) {
+                                            is PerceptionState.Ready -> {
+                                                val fastComplete = fastPathEngine.evaluatePostLaunchCompletion(goal, pkg, postLaunch.screen)
+                                                if (fastComplete is FastPathDecision.CompleteImmediately) {
+                                                    profiler?.recordFastPathHit()
+                                                    lastInterruptedContext = null
+                                                    updateState(
+                                                        AgentRuntimeState.Completed(
+                                                            taskId = taskId,
+                                                            goal = goal,
+                                                            summary = fastComplete.summary,
+                                                            spokenSummary = fastComplete.spokenSummary,
+                                                        ),
+                                                    )
+                                                    taskLogSink.finishTask(taskId, "COMPLETED", fastComplete.summary)
+                                                    return
+                                                }
+                                            }
+                                            is PerceptionState.Blocked -> {
+                                                updateState(AgentRuntimeState.PausedBlocked(postLaunch.packageName, postLaunch.message))
+                                                taskLogSink.finishTask(taskId, "PAUSED_BLOCKED", postLaunch.message)
                                                 return
                                             }
+                                            PerceptionState.Unavailable -> Unit
                                         }
-                                        is PerceptionState.Blocked -> {
-                                            updateState(AgentRuntimeState.PausedBlocked(postLaunch.packageName, postLaunch.message))
-                                            taskLogSink.finishTask(taskId, "PAUSED_BLOCKED", postLaunch.message)
-                                            return
-                                        }
-                                        PerceptionState.Unavailable -> Unit
                                     }
                                 }
                             }
@@ -1074,6 +1089,7 @@ class AgentOrchestrator @Inject constructor(
 
                 val execution = executeDecision(
                     decision = decision,
+                    goal = goal,
                     currentPackage = screen.packageName,
                     expectedScreenHash = screen.screenHash,
                     stepSettleMs = stepSettleMs,
@@ -1316,6 +1332,7 @@ class AgentOrchestrator @Inject constructor(
 
     private suspend fun executeDecision(
         decision: AgentDecision,
+        goal: String,
         currentPackage: String,
         expectedScreenHash: String,
         stepSettleMs: Long,
@@ -1359,8 +1376,23 @@ class AgentOrchestrator @Inject constructor(
                     ExecutionOutcome(false, "Missing app name for open_app")
                 } else {
                     val outcome = tier0Gateway.launchApp(target)
-                    if (outcome.success && stepSettleMs > 0L) delay(stepSettleMs)
-                    ExecutionOutcome(outcome.success, outcome.detail)
+                    if (!outcome.success &&
+                        outcome.detail.contains("not installed", ignoreCase = true) &&
+                        INSTALL_GOAL_REGEX.containsMatchIn(goal)
+                    ) {
+                        val storeOutcome = tier0Gateway.openPlayStore(target)
+                        if (storeOutcome.success && stepSettleMs > 0L) {
+                            waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                        }
+                        ExecutionOutcome(storeOutcome.success, storeOutcome.detail)
+                    } else if (outcome.success) {
+                        if (stepSettleMs > 0L) {
+                            waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                        }
+                        ExecutionOutcome(true, outcome.detail)
+                    } else {
+                        ExecutionOutcome(false, "App '$target' is not installed")
+                    }
                 }
             }
             AgentActionType.OPEN_SETTINGS -> {
@@ -1468,9 +1500,30 @@ class AgentOrchestrator @Inject constructor(
         val stepLabel: String,
     )
 
+    private suspend fun waitForNonEmptyScreen(
+        maxWaitMs: Long = SPLASH_POLL_MAX_MS,
+        pollIntervalMs: Long = SPLASH_POLL_INTERVAL_MS,
+    ) {
+        var elapsed = 0L
+        while (elapsed < maxWaitMs) {
+            delay(pollIntervalMs)
+            elapsed += pollIntervalMs
+            val state = perceptionGateway.captureScreen()
+            if (state is PerceptionState.Ready && state.screen.nodes.isNotEmpty()) {
+                return
+            }
+            if (state is PerceptionState.Blocked) {
+                return
+            }
+        }
+    }
+
     companion object {
         private const val STEP_SETTLE_DELAY_MS = 550L
         private const val POST_ACTION_VERIFY_DELAY_MS = 400L
+        private const val SPLASH_POLL_MAX_MS = 1200L
+        private const val SPLASH_POLL_INTERVAL_MS = 300L
+        private val INSTALL_GOAL_REGEX = Regex("""\b(install|download|play\s*store)\b""", RegexOption.IGNORE_CASE)
         private const val TEMP_RESUME_WINDOW_MS = 20 * 60 * 1000L
         private const val PURGE_COOLDOWN_MS = 15 * 60 * 1000L
         private const val DEVICE_OBSERVE_COOLDOWN_MS = 10 * 60 * 1000L

@@ -951,26 +951,18 @@ test('extracts first balanced JSON object when Groq emits trailing/duplicate JSO
   assert.equal(res.body.decision.node_id, 5);
 });
 
-test('routes SOM_VISION through gemini-helium (low, 1024 tok, no thinkingBudget) -> gemini-3.8-flash -> cloudflare', async () => {
+test('routes SOM_VISION without gemini-helium: gemini-3.8-flash (4s) -> cloudflare -> qwen_vl with 180s breaker', async () => {
   const seenCalls = [];
-  const seenSystems = [];
-  const fetchImpl = async (url, init) => {
-    const body = JSON.parse(init.body);
+  const registry = new ProviderHealthRegistry();
+  const fetchImpl = async (url) => {
     if (url.includes('generativelanguage.googleapis.com')) {
-      seenSystems.push(body.system_instruction?.parts?.[0]?.text);
       const modelMatch = url.match(/models\/([^:]+):generateContent/);
       const model = decodeURIComponent(modelMatch?.[1] || '');
-      seenCalls.push({
-        model,
-        maxOutputTokens: body.generationConfig?.maxOutputTokens,
-        thinkingConfig: body.generationConfig?.thinkingConfig,
-      });
-      if (model === 'gemini-helium' || model === 'gemini-3.8-flash') {
-        return jsonResponse(429, { error: { message: 'rate limited' } });
-      }
+      seenCalls.push(model);
+      return jsonResponse(503, { error: { message: 'overloaded' } });
     }
     if (url.includes('api.cloudflare.com')) {
-      seenCalls.push({ model: 'cloudflare' });
+      seenCalls.push('cloudflare');
       return jsonResponse(200, {
         choices: [{ message: { content: JSON.stringify({ action: 'tap_node', node_id: 2, short_label: 'Tapped item', thought: 'Select result' }) } }],
       });
@@ -978,7 +970,7 @@ test('routes SOM_VISION through gemini-helium (low, 1024 tok, no thinkingBudget)
     throw new Error(`Unexpected URL ${url}`);
   };
 
-  const res = await executeWithOrchestration(
+  const first = await executeWithOrchestration(
     {
       goal: 'Tap item',
       step: 2,
@@ -994,21 +986,44 @@ test('routes SOM_VISION through gemini-helium (low, 1024 tok, no thinkingBudget)
         CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
       },
       fetchImpl,
-      healthRegistry: new ProviderHealthRegistry(),
+      healthRegistry: registry,
       sleepImpl: async () => {},
       logger: () => {},
     },
   );
 
-  assert.equal(res.ok, true);
-  assert.deepEqual(
-    seenCalls.map((c) => c.model),
-    ['gemini-helium', 'gemini-3.8-flash', 'cloudflare'],
+  assert.equal(first.ok, true);
+  assert.deepEqual(seenCalls, ['gemini-3.8-flash', 'cloudflare']);
+  // 180s vision circuit breaker puts gemini_vision on cooldown after HTTP 503.
+  const snap = registry.snapshot(getProviderConfigs({ GEMINI_API_KEY: 'gem-key' }));
+  assert.equal(snap.gemini_vision.status, 'cooldown');
+  assert.ok(snap.gemini_vision.cooldownRemainingMs > 150000);
+
+  // Next step skips gemini-3.8-flash and goes straight to cloudflare.
+  seenCalls.length = 0;
+  const second = await executeWithOrchestration(
+    {
+      goal: 'Tap item',
+      step: 3,
+      maxSteps: 10,
+      perception_mode: 'SOM_VISION',
+      screenshotBase64: 'ZmFrZQ==',
+      prunedScreenText: '#2 Button "Item" [CLICKABLE]',
+    },
+    {
+      env: {
+        GEMINI_API_KEY: 'gem-key',
+        CLOUDFLARE_API_KEY: 'cf-key',
+        CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+      },
+      fetchImpl,
+      healthRegistry: registry,
+      sleepImpl: async () => {},
+      logger: () => {},
+    },
   );
-  assert.equal(seenCalls[0].maxOutputTokens, 1024);
-  assert.deepEqual(seenCalls[0].thinkingConfig, { thinkingLevel: 'low' });
-  assert.equal(seenCalls[0].thinkingConfig.thinkingBudget, undefined);
-  assert.equal(seenSystems[0], seenSystems[1]);
+  assert.equal(second.ok, true);
+  assert.deepEqual(seenCalls, ['cloudflare']);
 });
 
 test('routes XML_ONLY through groq 20b -> groq 120b -> gemini-3.5-flash-lite -> gemini-helium -> nvidia', async () => {
