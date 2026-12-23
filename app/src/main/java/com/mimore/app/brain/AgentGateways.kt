@@ -82,6 +82,7 @@ interface Tier0Gateway {
     suspend fun openSettings(target: String): Tier0ActionOutcome
     suspend fun shareLocalFile(keywordOrPath: String, targetPackage: String?, caption: String?): Tier0ActionOutcome
     suspend fun tryNativeShortcut(goal: String): Tier0ActionOutcome? = null
+    fun tryHeadStart(goal: String): Tier0ActionOutcome? = null
 }
 
 /**

@@ -35,7 +35,8 @@ CRITICAL RULES:
 - Never repeat BLOCKED_ACTIONS. Never invent unlisted node_id.
 - Once a note/task/item is typed and saved (returned to home_feed/list), return "done" immediately — never re-type into a home_feed button or mic icon.
 - After type_text(submit=true), inspect suggestions before re-typing.
-- For send/share tasks, use the source app's Share button.
+- For send/share tasks (video, photo, file, link), ALWAYS stay in the source app and tap its Share button — NEVER call open_app on WhatsApp/the destination app before tapping Share! If Share is not visible yet on a video/media page, wait 1 step or scroll/tap player.
+- NEVER tap Mimore's own UI buttons (like "Run again" or the command prompt) to perform an external app task.
 - On is_completion_check=true, return "done" ONLY with visible proof on SCREEN; once the verified quota is met, never add another item.
 - Never tap checkout/pay/place-order unless explicitly asked; return "ask_user" for consequential actions.
 - Only include "captured_items" when library_capture_allowed=true; keep short custom 1-2 word categories.`;

@@ -282,18 +282,11 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
     .replace(/\s*```$/i, '')
     .trim();
 
-  const start = trimmed.indexOf('{');
-  const end = trimmed.lastIndexOf('}');
-  if (start < 0 || end <= start) {
-    throw createProviderError(502, false, false, `${providerName}: No JSON object in response`);
+  const parsed = parseFirstJsonObject(trimmed);
+  if (!parsed) {
+    throw createProviderError(502, true, false, `${providerName}: No valid JSON object in response`);
   }
-  let parsed;
-  try {
-    parsed = JSON.parse(trimmed.slice(start, end + 1));
-  } catch (err) {
-    throw createProviderError(502, true, false, `${providerName}: Invalid JSON (${err.message})`);
-  }
-  if (!parsed || typeof parsed.action !== 'string') {
+  if (typeof parsed.action !== 'string') {
     throw createProviderError(502, true, false, `${providerName}: Missing action field`);
   }
   // Normalize new schema actions (tap_node, tap_xy, type_text) & coordinates (x/y 0-1000 or x_pct/y_pct 0-1)
@@ -338,6 +331,45 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
     summary_cards: Array.isArray(parsed.summary_cards) ? parsed.summary_cards : [],
     captured_items: Array.isArray(parsed.captured_items) ? parsed.captured_items : [],
   };
+}
+
+function parseFirstJsonObject(text) {
+  const start = text.indexOf('{');
+  if (start < 0) return null;
+  // Fast path: full span up to last closing brace
+  const lastEnd = text.lastIndexOf('}');
+  if (lastEnd > start) {
+    try {
+      return JSON.parse(text.slice(start, lastEnd + 1));
+    } catch {
+      // Fall through to balanced brace scanner (handles duplicate JSON objects or trailing braces from gpt-oss)
+    }
+  }
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        try {
+          return JSON.parse(text.slice(start, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 function whenActionNormalized(rawAction) {

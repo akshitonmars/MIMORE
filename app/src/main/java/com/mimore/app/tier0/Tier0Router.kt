@@ -81,6 +81,25 @@ class Tier0Router @Inject constructor(
         return null
     }
 
+    /**
+     * Non-terminal Tier 0 head-start: jumps directly to a deep-linked screen (e.g. YouTube
+     * search results) for multi-step goals so the AI loop starts partway through the flow.
+     */
+    fun tryHeadStart(goal: String): Tier0ActionOutcome? {
+        val trimmed = goal.trim()
+        val blocked = configSource.currentConfig().protectedAppPackages
+        YOUTUBE_MULTISTEP_SEARCH_REGEX.find(trimmed)?.let { match ->
+            val query = match.groupValues[1].trim().trim('"', '\'', ' ', ',', '.')
+            if (query.length >= 2 &&
+                !hardBlockGuard.evaluate("com.google.android.youtube", userBlockedPackages = blocked).isBlocked &&
+                intentExecutor.searchYouTube(query)
+            ) {
+                return Tier0ActionOutcome(true, "Opened YouTube search for \"$query\".")
+            }
+        }
+        return null
+    }
+
     suspend fun tryResolve(goal: String): Tier0ActionOutcome? {
         val trimmed = goal.trim()
         val lower = trimmed.lowercase()
@@ -161,7 +180,7 @@ class Tier0Router @Inject constructor(
             }
         }
 
-        // 7. Maps directions / nearby search
+        // 7. Maps directions / nearby search (also catches "start a direction for X", "directions for X", "take me to X")
         MAPS_NAV_REGEX.find(trimmed)?.let { match ->
             val query = match.groupValues[1].trim().trimEnd('.', '?', '!')
             if (query.length >= 2 && !hardBlockGuard.evaluate("com.google.android.apps.maps", userBlockedPackages = blocked).isBlocked) {
@@ -187,6 +206,25 @@ class Tier0Router @Inject constructor(
             }
         }
 
+        return null
+    }
+
+    /**
+     * Non-terminal Tier 0 head-start: jumps directly to a deep-linked screen (e.g. YouTube
+     * search results) for multi-step goals so the AI loop starts partway through the flow.
+     */
+    fun tryHeadStart(goal: String): Tier0ActionOutcome? {
+        val trimmed = goal.trim()
+        val blocked = configSource.currentConfig().protectedAppPackages
+        YOUTUBE_MULTISTEP_SEARCH_REGEX.find(trimmed)?.let { match ->
+            val query = match.groupValues[1].trim().trim('"', '\'', ' ', ',', '.')
+            if (query.length >= 2 &&
+                !hardBlockGuard.evaluate("com.google.android.youtube", userBlockedPackages = blocked).isBlocked &&
+                intentExecutor.searchYouTube(query)
+            ) {
+                return Tier0ActionOutcome(true, "Opened YouTube search for \"$query\".")
+            }
+        }
         return null
     }
 
@@ -240,7 +278,8 @@ class Tier0Router @Inject constructor(
         private val TIMER_REGEX = Regex("""^(?:set\s+)?(?:a\s+)?timer\s+(?:for\s+)?(\d{1,3})\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)$""")
         private val ALARM_REGEX = Regex("""^(?:set\s+(?:an\s+)?alarm\s+(?:for|at)|wake\s+me\s+(?:up\s+)?at)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$""")
         private val YOUTUBE_SEARCH_REGEX = Regex("""^(?:search|find|play|watch)\s+(?:for\s+)?(.+?)\s+on\s+youtube$""", RegexOption.IGNORE_CASE)
-        private val MAPS_NAV_REGEX = Regex("""^(?:directions|navigate)\s+to\s+(.+)$""", RegexOption.IGNORE_CASE)
+        private val YOUTUBE_MULTISTEP_SEARCH_REGEX = Regex("""open\s+youtube\s*[,;:]?\s*(?:and\s+)?search\s+(?:for\s+)?['"]?([^'",;]+?)['"]?(?:\s*[,;]|\s+and\s+|\s+then\s+)""", RegexOption.IGNORE_CASE)
+        private val MAPS_NAV_REGEX = Regex("""^(?:(?:start|get|show|find|give\s+me)\s+(?:a\s+|the\s+)?)?(?:directions?|navigation|navigate|route|take\s+me|guide\s+me)\s+(?:to|for)\s+(.+)$""", RegexOption.IGNORE_CASE)
         private val MAPS_NEARBY_REGEX = Regex("""^(?:find|search)\s+(?:for\s+)?(.+?)\s+(?:nearby|on\s+(?:google\s+)?maps)$""", RegexOption.IGNORE_CASE)
         private val SETTINGS_SHORTCUT_REGEX = Regex("""^(?:open|show|go\s+to)\s+(wifi|wi-fi|bluetooth|display|brightness|dark mode|sound|volume|battery|notifications|storage|apps|accessibility|location|hotspot|airplane|developer options)(?:\s+settings)?$""")
         private val SUPPORTED_SETTINGS_TARGETS = setOf(

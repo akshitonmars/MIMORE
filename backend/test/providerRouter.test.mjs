@@ -929,6 +929,26 @@ test('retries Gemini HTTP 400 INVALID_ARGUMENT without thinkingConfig and infers
   assert.equal(res.body.decision.text, 'YouTube');
 });
 
+test('extracts first balanced JSON object when Groq emits trailing/duplicate JSON', async () => {
+  const fetchImpl = async () =>
+    jsonResponse(200, {
+      choices: [{
+        message: {
+          content: '{"action":"tap_node","node_id":5,"short_label":"Opened search","thought":"Tap search"}{"action":"wait"}',
+        },
+      }],
+    });
+
+  const res = await executeWithOrchestration(
+    { goal: 'Search YouTube', step: 2, maxSteps: 10, prunedScreenText: '#5 ImageView [CLICKABLE] desc="Search"' },
+    { env: { GROQ_API_KEY: 'groq-key' }, fetchImpl, healthRegistry: new ProviderHealthRegistry(), sleepImpl: async () => {}, logger: () => {} },
+  );
+
+  assert.equal(res.ok, true);
+  assert.equal(res.body.decision.action, 'tap');
+  assert.equal(res.body.decision.node_id, 5);
+});
+
 test('normalizes new tap_xy / type_text schema and supports self-hosted GUI warm-up & fallback', async () => {
   const fetchImpl = async (url) => {
     if (url.includes('selfhosted.local')) {

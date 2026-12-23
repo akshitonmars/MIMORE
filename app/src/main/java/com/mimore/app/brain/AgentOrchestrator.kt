@@ -294,6 +294,27 @@ class AgentOrchestrator @Inject constructor(
                     lastActionSummary = shortcutOutcome.detail
                 }
 
+                // Non-terminal head-start (e.g. "Open YouTube, search for 'X', open first video & share")
+                val headStart = tier0Gateway.tryHeadStart(goal)
+                if (headStart != null && headStart.success) {
+                    profiler?.recordFastPathHit()
+                    lastActionSummary = headStart.detail
+                    tracker.recordExternalNavigation(0, "head_start", headStart.detail, true, headStart.detail)
+                    debugSteps += StepDebugTrace(
+                        step = 0,
+                        stepMs = (System.currentTimeMillis() - runStartedMs).coerceAtLeast(1L),
+                        perceptionMode = "TIER0_HEADSTART",
+                        providerUsed = "Tier0-DeepLink",
+                        actionSignature = "head_start",
+                        shortLabel = headStart.detail.take(40),
+                        thought = "Skipped manual app launch & search typing via deep link",
+                        executionDetail = headStart.detail,
+                        verificationStatus = "VERIFIED",
+                        verificationSummary = headStart.detail,
+                    )
+                    if (stepSettleMs > 0L) delay(stepSettleMs)
+                }
+
                 val initialScreen = (perceptionGateway.captureScreen() as? PerceptionState.Ready)?.screen
                 if (initialScreen != null && goalContract.isDestinationSatisfied(initialScreen, tempContext.targetPackage)) {
                     val label = goalContract.destinationLabel.ifBlank { shortAppLabel(initialScreen.packageName) }
@@ -330,7 +351,11 @@ class AgentOrchestrator @Inject constructor(
                     }
                 } else {
                     tempContext.targetPackage?.let { pkg ->
-                        if (initialScreen?.packageName.equals(pkg, ignoreCase = true)) {
+                        val headStartAlreadyLaunched = headStart?.success == true &&
+                            pkg.equals("com.google.android.youtube", ignoreCase = true)
+                        if (headStartAlreadyLaunched) {
+                            tempContext = tempContext.copy(currentPackage = pkg)
+                        } else if (initialScreen?.packageName.equals(pkg, ignoreCase = true)) {
                             lastActionSummary = "Requested app was already foregrounded"
                         } else {
                             val appLabel = shortAppLabel(pkg)
@@ -863,6 +888,31 @@ class AgentOrchestrator @Inject constructor(
                         )
                     } else {
                         verifier.decision
+                    }
+                }
+
+                // Guard: never let the model waste steps tapping Mimore's own UI ("Run again",
+                // command text) when executing an external app task.
+                val isSelfAppTask = Regex("""\b(mimore|privacy|library|memory|profile|theme|dark mode|light mode)\b""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(goal)
+                if (!isSelfAppTask &&
+                    screen.packageName == "com.mimore.app" &&
+                    decision.actionType == AgentActionType.TAP
+                ) {
+                    val launchPkg = tempContext.targetPackage
+                    decision = if (!launchPkg.isNullOrBlank()) {
+                        AgentDecision(
+                            shortLabel = "Opened ${shortAppLabel(launchPkg)}",
+                            thought = "Leave Mimore and launch target app directly",
+                            action = "open_app",
+                            text = launchPkg,
+                        )
+                    } else {
+                        AgentDecision(
+                            shortLabel = "Left Mimore",
+                            thought = "Avoid tapping Mimore's own interface during task",
+                            action = "home",
+                        )
                     }
                 }
 

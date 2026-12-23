@@ -95,4 +95,8 @@ class DefaultTier0Gateway @Inject constructor(
     override suspend fun tryNativeShortcut(goal: String): Tier0ActionOutcome? {
         return tier0Router.tryResolve(goal)
     }
+
+    override fun tryHeadStart(goal: String): Tier0ActionOutcome? {
+        return tier0Router.tryHeadStart(goal)
+    }
 }
