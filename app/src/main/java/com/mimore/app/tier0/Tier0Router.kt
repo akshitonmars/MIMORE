@@ -81,25 +81,6 @@ class Tier0Router @Inject constructor(
         return null
     }
 
-    /**
-     * Non-terminal Tier 0 head-start: jumps directly to a deep-linked screen (e.g. YouTube
-     * search results) for multi-step goals so the AI loop starts partway through the flow.
-     */
-    fun tryHeadStart(goal: String): Tier0ActionOutcome? {
-        val trimmed = goal.trim()
-        val blocked = configSource.currentConfig().protectedAppPackages
-        YOUTUBE_MULTISTEP_SEARCH_REGEX.find(trimmed)?.let { match ->
-            val query = match.groupValues[1].trim().trim('"', '\'', ' ', ',', '.')
-            if (query.length >= 2 &&
-                !hardBlockGuard.evaluate("com.google.android.youtube", userBlockedPackages = blocked).isBlocked &&
-                intentExecutor.searchYouTube(query)
-            ) {
-                return Tier0ActionOutcome(true, "Opened YouTube search for \"$query\".")
-            }
-        }
-        return null
-    }
-
     suspend fun tryResolve(goal: String): Tier0ActionOutcome? {
         val trimmed = goal.trim()
         val lower = trimmed.lowercase()
