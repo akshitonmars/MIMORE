@@ -13,11 +13,16 @@ data class HybridVisualCapture(
     val screen: PrunedScreen,
     val somJpegBytes: ByteArray? = null,
     val ocrEnriched: Boolean = false,
+    val captureMs: Long = 0L,
+    val ocrMs: Long = 0L,
+    val dHash: Long? = null,
 )
 
 interface ScreenPerceptionGateway {
     fun captureScreen(): PerceptionState
     suspend fun captureCompressedScreenshot(): ByteArray?
+    suspend fun captureDHash(): Long? = null
+    suspend fun awaitVisualStability(maxWaitMs: Long = 1800L, debounceMs: Long = 250L): Long? = null
     suspend fun captureHybridVisual(
         screen: PrunedScreen,
         renderSom: Boolean,
@@ -56,6 +61,8 @@ interface UiActionGateway {
     suspend fun scroll(direction: ScrollDirection, nodeId: Int? = null, expectedScreenHash: String? = null): ActionResult
     fun back(): ActionResult
     fun home(): ActionResult
+    fun lastTapNormalizedXY(): Pair<Float, Float>? = null
+    fun lastDiffHamming(): Int? = null
 }
 
 interface DeviceContextGateway {

@@ -58,6 +58,10 @@ class AccessibilityBridge @Inject constructor(
         private set
 
     @Volatile
+    var lastCapturedDHash: Long? = null
+        private set
+
+    @Volatile
     var lastUnavailableReason: PerceptionUnavailableReason = PerceptionUnavailableReason.NONE
         private set
 
@@ -206,10 +210,12 @@ class AccessibilityBridge @Inject constructor(
             _blockedBanner.value = HardBlockGuard.PAUSED_MESSAGE
             return HybridVisualCapture(screen = screen)
         }
+        val captureStartMs = System.currentTimeMillis()
         val bitmap = svc.takeRawScreenshotBitmap() ?: return HybridVisualCapture(screen = screen)
+        val captureMs = (System.currentTimeMillis() - captureStartMs).coerceAtLeast(1L)
         var workBitmap: android.graphics.Bitmap? = null
         return try {
-            // Mandatory local password blackout BEFORE downscaling, OCR, or SoM encoding.
+            // Mandatory local password blackout BEFORE dHash, downscaling, OCR, or SoM encoding.
             somRenderer.redactPasswordRegionsInPlace(bitmap, screen.passwordBounds)
             val srcW = bitmap.width.coerceAtLeast(1)
             val scale = if (srcW > SomRenderer.TARGET_WIDTH_PX) {
@@ -224,11 +230,15 @@ class AccessibilityBridge @Inject constructor(
             } else {
                 bitmap
             }
+            val frameHash = runCatching { ScreenDiffGuard.computeDHash(ocrBitmap) }.getOrNull()
+            lastCapturedDHash = frameHash
+            val ocrStartMs = System.currentTimeMillis()
             val enrichedScreen = if (shouldRunOcr) {
                 ocrLabelEnricher.enrichFromBitmap(screen, ocrBitmap, coordScale = scale)
             } else {
                 screen
             }
+            val ocrMs = if (shouldRunOcr) (System.currentTimeMillis() - ocrStartMs).coerceAtLeast(1L) else 0L
             if (enrichedScreen !== screen) {
                 lastPrunedScreen = enrichedScreen
             }
@@ -241,13 +251,58 @@ class AccessibilityBridge @Inject constructor(
                 screen = enrichedScreen,
                 somJpegBytes = somBytes,
                 ocrEnriched = enrichedScreen.ocrEnrichedCount > screen.ocrEnrichedCount,
+                captureMs = captureMs,
+                ocrMs = ocrMs,
+                dHash = frameHash,
             )
         } catch (_: Throwable) {
-            HybridVisualCapture(screen = screen)
+            HybridVisualCapture(screen = screen, captureMs = captureMs)
         } finally {
             workBitmap?.recycle()
             bitmap.recycle()
         }
+    }
+
+    override suspend fun captureDHash(): Long? {
+        val svc = service ?: return null
+        val pkg = svc.rootInActiveWindow?.packageName?.toString().orEmpty()
+        val signals = svc.rootInActiveWindow?.let(::collectQuickSignals).orEmpty()
+        if (hardBlockGuard.evaluate(
+                packageName = pkg,
+                screenSignals = signals,
+                userBlockedPackages = configSource.currentConfig().protectedAppPackages,
+            ).isBlocked
+        ) {
+            return null
+        }
+        val bitmap = svc.takeRawScreenshotBitmap() ?: return null
+        return try {
+            lastPrunedScreen?.passwordBounds?.let { somRenderer.redactPasswordRegionsInPlace(bitmap, it) }
+            val hash = ScreenDiffGuard.computeDHash(bitmap)
+            lastCapturedDHash = hash
+            hash
+        } catch (_: Throwable) {
+            null
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    override suspend fun awaitVisualStability(maxWaitMs: Long, debounceMs: Long): Long? {
+        awaitUiTransition(maxWaitMs = debounceMs.coerceAtMost(maxWaitMs), minWaitMs = debounceMs.coerceAtMost(120L))
+        var prevHash = captureDHash() ?: return null
+        var elapsed = debounceMs
+        val stepDelay = 250L
+        while (elapsed < maxWaitMs) {
+            kotlinx.coroutines.delay(stepDelay)
+            elapsed += stepDelay
+            val nextHash = captureDHash() ?: return prevHash
+            if (ScreenDiffGuard.isSameVisualFrame(prevHash, nextHash)) {
+                return nextHash
+            }
+            prevHash = nextHash
+        }
+        return prevHash
     }
 
     private fun resolveAppLabel(svc: MimoreAccessibilityService, packageName: String): String {
@@ -278,11 +333,19 @@ class AccessibilityBridge @Inject constructor(
         return findFirstScrollable(root)
     }
 
-    suspend fun dispatchTapGesture(x: Float, y: Float): Boolean {
+    suspend fun dispatchTapGesture(x: Float, y: Float, durationMs: Long = 70L): Boolean {
         val svc = service ?: return false
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         return dispatchGesture(svc, GestureDescription.Builder().addStroke(stroke).build())
+    }
+
+    fun copyToClipboard(text: String) {
+        val svc = service ?: return
+        runCatching {
+            val cm = svc.getSystemService(android.content.ClipboardManager::class.java)
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("mimore_input", text))
+        }
     }
 
     suspend fun dispatchSwipeGesture(

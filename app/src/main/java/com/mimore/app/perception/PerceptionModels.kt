@@ -111,6 +111,7 @@ data class PrunedUiNode(
     val enabled: Boolean = true,
     val selected: Boolean = false,
     val ocrLabel: String? = null,
+    val isVirtualOcr: Boolean = false,
     val semanticRole: String = UiSemanticRole.UNKNOWN.wireValue,
 )
 
@@ -122,6 +123,7 @@ data class NodeTarget(
     val contentDescription: String?,
     val className: String,
     val semanticRole: UiSemanticRole = UiSemanticRole.UNKNOWN,
+    val isVirtualOcr: Boolean = false,
 )
 
 data class PrunedScreen(

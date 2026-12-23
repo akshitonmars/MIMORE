@@ -386,19 +386,51 @@ class UiTreePruner @Inject constructor(
         screen: PrunedScreen,
         ocrByNodeId: Map<Int, String>,
         sparseOcrLines: List<String> = emptyList(),
+        virtualOcrNodes: List<OcrTextElement> = emptyList(),
         maxChars: Int = DEFAULT_MAX_CHARS,
     ): PrunedScreen {
-        if (ocrByNodeId.isEmpty() && sparseOcrLines.isEmpty()) return screen
+        if (ocrByNodeId.isEmpty() && sparseOcrLines.isEmpty() && virtualOcrNodes.isEmpty()) return screen
         val updatedNodes = screen.nodes.map { node ->
             val ocr = ocrByNodeId[node.nodeId]?.takeIf { it.isNotBlank() }
             if (ocr != null) node.copy(ocrLabel = ocr) else node
-        }
+        }.toMutableList()
         val updatedTargets = screen.nodeTargets.toMutableMap()
         ocrByNodeId.forEach { (nodeId, ocr) ->
             val existing = updatedTargets[nodeId] ?: return@forEach
             if (existing.rawText.isNullOrBlank() && existing.contentDescription.isNullOrBlank()) {
                 updatedTargets[nodeId] = existing.copy(contentDescription = ocr)
             }
+        }
+
+        // Synthesize [OCR_VIRTUAL] nodes for Blinkit/Flutter/Canvas/WebView screens
+        // or OCR text blocks that don't overlap any XML node.
+        var nextId = (updatedNodes.maxOfOrNull { it.nodeId } ?: 0) + 1
+        var virtualCount = 0
+        for (el in virtualOcrNodes) {
+            if (!el.bounds.isValidArea || el.text.isBlank()) continue
+            val nodeId = nextId++
+            val vNode = PrunedUiNode(
+                nodeId = nodeId,
+                cls = "OcrText",
+                text = el.text,
+                bounds = el.bounds.toCompactString(),
+                clickable = true,
+                enabled = true,
+                isVirtualOcr = true,
+                semanticRole = UiSemanticRole.UNKNOWN.wireValue,
+            )
+            updatedNodes += vNode
+            updatedTargets[nodeId] = NodeTarget(
+                nodeId = nodeId,
+                bounds = el.bounds,
+                viewIdResourceName = null,
+                rawText = el.text,
+                contentDescription = el.text,
+                className = "OcrText",
+                semanticRole = UiSemanticRole.UNKNOWN,
+                isVirtualOcr = true,
+            )
+            virtualCount++
         }
 
         val header = buildString {
@@ -425,25 +457,28 @@ class UiTreePruner @Inject constructor(
                 selected = node.selected,
                 checkable = false,
                 checked = false,
+                isVirtualOcr = node.isVirtualOcr,
             )
             val line = formatCompactLine(node, flags, role)
             if (builder.length + line.length + 1 <= maxChars) {
                 builder.append('\n').append(line)
             }
         }
-        if (sparseOcrLines.isNotEmpty()) {
+        if (sparseOcrLines.isNotEmpty() && virtualCount == 0) {
             val ocrBlock = "\nOCR_TEXT:\n" + sparseOcrLines.joinToString("\n") { "- $it" }
             if (builder.length + ocrBlock.length <= maxChars) {
                 builder.append(ocrBlock)
             }
         }
         val combined = builder.toString()
+        val totalClickables = updatedNodes.count { it.clickable && it.enabled }
         return screen.copy(
             nodes = updatedNodes,
             nodeTargets = updatedTargets,
             compactText = combined,
+            clickableCount = totalClickables,
             estimatedTokens = (combined.length + 3) / 4,
-            ocrEnrichedCount = ocrByNodeId.size + sparseOcrLines.size,
+            ocrEnrichedCount = ocrByNodeId.size + virtualCount + if (virtualCount == 0) sparseOcrLines.size else 0,
         )
     }
 
@@ -474,7 +509,9 @@ class UiTreePruner @Inject constructor(
         selected: Boolean,
         checkable: Boolean,
         checked: Boolean,
+        isVirtualOcr: Boolean = false,
     ): String = buildList {
+        if (isVirtualOcr) add("OCR_VIRTUAL")
         if (clickable) add("CLICKABLE")
         if (parentClickable) add("PARENT_CLICKABLE")
         if (editable) add("EDITABLE")

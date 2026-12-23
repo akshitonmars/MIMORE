@@ -97,10 +97,15 @@ class SomRenderer @Inject constructor() {
                 textAlign = Paint.Align.CENTER
             }
 
+            val virtualBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(180, 0xD9, 0x4E, 0x3B)
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+            }
             val textBounds = Rect()
             var markedCount = 0
             for (node in screen.nodes) {
-                if (!node.clickable && !node.editable && !node.parentClickable) continue
+                if (!node.clickable && !node.editable && !node.parentClickable && !node.isVirtualOcr) continue
                 val rawBounds = screen.nodeTargets[node.nodeId]?.bounds ?: continue
                 if (!rawBounds.isValidArea) continue
 
@@ -109,7 +114,7 @@ class SomRenderer @Inject constructor() {
                 val right = (rawBounds.right * scale).coerceIn(left + 1f, dstW.toFloat())
                 val bottom = (rawBounds.bottom * scale).coerceIn(top + 1f, dstH.toFloat())
 
-                canvas.drawRect(left, top, right, bottom, boxPaint)
+                canvas.drawRect(left, top, right, bottom, if (node.isVirtualOcr) virtualBoxPaint else boxPaint)
 
                 val label = node.nodeId.toString()
                 textPaint.getTextBounds(label, 0, label.length, textBounds)

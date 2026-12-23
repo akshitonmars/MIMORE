@@ -201,31 +201,90 @@ export function getProviderConfigs(env = process.env) {
 }
 
 /**
- * Optional OmniParser v2 adapter stub. No-op when OMNIPARSER_URL is unset.
+ * Optional OmniParser v2 adapter (YOLOv9-E icon_detect + Florence-2 icon_caption).
+ * Strictly zero-latency no-op when OMNIPARSER_URL is unset.
  */
-export async function mergeOmniParserDetections(prunedScreenText, screenshotBase64, { env = process.env, fetchImpl = fetch } = {}) {
+export async function mergeOmniParserDetections(
+  prunedScreenText,
+  screenshotBase64,
+  { env = process.env, fetchImpl = fetch, clickableCount = 0, isLoopRecovery = false } = {},
+) {
   const parserUrl = String(env.OMNIPARSER_URL || '').trim().replace(/\/+$/, '');
   if (!parserUrl || !screenshotBase64) return prunedScreenText;
+  // Only invoke OmniParser v2 when XML clickable coverage is low or recovering from a loop.
+  if (clickableCount >= 6 && !isLoopRecovery) return prunedScreenText;
+  const apiKey = String(env.OMNIPARSER_API_KEY || '').trim();
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
   try {
     const resp = await fetchImpl(`${parserUrl}/parse`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(2500),
+      headers,
+      signal: AbortSignal.timeout(2000),
       body: JSON.stringify({ image_base64: screenshotBase64 }),
     });
     if (!resp.ok) return prunedScreenText;
     const data = await resp.json();
-    const icons = Array.isArray(data?.elements) ? data.elements.slice(0, 15) : [];
+    const icons = Array.isArray(data?.elements) ? data.elements : [];
     if (icons.length === 0) return prunedScreenText;
-    const lines = icons.map((el, idx) => {
+
+    const xmlBoxes = extractNormalizedXmlBoxes(prunedScreenText);
+    const merged = [];
+    for (const el of icons) {
+      if (merged.length >= 15) break;
+      const bbox = normalizeOmniBox(el.bbox);
+      if (!bbox) continue;
+      // Skip icons that already overlap an existing XML node (IoU >= 0.4).
+      if (xmlBoxes.some((xb) => computeBoxIoU(bbox, xb) >= 0.4)) continue;
       const label = String(el.caption || el.content || 'icon').trim().slice(0, 40);
-      const bbox = Array.isArray(el.bbox) ? el.bbox.join(',') : '';
-      return `[OMNI#${idx + 1}] "${label}" ${bbox}`;
-    });
-    return `${prunedScreenText}\nOMNIPARSER_ICONS:\n${lines.join('\n')}`;
+      const cx = Math.round(((bbox[0] + bbox[2]) / 2) * 1000);
+      const cy = Math.round(((bbox[1] + bbox[3]) / 2) * 1000);
+      merged.push(`[CV_ICON] "${label}" (x=${cx},y=${cy})`);
+    }
+    if (merged.length === 0) return prunedScreenText;
+    return `${prunedScreenText}\nOMNIPARSER_ICONS:\n${merged.join('\n')}`;
   } catch {
     return prunedScreenText;
   }
+}
+
+function extractNormalizedXmlBoxes(prunedScreenText) {
+  const text = String(prunedScreenText || '');
+  const sizeMatch = /SCREEN_SIZE=(\d+)x(\d+)/.exec(text);
+  const screenW = sizeMatch ? Math.max(1, Number(sizeMatch[1])) : 1080;
+  const screenH = sizeMatch ? Math.max(1, Number(sizeMatch[2])) : 2400;
+  const boxes = [];
+  const boxRegex = /\[(\d+),(\d+),(\d+),(\d+)\]/g;
+  let m;
+  while ((m = boxRegex.exec(text)) !== null) {
+    const l = Number(m[1]) / screenW;
+    const t = Number(m[2]) / screenH;
+    const r = Number(m[3]) / screenW;
+    const b = Number(m[4]) / screenH;
+    if (r > l && b > t) boxes.push([l, t, r, b]);
+  }
+  return boxes;
+}
+
+function normalizeOmniBox(bbox) {
+  if (!Array.isArray(bbox) || bbox.length !== 4) return null;
+  const nums = bbox.map(Number);
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  const [x1, y1, x2, y2] = nums.some((n) => n > 1.01) ? nums.map((n) => n / 1000) : nums;
+  if (x2 <= x1 || y2 <= y1) return null;
+  return [x1, y1, x2, y2];
+}
+
+function computeBoxIoU(a, b) {
+  const interW = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
+  const interH = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  const inter = interW * interH;
+  if (inter <= 0) return 0;
+  const areaA = Math.max(0, a[2] - a[0]) * Math.max(0, a[3] - a[1]);
+  const areaB = Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+  const union = areaA + areaB - inter;
+  return union > 0 ? inter / union : 0;
 }
 
 /**
@@ -801,12 +860,17 @@ export async function executeWithOrchestration(payload, opts = {}) {
       ? payload.screenshotBase64
       : null;
 
-  const enrichedPayload = screenshot && (opts.env || process.env).OMNIPARSER_URL
+  const isSomVision = String(payload.perception_mode || '').toUpperCase() === 'SOM_VISION' || Boolean(screenshot);
+  const clickableMatches = String(payload.prunedScreenText || '').match(/\[[^\]]*CLICKABLE[^\]]*\]/g);
+  const clickableCount = clickableMatches ? clickableMatches.length : 0;
+  const enrichedPayload = screenshot && isSomVision && (opts.env || process.env).OMNIPARSER_URL
     ? {
         ...payload,
         prunedScreenText: await mergeOmniParserDetections(payload.prunedScreenText, screenshot, {
           env: opts.env || process.env,
           fetchImpl: opts.fetchImpl || fetch,
+          clickableCount,
+          isLoopRecovery: Boolean(payload.isLoopRecovery),
         }),
       }
     : payload;

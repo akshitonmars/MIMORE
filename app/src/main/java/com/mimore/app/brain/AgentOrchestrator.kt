@@ -1,6 +1,8 @@
 package com.mimore.app.brain
 
 import com.mimore.app.data.prefs.BackendConfigSource
+import com.mimore.app.debug.TraceRecorder
+import com.mimore.app.debug.VisualTraceStep
 import com.mimore.app.intelligence.fastpath.DeterministicFastPathEngine
 import com.mimore.app.intelligence.fastpath.FastPathDecision
 import com.mimore.app.intelligence.learning.LearningEngine
@@ -67,6 +69,7 @@ class AgentOrchestrator @Inject constructor(
     private val perceptionModeDecider: PerceptionModeDecider = PerceptionModeDecider(),
     private val macroCache: MacroCache? = null,
     private val runTelemetryCollector: RunTelemetryCollector? = null,
+    private val traceRecorder: TraceRecorder? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val learningScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -165,6 +168,10 @@ class AgentOrchestrator @Inject constructor(
         postActionVerifyMs: Long = POST_ACTION_VERIFY_DELAY_MS,
     ) {
         val taskId = taskLogSink.startTask(goal)
+        val saveVisualTrace = configSource.currentConfig().saveVisualTraceHtml
+        if (saveVisualTrace) {
+            traceRecorder?.startTask(taskId)
+        }
         val runStartedMs = System.currentTimeMillis()
         val stepDurationsMs = mutableListOf<Long>()
         val debugSteps = mutableListOf<StepDebugTrace>()
@@ -663,6 +670,12 @@ class AgentOrchestrator @Inject constructor(
                 var decision: AgentDecision
                 var providerUsed: String
                 var latestModelRequest: ModelRequest? = null
+                var stepSomBytes: ByteArray? = null
+                var stepCaptureMs = 0L
+                var stepOcrMs = 0L
+                var stepNetworkMs = 0L
+                var stepDHashBefore: Long? = null
+                var stepModeLabel = "XML_ONLY"
                 var stepDebugEntry = StepDebugTrace(
                     step = step,
                     packageName = screen.packageName,
@@ -717,11 +730,16 @@ class AgentOrchestrator @Inject constructor(
                     )
                     screen = visualCapture.screen
                     lastScreen = screen
+                    stepCaptureMs = visualCapture.captureMs
+                    stepOcrMs = visualCapture.ocrMs
+                    stepDHashBefore = visualCapture.dHash
+                    stepModeLabel = perceptionMode.wireValue
                     val screenshotBytes = if (perceptionMode == PerceptionMode.SOM_VISION) {
                         visualCapture.somJpegBytes
                     } else {
                         null
                     }
+                    stepSomBytes = if (saveVisualTrace) (visualCapture.somJpegBytes ?: screenshotBytes) else null
                     val inferStartedMs = System.currentTimeMillis()
 
                     updateState(
@@ -794,6 +812,7 @@ class AgentOrchestrator @Inject constructor(
 
                     val routedResult = inferenceGateway.routeAndInfer(request)
                     val measuredStepMs = (System.currentTimeMillis() - inferStartedMs).coerceAtLeast(1L)
+                    stepNetworkMs = measuredStepMs
                     stepDurationsMs += measuredStepMs
                     if (routedResult.isFailure) {
                         val errMsg = routedResult.exceptionOrNull()?.message ?: "Backend request failed"
@@ -1087,6 +1106,7 @@ class AgentOrchestrator @Inject constructor(
                     ),
                 )
 
+                val execStartedMs = System.currentTimeMillis()
                 val execution = executeDecision(
                     decision = decision,
                     goal = goal,
@@ -1094,6 +1114,41 @@ class AgentOrchestrator @Inject constructor(
                     expectedScreenHash = screen.screenHash,
                     stepSettleMs = stepSettleMs,
                 )
+                val stepExecMs = (System.currentTimeMillis() - execStartedMs).coerceAtLeast(1L)
+                if (saveVisualTrace) {
+                    val tapCoords = if (decision.actionType == AgentActionType.TAP) {
+                        actionGateway.lastTapNormalizedXY() ?: if (decision.xPct != null && decision.yPct != null) {
+                            decision.xPct to decision.yPct
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                    val afterDHash = if (stepDHashBefore != null) perceptionGateway.captureDHash() else null
+                    val compactJson = """{"action":"${decision.action}","node_id":${decision.nodeId},"x_pct":${decision.xPct},"y_pct":${decision.yPct},"text":${decision.text?.let { "\"$it\"" } ?: "null"},"thought":"${decision.thought.replace("\"", "'")}"}"""
+                    traceRecorder?.recordStep(
+                        taskId = taskId,
+                        step = VisualTraceStep(
+                            step = step,
+                            packageName = screen.packageName,
+                            perceptionMode = stepModeLabel,
+                            somJpegBytes = stepSomBytes,
+                            tapXNorm = tapCoords?.first,
+                            tapYNorm = tapCoords?.second,
+                            dHashBefore = stepDHashBefore,
+                            dHashAfter = afterDHash,
+                            nodesCount = screen.nodes.size,
+                            ocrCount = screen.ocrEnrichedCount,
+                            rawModelJson = compactJson,
+                            actionSummary = execution.detail,
+                            captureMs = stepCaptureMs,
+                            ocrMs = stepOcrMs,
+                            networkMs = stepNetworkMs,
+                            execMs = stepExecMs,
+                        ),
+                    )
+                }
                 debugSteps += stepDebugEntry.copy(
                     actionSignature = ExecutionStateTracker.buildActionSignature(decision),
                     shortLabel = decision.shortLabel.ifBlank { buildFallbackStepLabel(decision, targetNode) },
@@ -1315,6 +1370,13 @@ class AgentOrchestrator @Inject constructor(
                 }
                 emitTelemetryOnce(fallbackOutcome)
             }
+            if (saveVisualTrace) {
+                learningScope.launch {
+                    runCatching { traceRecorder?.flushHtml(taskId, goal, runOutcome) }
+                }
+            } else {
+                traceRecorder?.discard(taskId)
+            }
             intelligenceRetriever.clearTaskCache(taskId)
         }
     }
@@ -1509,10 +1571,15 @@ class AgentOrchestrator @Inject constructor(
             delay(pollIntervalMs)
             elapsed += pollIntervalMs
             val state = perceptionGateway.captureScreen()
-            if (state is PerceptionState.Ready && state.screen.nodes.isNotEmpty()) {
+            if (state is PerceptionState.Blocked) {
                 return
             }
-            if (state is PerceptionState.Blocked) {
+            if (state is PerceptionState.Ready && state.screen.nodes.isNotEmpty() && !state.screen.isLoading) {
+                // Quick dHash visual stability settle if the screen is still animating.
+                perceptionGateway.awaitVisualStability(
+                    maxWaitMs = (1800L - elapsed).coerceAtLeast(300L),
+                    debounceMs = 250L,
+                )
                 return
             }
         }

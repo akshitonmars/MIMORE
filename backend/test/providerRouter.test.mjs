@@ -6,6 +6,7 @@ import {
   computeTaskMaxTokens,
   executeWithOrchestration,
   getProviderConfigs,
+  mergeOmniParserDetections,
   parseCloudflareCredentials,
   planIntentAndTier,
 } from '../api/v1/_lib/providerRouter.js';
@@ -1077,6 +1078,31 @@ test('routes XML_ONLY through groq 20b -> groq 120b -> gemini-3.5-flash-lite -> 
     'gemini-helium',
     'nvidia/nemotron-3.5-lightning-30b-a3b',
   ]);
+});
+
+test('OmniParser v2 merges non-overlapping CV_ICON entries and skips IoU >= 0.4 overlaps', async () => {
+  const xml = 'SCREEN_SIZE=1000x1000\n#1 Button [CLICKABLE] "Search" [100,100,300,200]';
+  // No-op when unset
+  assert.equal(await mergeOmniParserDetections(xml, 'ZmFrZQ==', { env: {} }), xml);
+
+  let authHeader = '';
+  const merged = await mergeOmniParserDetections(xml, 'ZmFrZQ==', {
+    env: { OMNIPARSER_URL: 'https://omni.local', OMNIPARSER_API_KEY: 'secret' },
+    clickableCount: 1,
+    fetchImpl: async (_url, init) => {
+      authHeader = init.headers.Authorization;
+      return jsonResponse(200, {
+        elements: [
+          { caption: 'Search duplicate', bbox: [0.1, 0.1, 0.3, 0.2] },
+          { caption: 'Close banner', bbox: [0.8, 0.05, 0.9, 0.15] },
+        ],
+      });
+    },
+  });
+
+  assert.equal(authHeader, 'Bearer secret');
+  assert.ok(!merged.includes('Search duplicate'));
+  assert.ok(merged.includes('[CV_ICON] "Close banner" (x=850,y=100)'));
 });
 
 test('normalizes new tap_xy / type_text schema and supports self-hosted GUI warm-up & fallback', async () => {

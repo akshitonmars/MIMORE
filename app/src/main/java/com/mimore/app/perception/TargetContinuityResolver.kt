@@ -65,6 +65,11 @@ object TargetContinuityResolver {
 
         val plannedNode = plannedScreen.nodes.firstOrNull { it.nodeId == plannedNodeId }
             ?: return TargetContinuityResult.Drifted("Planned target #$plannedNodeId missing; re-observing.")
+        // Virtual OCR nodes live in screen coordinates (not AccessibilityNodeInfo tree),
+        // so preserve them when the foreground app & dialog state haven't shifted.
+        if (plannedNode.isVirtualOcr) {
+            return TargetContinuityResult.Matched(plannedNodeId, remapped = false)
+        }
         val plannedBounds = parseBounds(plannedNode.bounds)
 
         // Direct fast check: same nodeId and exact identity + stable region

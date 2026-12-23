@@ -25,34 +25,119 @@ class ActionExecutor @Inject constructor(
     private val hardBlockGuard: HardBlockGuard,
     private val configSource: BackendConfigSource,
 ) : UiActionGateway {
+    @Volatile
+    var lastTapNormalizedXY: Pair<Float, Float>? = null
+        private set
+
+    @Volatile
+    var lastDiffHamming: Int? = null
+        private set
+
+    override fun lastTapNormalizedXY(): Pair<Float, Float>? = lastTapNormalizedXY
+
+    override fun lastDiffHamming(): Int? = lastDiffHamming
+
     override suspend fun tap(nodeId: Int, expectedScreenHash: String?): ActionResult {
         checkBlocked()?.let { return it }
+        val plannedScreen = accessibilityBridge.lastPrunedScreen
+        val preTarget = plannedScreen?.nodeTargets?.get(nodeId)
+        val (screenW, screenH) = accessibilityBridge.getScreenDimensions()
+
+        // Virtual OCR nodes bypass live AccessibilityNodeInfo lookup and tap center via gesture.
+        if (preTarget?.isVirtualOcr == true && preTarget.bounds.isValidArea) {
+            val cx = preTarget.bounds.centerX.toFloat()
+            val cy = preTarget.bounds.centerY.toFloat()
+            lastTapNormalizedXY = (cx / screenW.coerceAtLeast(1)) to (cy / screenH.coerceAtLeast(1))
+            val beforeHash = accessibilityBridge.captureDHash()
+            val tapped = accessibilityBridge.dispatchTapGesture(cx, cy, durationMs = 70L)
+            if (!tapped) {
+                return ActionResult.Failed("Virtual OCR gesture tap failed for #$nodeId")
+            }
+            if (beforeHash != null) {
+                delay(400)
+                val afterHash = accessibilityBridge.captureDHash()
+                if (afterHash != null) {
+                    val dist = ScreenDiffGuard.hammingDistance(beforeHash, afterHash)
+                    lastDiffHamming = dist
+                    if (ScreenDiffGuard.isSameVisualFrame(beforeHash, afterHash)) {
+                        // Tiny offset gesture retry for edge-sensitive Flutter/Canvas buttons
+                        accessibilityBridge.dispatchTapGesture(cx + 6f, cy + 4f, durationMs = 70L)
+                    }
+                }
+            }
+            return ActionResult.Success("Gesture-tapped virtual OCR node #$nodeId")
+        }
+
         val resolvedId = when (val check = validateAndResolveTarget(expectedScreenHash, nodeId)) {
             is TargetResolution.Ready -> check.nodeId ?: nodeId
             is TargetResolution.Abort -> return check.result
         }
 
+        val preHash = accessibilityBridge.lastPrunedScreen?.screenHash
         val target = accessibilityBridge.lastPrunedScreen?.nodeTargets?.get(resolvedId)
         val liveNode = accessibilityBridge.getLiveNode(resolvedId)
-
-        if (liveNode != null) {
-            val clicked = performClickOrAncestor(liveNode)
-            if (clicked) {
-                return ActionResult.Success("Tapped node #$resolvedId")
-            }
+        val beforeDHash = accessibilityBridge.lastCapturedDHash ?: if (plannedScreen?.isEmptyOrUnclickable == true) {
+            accessibilityBridge.captureDHash()
+        } else {
+            null
         }
 
         if (target != null && target.bounds.isValidArea) {
-            val tapped = accessibilityBridge.dispatchTapGesture(
-                target.bounds.centerX.toFloat(),
-                target.bounds.centerY.toFloat(),
-            )
-            if (tapped) {
-                return ActionResult.Success("Gesture-tapped node #$resolvedId")
+            lastTapNormalizedXY = (target.bounds.centerX.toFloat() / screenW.coerceAtLeast(1)) to
+                (target.bounds.centerY.toFloat() / screenH.coerceAtLeast(1))
+        }
+
+        // Click Fallback Cascade:
+        // 1) ACTION_CLICK on node
+        // 2) Walk up to 3 parent levels for clickable ancestor
+        // 3) 70ms dispatchGesture() at center of boundsInScreen (+ offset retry if dHash unchanged)
+        var actionLabel = ""
+        if (liveNode != null) {
+            if (liveNode.isClickable && liveNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                actionLabel = "Tapped node #$resolvedId"
+            } else if (performClickAncestor(liveNode, maxHops = 3)) {
+                actionLabel = "Tapped ancestor of node #$resolvedId"
             }
         }
 
-        return ActionResult.Failed("Node #$resolvedId not found or could not be tapped")
+        if (actionLabel.isEmpty() && target != null && target.bounds.isValidArea) {
+            val tapped = accessibilityBridge.dispatchTapGesture(
+                target.bounds.centerX.toFloat(),
+                target.bounds.centerY.toFloat(),
+                durationMs = 70L,
+            )
+            if (tapped) {
+                actionLabel = "Gesture-tapped node #$resolvedId"
+            }
+        }
+
+        if (actionLabel.isEmpty()) {
+            return ActionResult.Failed("Node #$resolvedId not found or could not be tapped")
+        }
+
+        // Instant local post-tap verification when XML did not immediately change
+        if (beforeDHash != null && target != null && target.bounds.isValidArea) {
+            delay(400)
+            val freshXmlHash = (accessibilityBridge.captureScreen() as? PerceptionState.Ready)?.screen?.screenHash
+            if (freshXmlHash == preHash) {
+                val afterDHash = accessibilityBridge.captureDHash()
+                if (afterDHash != null) {
+                    val dist = ScreenDiffGuard.hammingDistance(beforeDHash, afterDHash)
+                    lastDiffHamming = dist
+                    if (ScreenDiffGuard.isSameVisualFrame(beforeDHash, afterDHash)) {
+                        val cx = target.bounds.centerX.toFloat()
+                        val cy = target.bounds.centerY.toFloat()
+                        val retried = accessibilityBridge.dispatchTapGesture(cx, cy, durationMs = 70L)
+                            || accessibilityBridge.dispatchTapGesture(cx + 6f, cy + 4f, durationMs = 70L)
+                        if (retried) {
+                            return ActionResult.Success("$actionLabel (local gesture fallback)")
+                        }
+                    }
+                }
+            }
+        }
+
+        return ActionResult.Success(actionLabel)
     }
 
     override suspend fun tapNormalizedCoordinates(
@@ -68,7 +153,8 @@ class ActionExecutor @Inject constructor(
         val (width, height) = accessibilityBridge.getScreenDimensions()
         val x = (xPct.coerceIn(0.02f, 0.98f) * width)
         val y = (yPct.coerceIn(0.02f, 0.98f) * height)
-        val tapped = accessibilityBridge.dispatchTapGesture(x, y)
+        lastTapNormalizedXY = xPct.coerceIn(0.02f, 0.98f) to yPct.coerceIn(0.02f, 0.98f)
+        val tapped = accessibilityBridge.dispatchTapGesture(x, y, durationMs = 70L)
         return if (tapped) {
             ActionResult.Success("Tapped coordinates (${(xPct * 100).toInt()}%, ${(yPct * 100).toInt()}%)")
         } else {
@@ -123,13 +209,27 @@ class ActionExecutor @Inject constructor(
             return ActionResult.Failed("Selected input target is not an enabled editable field")
         }
 
+        // 2-Stage Type Cascade:
+        // Stage 1: ACTION_SET_TEXT, verify node.text actually populated.
+        // Stage 2: If still blank (stubborn WebView/React Native input), Clipboard + ACTION_PASTE.
         editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         val setOk = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (!setOk) {
-            return ActionResult.Failed("Failed to type text into selected input #$resolvedId")
+        delay(80)
+        editableNode.refresh()
+        val currentText = editableNode.text?.toString().orEmpty()
+        val needsPasteFallback = !setOk || (text.isNotBlank() && currentText.isBlank())
+        var usedPasteFallback = false
+        if (needsPasteFallback) {
+            accessibilityBridge.copyToClipboard(text)
+            editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val pasted = editableNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            if (!pasted && !setOk) {
+                return ActionResult.Failed("Failed to type or paste text into selected input #$resolvedId")
+            }
+            usedPasteFallback = pasted
         }
 
         if (submit) {
@@ -142,8 +242,9 @@ class ActionExecutor @Inject constructor(
             }
         }
 
+        val suffix = if (usedPasteFallback) " (paste fallback)" else ""
         return ActionResult.Success(
-            if (submit) "Typed into selected input and submitted" else "Typed into selected input #$resolvedId",
+            if (submit) "Typed into selected input and submitted$suffix" else "Typed into selected input #$resolvedId$suffix",
         )
     }
 
@@ -258,15 +359,25 @@ class ActionExecutor @Inject constructor(
         }
     }
 
-    private fun performClickOrAncestor(node: AccessibilityNodeInfo): Boolean {
-        var current: AccessibilityNodeInfo? = node
+    private fun performClickAncestor(node: AccessibilityNodeInfo, maxHops: Int = 3): Boolean {
+        var current: AccessibilityNodeInfo? = node.parent
         var hops = 0
-        while (current != null && hops < 5) {
+        while (current != null && hops < maxHops) {
             if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 return true
             }
             current = current.parent
             hops++
+        }
+        return false
+    }
+
+    private fun performClickOrAncestor(node: AccessibilityNodeInfo): Boolean {
+        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        if (performClickAncestor(node, maxHops = 3)) {
+            return true
         }
         return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }

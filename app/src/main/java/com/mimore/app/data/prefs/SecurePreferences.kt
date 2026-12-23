@@ -164,6 +164,7 @@ data class AppPreferencesState(
     val clientAccessToken: String = "",
     val useLocalEdgeStub: Boolean = false,
     val allowLibraryCapture: Boolean = true,
+    val saveVisualTraceHtml: Boolean = false,
     val allowCaptureComparisons: Boolean = true,
     val allowCaptureFacts: Boolean = true,
     val askBeforeSavingToLibrary: Boolean = false,
@@ -480,6 +481,7 @@ class SecurePreferences @Inject constructor(
             clientAccessToken = prefs.getString(KEY_CLIENT_TOKEN, "") ?: "",
             useLocalEdgeStub = prefs.getBoolean(KEY_USE_LOCAL_STUB, false),
             allowLibraryCapture = prefs.getBoolean(KEY_ALLOW_LIBRARY_CAPTURE, true),
+            saveVisualTraceHtml = prefs.getBoolean(KEY_SAVE_VISUAL_TRACE_HTML, false),
             allowCaptureComparisons = prefs.getBoolean(KEY_ALLOW_CAPTURE_COMPARISONS, true),
             allowCaptureFacts = prefs.getBoolean(KEY_ALLOW_CAPTURE_FACTS, true),
             askBeforeSavingToLibrary = prefs.getBoolean(KEY_ASK_BEFORE_LIBRARY_SAVE, false),
@@ -543,6 +545,7 @@ class SecurePreferences @Inject constructor(
             .putString(KEY_CLIENT_TOKEN, config.clientAccessToken.trim())
             .putBoolean(KEY_USE_LOCAL_STUB, config.useLocalEdgeStub)
             .putBoolean(KEY_ALLOW_LIBRARY_CAPTURE, config.allowLibraryCapture)
+            .putBoolean(KEY_SAVE_VISUAL_TRACE_HTML, config.saveVisualTraceHtml)
             .putBoolean(KEY_ALLOW_CAPTURE_COMPARISONS, config.allowCaptureComparisons)
             .putBoolean(KEY_ALLOW_CAPTURE_FACTS, config.allowCaptureFacts)
             .putBoolean(KEY_ASK_BEFORE_LIBRARY_SAVE, config.askBeforeSavingToLibrary)
@@ -596,6 +599,7 @@ class SecurePreferences @Inject constructor(
         private const val KEY_CLIENT_TOKEN = "client_access_token"
         private const val KEY_USE_LOCAL_STUB = "use_local_edge_stub"
         private const val KEY_ALLOW_LIBRARY_CAPTURE = "allow_library_capture"
+        private const val KEY_SAVE_VISUAL_TRACE_HTML = "save_visual_trace_html"
         private const val KEY_ALLOW_CAPTURE_COMPARISONS = "allow_capture_comparisons"
         private const val KEY_ALLOW_CAPTURE_FACTS = "allow_capture_facts"
         private const val KEY_ASK_BEFORE_LIBRARY_SAVE = "ask_before_library_save"

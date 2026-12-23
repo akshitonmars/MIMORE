@@ -102,9 +102,27 @@ class OcrLabelEnricher @Inject constructor(
             }
         }
 
-        val isSparse = screen.isEmptyOrUnclickable ||
+        val isSparse = screen.clickableCount < 3 ||
+            screen.nodes.isEmpty() ||
             screen.nodes.count { !it.text.isNullOrBlank() || !it.desc.isNullOrBlank() } < 3
-        val sparseLines = if (isSparse) {
+
+        // Synthesize [OCR_VIRTUAL] nodes whenever XML clickables < 3 (e.g. Blinkit nodes=0, ocr=8)
+        // OR when an OCR element does not overlap any existing XML node.
+        val virtualNodes = mutableListOf<OcrTextElement>()
+        val existingBounds = screen.nodes.mapNotNull { screen.nodeTargets[it.nodeId]?.bounds }
+        if (isSparse || sanitized.size > usedIndices.size) {
+            for (idx in sanitized.indices) {
+                if (idx in usedIndices) continue
+                val el = sanitized[idx]
+                val overlapsAnyXml = existingBounds.any { intersects(el.bounds, it) }
+                if (isSparse || !overlapsAnyXml) {
+                    virtualNodes += el
+                    if (virtualNodes.size >= MAX_VIRTUAL_OCR_NODES) break
+                }
+            }
+        }
+
+        val sparseLines = if (isSparse && virtualNodes.isEmpty()) {
             sanitized.filterIndexed { idx, _ -> idx !in usedIndices }
                 .map { it.text }
                 .distinct()
@@ -117,7 +135,12 @@ class OcrLabelEnricher @Inject constructor(
             screen = screen,
             ocrByNodeId = ocrByNodeId,
             sparseOcrLines = sparseLines,
+            virtualOcrNodes = virtualNodes,
         )
+    }
+
+    companion object {
+        private const val MAX_VIRTUAL_OCR_NODES = 24
     }
 
     private suspend fun extractElements(bitmap: Bitmap, coordScale: Float = 1f): List<OcrTextElement> {

@@ -933,6 +933,15 @@ fun SettingsScreen(
                                 onClearCachedShortcuts { msg -> showAboutNote = msg }
                             },
                         )
+                        SettingsHairline()
+                        SettingsEditorialToggleRow(
+                            title = "Save visual trace (HTML)",
+                            subtitle = "Exports SoM frames, red tap crosshairs & dHash diffs to Downloads.",
+                            checked = preferences.saveVisualTraceHtml,
+                            onCheckedChange = { enabled ->
+                                onUpdatePreferences { it.copy(saveVisualTraceHtml = enabled) }
+                            },
+                        )
                     }
                 }
             }
