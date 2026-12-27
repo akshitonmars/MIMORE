@@ -22,7 +22,7 @@ object MimoreAuthMailer {
 
     suspend fun sendVerificationEmail(
         user: FirebaseUser,
-        fallbackToFirebase: Boolean = true,
+        fallbackToFirebase: Boolean = false,
         endpoint: String = DEFAULT_ENDPOINT,
     ): VerifyEmailResult = withContext(Dispatchers.IO) {
         val email = user.email

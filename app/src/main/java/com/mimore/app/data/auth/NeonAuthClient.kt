@@ -150,13 +150,11 @@ class NeonAuthClient @Inject constructor(
                 val verifyEndpoint = if (baseUrl.isNotEmpty()) "$baseUrl/api/send-verify" else MimoreAuthMailer.DEFAULT_ENDPOINT
                 val mailResult = MimoreAuthMailer.sendVerificationEmail(
                     user = user,
-                    fallbackToFirebase = true,
+                    fallbackToFirebase = false,
                     endpoint = verifyEndpoint,
                 )
-                if (BuildConfig.DEBUG) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, mailResult.debugMessage, Toast.LENGTH_LONG).show()
-                    }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, mailResult.debugMessage, Toast.LENGTH_LONG).show()
                 }
                 firebaseAuth.signOut()
                 securePreferences.clearAuthSession()
