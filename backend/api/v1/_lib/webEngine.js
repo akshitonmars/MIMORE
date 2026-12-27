@@ -543,7 +543,7 @@ async function synthesizeAnswerWithGroq(query, sources, env) {
           messages: [
             {
               role: 'system',
-              content: 'Answer strictly from the provided search snippets in 1 to 3 crisp, neutral, TTS-friendly sentences. No markdown.',
+              content: 'Use the provided search snippets when relevant to answer in 1 to 3 crisp, neutral, TTS-friendly sentences. If the snippets do not directly answer a general factual question, answer directly and accurately from general knowledge without mentioning snippets. No markdown.',
             },
             {
               role: 'user',
