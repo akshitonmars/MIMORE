@@ -748,34 +748,6 @@ fun WakeControlsCard(
             HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Offline voice pack", style = MaterialTheme.typography.titleSmall, color = p.primaryText)
-                Text(
-                    text = if (packsStatus.corePackReady) {
-                        "Silero VAD & Voice Match models installed (~16 MB)."
-                    } else {
-                        "Optional offline models (~16 MB). Built-in detection works without them."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.secondaryText,
-                )
-                if (packsStatus.isDownloading) {
-                    LinearProgressIndicator(
-                        progress = { packsStatus.progress },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = p.primaryText,
-                        trackColor = p.secondaryBackground,
-                    )
-                } else if (!packsStatus.corePackReady) {
-                    MimoreSecondaryButton(text = "Download pack", onClick = onDownloadPack)
-                }
-                if (packsStatus.statusMessage.isNotBlank()) {
-                    Text(packsStatus.statusMessage, style = MaterialTheme.typography.labelSmall, color = p.mutedText)
-                }
-            }
-
-            HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Extend Unlock", style = MaterialTheme.typography.titleSmall, color = p.primaryText)
                 Text(
                     text = "Use Android Trusted Places or Devices so voice commands run smoothly with earbuds.",

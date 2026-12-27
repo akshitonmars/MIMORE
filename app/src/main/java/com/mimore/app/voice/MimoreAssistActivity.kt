@@ -9,10 +9,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mimore.app.data.prefs.BackendConfigSource
 import com.mimore.app.ui.theme.MimoreTheme
+import com.mimore.app.ui.theme.ThemeMode
 import com.mimore.app.voice.ui.VoiceAssistantSheet
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -21,12 +26,16 @@ import javax.inject.Inject
  * Floating bottom-sheet Activity invoked via System Assistant shortcut,
  * Power-button / corner swipe, Bluetooth assist, or "Hey Mimore" wake word.
  * Supports displaying directly over the lock screen cleanly without PIN bypass.
+ * Always follows Mimore's in-app theme preference (Light / Dark / System).
  */
 @AndroidEntryPoint
 class MimoreAssistActivity : ComponentActivity() {
 
     @Inject
     lateinit var handoffController: LockScreenHandoffController
+
+    @Inject
+    lateinit var configSource: BackendConfigSource
 
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -37,11 +46,11 @@ class MimoreAssistActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(
+            statusBarStyle = SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,
                 android.graphics.Color.TRANSPARENT,
             ),
-            navigationBarStyle = SystemBarStyle.light(
+            navigationBarStyle = SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,
                 android.graphics.Color.TRANSPARENT,
             ),
@@ -51,7 +60,22 @@ class MimoreAssistActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            MimoreTheme {
+            val prefs by configSource.configFlow.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val resolvedDark = when (prefs.themeMode) {
+                ThemeMode.WARM_DARK -> true
+                ThemeMode.WARM_LIGHT -> false
+                ThemeMode.SYSTEM -> systemDark
+            }
+
+            SideEffect {
+                WindowInsetsControllerCompat(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !resolvedDark
+                    isAppearanceLightNavigationBars = !resolvedDark
+                }
+            }
+
+            MimoreTheme(themeMode = prefs.themeMode) {
                 val state by handoffController.overlayState.collectAsStateWithLifecycle()
 
                 LaunchedEffect(state) {
@@ -68,6 +92,7 @@ class MimoreAssistActivity : ComponentActivity() {
 
                 VoiceAssistantSheet(
                     state = state,
+                    voiceProfile = prefs.voiceProfile,
                     onSubmitText = handoffController::submitTypedCommand,
                     onRestartVoice = {
                         handoffController.startSession(

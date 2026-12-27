@@ -74,6 +74,7 @@ import com.mimore.app.data.auth.UserSession
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.prefs.SensitiveTapLevel
 import com.mimore.app.data.prefs.VoiceLanguageStyle
+import com.mimore.app.data.prefs.VoiceMatchStrictness
 import com.mimore.app.data.usage.MemoryStorageStats
 import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.data.usage.UsageSnapshot
@@ -179,6 +180,7 @@ fun SettingsScreen(
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var expandedTaskId by remember { mutableStateOf<Long?>(null) }
         var copiedNotice by remember { mutableStateOf<String?>(null) }
+        var draftBackendUrl by remember(preferences.backendBaseUrl) { mutableStateOf(preferences.backendBaseUrl) }
         val appVersionLabel = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
         ModalBottomSheet(
             onDismissRequest = { showDebugBenchmark = false },
@@ -199,7 +201,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Debug Benchmark",
+                        text = "Debug & Engine",
                         fontFamily = NewsreaderFontFamily,
                         fontSize = 22.sp,
                         color = p.primaryText,
@@ -240,47 +242,249 @@ fun SettingsScreen(
                         )
                     }
                 }
+
+                // SERVER Section (moved out of main Settings)
+                SettingsSectionHeader("SERVER")
+                SettingsCard {
+                    val (healthText, healthColor, healthBg) = when (backendHealth) {
+                        BackendHealthUi.Idle -> Triple("Check", p.secondaryText, p.secondaryBackground)
+                        BackendHealthUi.Checking -> Triple("Checking", p.accent, p.accentSubtle)
+                        is BackendHealthUi.Connected -> Triple("Online", p.success, p.success.copy(alpha = 0.14f))
+                        is BackendHealthUi.Error -> Triple("Offline", p.danger, p.danger.copy(alpha = 0.12f))
+                    }
+                    SettingsEditorialRow(
+                        title = "Server health",
+                        subtitle = when (backendHealth) {
+                            is BackendHealthUi.Connected -> "Connected · ${backendHealth.health.version.ifBlank { "live" }}"
+                            is BackendHealthUi.Error -> backendHealth.message
+                            else -> "Tap to verify /api/v1/health"
+                        },
+                        badgeText = healthText,
+                        badgeTextColor = healthColor,
+                        badgeBgColor = healthBg,
+                        onClick = onCheckBackendHealth,
+                    )
+                    SettingsHairline()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MimoreTextField(
+                            value = draftBackendUrl,
+                            onValueChange = { draftBackendUrl = it },
+                            label = "Backend base URL",
+                            placeholder = BuildConfig.MIMORE_BACKEND_URL,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                color = p.accentSubtle,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        val cleaned = draftBackendUrl.trim().trimEnd('/')
+                                        if (cleaned.isNotEmpty()) {
+                                            onUpdatePreferences { it.copy(backendBaseUrl = cleaned) }
+                                            copiedNotice = "Saved server URL"
+                                        }
+                                    },
+                            ) {
+                                Text(
+                                    text = "Save URL",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = p.accent,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                )
+                            }
+                            Surface(
+                                color = p.secondaryBackground,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        val defaultUrl = BuildConfig.MIMORE_BACKEND_URL.trim().trimEnd('/')
+                                        draftBackendUrl = defaultUrl
+                                        onUpdatePreferences { it.copy(backendBaseUrl = defaultUrl) }
+                                        copiedNotice = "Reset server URL to default"
+                                    },
+                            ) {
+                                Text(
+                                    text = "Reset default",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = p.secondaryText,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Env: ${if (preferences.backendBaseUrl.contains("localhost") || preferences.backendBaseUrl.contains("10.0.2.2")) "Local" else "Production"} · Endpoints: /api/v1/health, /api/v1/agent-step, /v1/voice/live-session",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.mutedText,
+                        )
+                    }
+                }
+
+                // ENGINE Section (moved out of main Settings)
+                SettingsSectionHeader("ENGINE")
+                SettingsCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Perception mode override",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = p.primaryText,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(p.secondaryBackground, RoundedCornerShape(14.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                null to "Auto",
+                                "XML_ONLY" to "XML_ONLY",
+                                "SOM_VISION" to "SOM_VISION",
+                            ).forEach { (value, label) ->
+                                val selected = forcedPerceptionMode == value
+                                Surface(
+                                    color = if (selected) p.elevatedSurface else Color.Transparent,
+                                    shape = RoundedCornerShape(11.dp),
+                                    border = if (selected) BorderStroke(0.8.dp, p.hairline) else null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onSetForcedPerceptionMode(value) },
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) p.accent else p.secondaryText,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    SettingsHairline()
+                    SettingsEditorialToggleRow(
+                        title = "Save visual trace (HTML)",
+                        subtitle = "Exports SoM frames, red tap crosshairs & dHash diffs to Downloads.",
+                        checked = preferences.saveVisualTraceHtml,
+                        onCheckedChange = { enabled ->
+                            onUpdatePreferences { it.copy(saveVisualTraceHtml = enabled) }
+                        },
+                    )
+                    SettingsHairline()
+                    SettingsEditorialRow(
+                        title = "Clear cached shortcuts",
+                        subtitle = "Reset saved macro replay steps.",
+                        onClick = {
+                            onClearCachedShortcuts { msg -> copiedNotice = msg }
+                        },
+                    )
+                }
+
+                // Developer Voice Tuning (moved out of decluttered Voice Settings)
+                SettingsSectionHeader("VOICE TUNING")
+                SettingsCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Wake sensitivity", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = p.primaryText)
+                            Text("${(preferences.wakeSensitivity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = p.secondaryText)
+                        }
+                        Slider(
+                            value = preferences.wakeSensitivity,
+                            onValueChange = { v -> onUpdatePreferences { it.copy(wakeSensitivity = v.coerceIn(0.30f, 0.90f)) } },
+                            valueRange = 0.30f..0.90f,
+                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Speech speed", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = p.primaryText)
+                            Text("${String.format("%.2f", preferences.speechRate)}x", style = MaterialTheme.typography.labelSmall, color = p.secondaryText)
+                        }
+                        Slider(
+                            value = preferences.speechRate,
+                            onValueChange = { v -> onUpdatePreferences { it.copy(speechRate = (v * 20).roundToInt() / 20f) } },
+                            valueRange = 0.85f..1.35f,
+                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(p.secondaryBackground, RoundedCornerShape(12.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            VoiceMatchStrictness.entries.forEach { level ->
+                                val selected = preferences.voiceMatchStrictness == level
+                                Surface(
+                                    color = if (selected) p.elevatedSurface else Color.Transparent,
+                                    shape = RoundedCornerShape(9.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onUpdatePreferences { it.copy(voiceMatchStrictness = level) } },
+                                ) {
+                                    Text(
+                                        text = level.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) p.accent else p.secondaryText,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    SettingsHairline()
+                    SettingsEditorialToggleRow(
+                        title = "Pocket pause",
+                        subtitle = "Pause wake mic when proximity sensor is covered.",
+                        checked = preferences.proximityPocketGuard,
+                        onCheckedChange = { enabled -> onUpdatePreferences { it.copy(proximityPocketGuard = enabled) } },
+                    )
+                    SettingsHairline()
+                    SettingsEditorialToggleRow(
+                        title = "Earcons",
+                        subtitle = "Play subtle tones on wake and completion.",
+                        checked = preferences.earconsEnabled,
+                        onCheckedChange = { enabled -> onUpdatePreferences { it.copy(earconsEnabled = enabled) } },
+                    )
+                }
+
+                SettingsSectionHeader("BENCHMARK RUNS")
                 Text(
                     text = "Tap any run card to expand full step traces, model thinking, HTTP attempts, and failover chains. Stored in memory on-device only.",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.secondaryText,
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(p.secondaryBackground, RoundedCornerShape(14.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    listOf(
-                        null to "Auto",
-                        "XML_ONLY" to "XML_ONLY",
-                        "SOM_VISION" to "SOM_VISION",
-                    ).forEach { (value, label) ->
-                        val selected = forcedPerceptionMode == value
-                        Surface(
-                            color = if (selected) p.elevatedSurface else Color.Transparent,
-                            shape = RoundedCornerShape(11.dp),
-                            border = if (selected) BorderStroke(0.8.dp, p.hairline) else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onSetForcedPerceptionMode(value) },
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                color = if (selected) p.accent else p.secondaryText,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp),
-                            )
-                        }
-                    }
-                }
                 if (recentTelemetry.isEmpty()) {
                     Text(
                         text = "No benchmark runs recorded yet.",
@@ -910,47 +1114,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Server & Engine
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsSectionHeader("SERVER & ENGINE")
-                    SettingsCard {
-                        val (healthText, healthColor, healthBg) = when (backendHealth) {
-                            BackendHealthUi.Idle -> Triple("Check", p.secondaryText, p.secondaryBackground)
-                            BackendHealthUi.Checking -> Triple("Checking", p.accent, p.accentSubtle)
-                            is BackendHealthUi.Connected -> Triple("Online", p.success, p.success.copy(alpha = 0.14f))
-                            is BackendHealthUi.Error -> Triple("Offline", p.danger, p.danger.copy(alpha = 0.12f))
-                        }
-                        SettingsEditorialRow(
-                            title = "Engine status",
-                            subtitle = "Hybrid OCR, SoM vision & backend router.",
-                            badgeText = healthText,
-                            badgeTextColor = healthColor,
-                            badgeBgColor = healthBg,
-                            onClick = onCheckBackendHealth,
-                        )
-                        SettingsHairline()
-                        SettingsEditorialRow(
-                            title = "Clear cached shortcuts",
-                            subtitle = "Reset saved macro replay steps.",
-                            onClick = {
-                                onClearCachedShortcuts { msg -> showAboutNote = msg }
-                            },
-                        )
-                        SettingsHairline()
-                        SettingsEditorialToggleRow(
-                            title = "Save visual trace (HTML)",
-                            subtitle = "Exports SoM frames, red tap crosshairs & dHash diffs to Downloads.",
-                            checked = preferences.saveVisualTraceHtml,
-                            onCheckedChange = { enabled ->
-                                onUpdatePreferences { it.copy(saveVisualTraceHtml = enabled) }
-                            },
-                        )
-                    }
-                }
-            }
-
-            // About
+            // About (Server & Engine controls live inside the Debugging Sheet)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SettingsSectionHeader("ABOUT")

@@ -94,9 +94,9 @@ class WakeWordDetector @Inject constructor(
         }
 
         val maxRms = rmsList.maxOrNull() ?: 0f
-        if (maxRms < 620f) return 0f
+        if (maxRms < 420f) return 0f
 
-        val activeThresh = maxOf(340f, maxRms * 0.24f)
+        val activeThresh = maxOf(260f, maxRms * 0.22f)
         val activeFrames = rmsList.indices.count { rmsList[it] >= activeThresh }
         val activeDurationMs = activeFrames * 20
 
@@ -140,5 +140,47 @@ class WakeWordDetector @Inject constructor(
         private const val MIN_WINDOW_SAMPLES = PcmWavUtil.SAMPLE_RATE_HZ / 2 // 0.5s
         private const val ANALYZE_SAMPLES = (PcmWavUtil.SAMPLE_RATE_HZ * 1.6).toInt()
         private const val COOLDOWN_MS = 2_400L
+
+        private val PHONETIC_WAKE_VARIANTS = listOf(
+            "hey mimore",
+            "hey me more",
+            "hey mimor",
+            "hey memore",
+            "hey my more",
+            "hey mimo",
+            "a mimore",
+            "hey mimi more",
+        )
+
+        /**
+         * Matches "Hey Mimore" and common STT phonetic variants.
+         */
+        fun matchesPhoneticWakePhrase(transcript: String): Boolean {
+            val normalized = normalizeWakeText(transcript)
+            return PHONETIC_WAKE_VARIANTS.any { variant ->
+                normalized == variant || normalized.startsWith("$variant ") || normalized.contains(" $variant ")
+            }
+        }
+
+        /**
+         * Removes a leading wake phrase so commands spoken in one breath aren't prefixed or clipped.
+         */
+        fun stripWakePrefix(transcript: String): String {
+            val trimmed = transcript.trim()
+            val normalized = normalizeWakeText(trimmed)
+            val hit = PHONETIC_WAKE_VARIANTS.firstOrNull { variant ->
+                normalized == variant || normalized.startsWith("$variant ")
+            } ?: return trimmed
+            if (normalized == hit) return ""
+            val wordCount = hit.split(' ').size
+            val words = trimmed.split(Regex("\\s+"))
+            return if (words.size > wordCount) words.drop(wordCount).joinToString(" ").trimStart(',', '.', ' ') else ""
+        }
+
+        private fun normalizeWakeText(raw: String): String = raw
+            .lowercase()
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 }

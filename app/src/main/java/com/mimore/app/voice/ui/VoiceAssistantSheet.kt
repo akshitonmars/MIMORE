@@ -14,9 +14,12 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import com.mimore.app.data.prefs.VoiceProfile
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -72,6 +75,7 @@ import com.mimore.app.voice.VoiceOverlayState
 @Composable
 fun VoiceAssistantSheet(
     state: VoiceOverlayState,
+    voiceProfile: VoiceProfile = VoiceProfile.ARIA,
     onSubmitText: (String) -> Unit,
     onRestartVoice: () -> Unit,
     onSwitchKeyboard: () -> Unit,
@@ -205,6 +209,44 @@ fun VoiceAssistantSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         MimoreCloseIcon(tint = p.secondaryText, size = 16.dp)
+                    }
+                }
+
+                // Prominent flat, fluid halftone MimoreVoiceOrb (hidden in compact keyboard typing mode)
+                val showProminentOrb = !(state is VoiceOverlayState.Listening && state.keyboardMode)
+                val orbState = when (state) {
+                    is VoiceOverlayState.Listening -> VoiceOrbState.LISTENING
+                    is VoiceOverlayState.Understanding -> VoiceOrbState.THINKING
+                    is VoiceOverlayState.SpeakingResult -> if (state.isSpeaking) VoiceOrbState.SPEAKING else VoiceOrbState.IDLE
+                    is VoiceOverlayState.RunningTask -> VoiceOrbState.THINKING
+                    else -> VoiceOrbState.IDLE
+                }
+                val orbAmp = when (state) {
+                    is VoiceOverlayState.Listening -> state.amplitudeNorm
+                    is VoiceOverlayState.SpeakingResult -> if (state.isSpeaking) state.amplitudeNorm else 0f
+                    is VoiceOverlayState.Understanding -> 0.25f
+                    else -> 0.06f
+                }
+                AnimatedVisibility(
+                    visible = showProminentOrb && visible && state != VoiceOverlayState.Hidden,
+                    enter = scaleIn(
+                        initialScale = 0.72f,
+                        animationSpec = spring(dampingRatio = 0.74f, stiffness = 280f),
+                    ) + fadeIn(tween(220)),
+                    exit = scaleOut(targetScale = 0.80f, animationSpec = tween(140)) + fadeOut(tween(120)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MimoreVoiceOrb(
+                            voiceProfile = voiceProfile,
+                            orbState = orbState,
+                            amplitudeNorm = orbAmp,
+                            size = 136.dp,
+                        )
                     }
                 }
 

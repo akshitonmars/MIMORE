@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -124,12 +125,19 @@ private data class SuggestedActionItem(
     val kind: String,
 )
 
+private fun normalizeCommandKey(raw: String): String =
+    raw.trim()
+        .lowercase(Locale.ROOT)
+        .replace(Regex("\\s+"), " ")
+        .trimEnd('.', '!', '?', ',', ';', ':')
+
 private fun suggestedActionsFromHistory(sessions: List<TaskSessionUi>): List<SuggestedActionItem> =
     sessions.asSequence()
+        .sortedByDescending { it.startedAtMs }
         .mapNotNull { session ->
             val prompt = session.goal.trim()
             if (prompt.isBlank()) return@mapNotNull null
-            val normalized = prompt.lowercase(Locale.ROOT)
+            val normalized = normalizeCommandKey(prompt)
             val kind = when {
                 listOf("file", "download", "pdf", "document", "receipt").any { keyword -> normalized.contains(keyword) } -> "folder"
                 listOf("compare", "price", "cost", "cheaper", "deal").any { keyword -> normalized.contains(keyword) } -> "price"
@@ -146,7 +154,7 @@ private fun suggestedActionsFromHistory(sessions: List<TaskSessionUi>): List<Sug
             }
             SuggestedActionItem(label = label, prompt = prompt, kind = kind)
         }
-        .distinctBy { it.prompt.lowercase(Locale.ROOT) }
+        .distinctBy { normalizeCommandKey(it.prompt) }
         .take(5)
         .toList()
 
@@ -181,6 +189,7 @@ fun CommandScreen(
 ) {
     val p = MimoreTheme.palette
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var isComposerFocused by remember { mutableStateOf(false) }
     val isRunning = agentState is AgentRuntimeState.Running || agentState is AgentRuntimeState.WaitingConfirmation
 
@@ -194,6 +203,8 @@ fun CommandScreen(
     val visibleRecents = remember(recentSessions) {
         recentSessions
             .filter { !it.goal.startsWith("VIP Notification", ignoreCase = true) }
+            .sortedByDescending { it.startedAtMs }
+            .distinctBy { normalizeCommandKey(it.goal) }
             .take(3)
     }
 
@@ -255,7 +266,11 @@ fun CommandScreen(
                     .clickable(
                         interactionSource = menuInteraction,
                         indication = null,
-                        onClick = onOpenHistoryDrawer,
+                        onClick = {
+                            keyboardController?.hide()
+                            focusManager.clearFocus(force = true)
+                            onOpenHistoryDrawer()
+                        },
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -928,7 +943,7 @@ fun CommandScreen(
                             }
                         }
 
-                        // Slot 3: subtle collapse/hide-keyboard button (fades in when focused)
+                        // Slot 3: cross button clears typed text, clears focus, and dismisses IME
                         Box(
                             modifier = Modifier
                                 .size(32.dp)
@@ -943,10 +958,14 @@ fun CommandScreen(
                                 .clickable(
                                     interactionSource = collapseInteraction,
                                     indication = null,
-                                    enabled = isComposerFocused,
-                                    onClick = { focusManager.clearFocus() },
+                                    enabled = isExpanded,
+                                    onClick = {
+                                        onGoalChange("")
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus(force = true)
+                                    },
                                 )
-                                .semantics { contentDescription = "Hide keyboard" },
+                                .semantics { contentDescription = "Clear and close input" },
                             contentAlignment = Alignment.Center,
                         ) {
                             MimoreCloseIcon(tint = p.mutedText, size = 13.dp)

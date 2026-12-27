@@ -14,6 +14,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
@@ -50,6 +51,7 @@ class MimoreWakeWordService : LifecycleService() {
     @Inject lateinit var wakeWordDetector: WakeWordDetector
     @Inject lateinit var speakerVerifier: SpeakerVerifier
     @Inject lateinit var handoffController: LockScreenHandoffController
+    @Inject lateinit var micCoordinator: MicSessionCoordinator
 
     private val ringBuffer = RollingPcmRingBuffer(PcmWavUtil.SAMPLE_RATE_HZ * 2)
     private var captureJob: Job? = null
@@ -57,7 +59,16 @@ class MimoreWakeWordService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
-        startForegroundMicCompat(buildQuietNotification("Starting wake guard…"))
+        if (!hasRecordAudioPermission()) {
+            Log.w(TAG, "RECORD_AUDIO not granted; stopping wake word service cleanly.")
+            stopSelf()
+            return
+        }
+        val started = startForegroundMicCompat(buildQuietNotification("Starting wake guard…"))
+        if (!started) {
+            stopSelf()
+            return
+        }
         wakeGuardMonitor.startMonitoring()
 
         lifecycleScope.launch {
@@ -112,35 +123,53 @@ class MimoreWakeWordService : LifecycleService() {
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(frameSize * 8)
 
+        var backoffMs = INITIAL_BACKOFF_MS
+
         while (isActive && wakeGuardMonitor.guardState.value.shouldListen) {
             if (!hasRecordAudioPermission()) {
                 delay(2_000L)
                 continue
             }
 
-            // Do not open wake AudioRecord while Assist Sheet / Capture already owns microphone.
-            if (handoffController.overlayState.value != VoiceOverlayState.Hidden) {
+            // Do not open wake AudioRecord while Assist Sheet / Command capture owns the mic.
+            if (handoffController.overlayState.value != VoiceOverlayState.Hidden ||
+                micCoordinator.isCommandCaptureRequested()
+            ) {
                 handoffController.overlayState.first { it == VoiceOverlayState.Hidden }
-                delay(400L)
+                delay(MicSessionCoordinator.WAKE_REARM_DELAY_MS)
                 continue
             }
 
-            val record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2,
-            )
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                runCatching { record.release() }
-                delay(1_500L)
+            if (!micCoordinator.acquireWakeMic()) {
+                delay(150L)
+                continue
+            }
+
+            val record = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2,
+                )
+            }.getOrNull()
+
+            if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { record?.release() }
+                micCoordinator.releaseWakeMic()
+                Log.w(TAG, "AudioRecord init failed; retrying in ${backoffMs}ms")
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
                 continue
             }
 
             val frame = ShortArray(frameSize)
             var activeSpeechFrames = 0
             var triggeredWake = false
+            var preRollBytes: ByteArray? = null
+            var readError = false
+            val streamStartedAt = System.currentTimeMillis()
 
             try {
                 ringBuffer.clear()
@@ -148,20 +177,36 @@ class MimoreWakeWordService : LifecycleService() {
                 record.startRecording()
 
                 while (isActive && wakeGuardMonitor.guardState.value.shouldListen) {
-                    if (handoffController.overlayState.value != VoiceOverlayState.Hidden) {
+                    if (handoffController.overlayState.value != VoiceOverlayState.Hidden ||
+                        micCoordinator.isCommandCaptureRequested()
+                    ) {
                         break
                     }
                     val read = record.read(frame, 0, frameSize)
-                    if (read <= 0) break
+                    if (read < 0) {
+                        Log.w(TAG, "AudioRecord read error=$read; backing off")
+                        readError = true
+                        break
+                    }
+                    if (read == 0) {
+                        delay(15L)
+                        continue
+                    }
+
+                    // Reset exponential backoff once stream runs cleanly for 3s.
+                    if (backoffMs > INITIAL_BACKOFF_MS && System.currentTimeMillis() - streamStartedAt > 3_000L) {
+                        backoffMs = INITIAL_BACKOFF_MS
+                    }
 
                     ringBuffer.append(frame, read)
+                    val (_, norm) = PcmWavUtil.computeRmsAndNorm(frame, read)
+                    micCoordinator.updateLiveRms(norm)
                     val cfg = configSource.currentConfig()
 
                     val speech = vadGate.isSpeechActive(frame, read, cfg.wakeSensitivity)
                     if (speech) {
                         activeSpeechFrames++
                     } else {
-                        // Evaluate keyword window right as phrase settles or periodically mid-utterance
                         if (activeSpeechFrames >= 8) {
                             activeSpeechFrames = 0
                             val wake = wakeWordDetector.evaluateRollingWindow(ringBuffer, cfg.wakeSensitivity)
@@ -173,6 +218,8 @@ class MimoreWakeWordService : LifecycleService() {
                                 }
                                 if (verified) {
                                     triggeredWake = true
+                                    val preRollSamples = ringBuffer.snapshotTailSamples(PRE_ROLL_SAMPLES)
+                                    preRollBytes = PcmWavUtil.shortsToLittleEndianBytes(preRollSamples, preRollSamples.size)
                                     break
                                 }
                             }
@@ -181,7 +228,6 @@ class MimoreWakeWordService : LifecycleService() {
                         }
                     }
 
-                    // Also trigger check at ~1.1s of continuous speech so user can keep speaking command in one breath
                     if (activeSpeechFrames >= 34) {
                         activeSpeechFrames = 14
                         val wake = wakeWordDetector.evaluateRollingWindow(ringBuffer, cfg.wakeSensitivity)
@@ -193,32 +239,44 @@ class MimoreWakeWordService : LifecycleService() {
                             }
                             if (verified) {
                                 triggeredWake = true
+                                val preRollSamples = ringBuffer.snapshotTailSamples(PRE_ROLL_SAMPLES)
+                                preRollBytes = PcmWavUtil.shortsToLittleEndianBytes(preRollSamples, preRollSamples.size)
                                 break
                             }
                         }
                     }
                 }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Wake pipeline error: ${t.message}")
+                readError = true
             } finally {
+                // Always fully stop & release AudioRecord before notifying coordinator.
                 runCatching {
                     if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                         record.stop()
                     }
                 }
                 runCatching { record.release() }
+                micCoordinator.releaseWakeMic()
             }
 
             if (triggeredWake && isActive) {
-                launchAssistOverlayFromWake()
-                // Wait cleanly for assist overlay session to close (capped at 25s safety)
+                // Wait 100ms for AudioFlinger release before launching active command capture.
+                delay(MicSessionCoordinator.AUDIOFLINGER_RELEASE_MS)
+                launchAssistOverlayFromWake(preRollBytes)
                 withTimeoutOrNull(25_000L) {
                     handoffController.overlayState.first { it == VoiceOverlayState.Hidden }
                 }
-                delay(500L)
+                delay(MicSessionCoordinator.WAKE_REARM_DELAY_MS)
+                backoffMs = INITIAL_BACKOFF_MS
+            } else if (readError && isActive) {
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
             }
         }
     }
 
-    private fun launchAssistOverlayFromWake() {
+    private fun launchAssistOverlayFromWake(postWakePcm: ByteArray? = null) {
         val intent = Intent(this, MimoreAssistActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -226,6 +284,9 @@ class MimoreWakeWordService : LifecycleService() {
                     Intent.FLAG_ACTIVITY_CLEAR_TOP,
             )
             putExtra(MimoreAssistActivity.EXTRA_TRIGGER_SOURCE, MimoreAssistActivity.TRIGGER_WAKE_WORD)
+            if (postWakePcm != null && postWakePcm.isNotEmpty()) {
+                putExtra(MimoreAssistActivity.EXTRA_POST_WAKE_PCM, postWakePcm)
+            }
         }
         runCatching { startActivity(intent) }
     }
@@ -235,16 +296,21 @@ class MimoreWakeWordService : LifecycleService() {
             PackageManager.PERMISSION_GRANTED
     }
 
-    private fun startForegroundMicCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+    private fun startForegroundMicCompat(notification: Notification): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to start microphone foreground service: ${err.message}")
+        }.getOrDefault(false)
     }
 
     private fun updateNotification(text: String) {
@@ -287,8 +353,12 @@ class MimoreWakeWordService : LifecycleService() {
     }
 
     companion object {
+        private const val TAG = "MimoreWakeWordService"
         private const val CHANNEL_ID = "mimore_wake_word_channel"
         private const val NOTIFICATION_ID = 1002
+        private const val INITIAL_BACKOFF_MS = 500L
+        private const val MAX_BACKOFF_MS = 8_000L
+        private const val PRE_ROLL_SAMPLES = (PcmWavUtil.SAMPLE_RATE_HZ * 0.4).toInt()
         const val ACTION_STOP = "com.mimore.app.action.STOP_WAKE_WORD"
 
         fun syncWithPreferences(context: Context, mode: WakeWordMode) {

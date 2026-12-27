@@ -145,16 +145,10 @@ fun ActionsHistoryDrawer(
     val proInteraction = remember { MutableInteractionSource() }
     val settingsInteraction = remember { MutableInteractionSource() }
 
-    ModalDrawerSheet(
+    Box(
         modifier = Modifier
-            .fillMaxHeight()
-            .widthIn(max = 316.dp),
-        drawerContainerColor = p.background,
-        drawerContentColor = p.primaryText,
-        drawerShape = RoundedCornerShape(
-            topEnd = 28.dp,
-            bottomEnd = 28.dp,
-        ),
+            .fillMaxSize()
+            .background(p.background),
     ) {
         Column(
             modifier = Modifier

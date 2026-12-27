@@ -3,13 +3,12 @@ package com.mimore.app.ui.screens
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -29,22 +28,38 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mimore.app.data.prefs.AppPreferencesState
+import com.mimore.app.data.prefs.VoicePersona
 import com.mimore.app.data.prefs.VoiceProfile
+import com.mimore.app.data.prefs.WakeWordMode
 import com.mimore.app.ui.MimorePermissionsSnapshot
 import com.mimore.app.ui.components.MimoreGroupDivider
-import com.mimore.app.ui.components.MimorePrimaryButton
-import com.mimore.app.ui.components.MimoreSecondaryButton
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreSubpageHeader
 import com.mimore.app.ui.components.MimoreSurfaceCard
+import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
+import com.mimore.app.voice.ui.MimoreVoiceOrb
+import com.mimore.app.voice.ui.VoiceOrbState
 import com.mimore.app.voice.wake.EnrollmentUiState
 import com.mimore.app.voice.wake.VoicePacksStatus
 
+/**
+ * Clean, decluttered Voice Settings containing only the essential user controls:
+ * 1. Hands-free "Hey Mimore" toggle (requests RECORD_AUDIO only when needed).
+ * 2. Voice Selector with live per-voice halftone MimoreVoiceOrb preview & one-tap playback.
+ * 3. Spoken Replies toggle.
+ *
+ * The bundled voice engine is pre-installed automatically (no add-on download prompts).
+ * Advanced tuning controls live inside the Debugging Sheet.
+ */
 @Composable
 fun VoiceSettingsScreen(
     preferences: AppPreferencesState,
@@ -67,10 +82,16 @@ fun VoiceSettingsScreen(
     onUpdatePreferences: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
 ) {
     val p = MimoreTheme.palette
+    val handsFreeEnabled = preferences.wakeWordMode != WakeWordMode.OFF && permissions.recordAudioEnabled
+    val spokenRepliesEnabled = preferences.voicePersona != VoicePersona.QUIET_MODE
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) {
+    ) { granted ->
         onRefreshPermissions()
+        if (granted) {
+            onUpdatePreferences { it.copy(wakeWordMode = WakeWordMode.SCREEN_ON_ONLY) }
+        }
     }
 
     Column(
@@ -81,7 +102,7 @@ fun VoiceSettingsScreen(
             .navigationBarsPadding(),
     ) {
         MimoreSubpageHeader(
-            title = "Voice & shortcuts",
+            title = "Voice",
             onBack = onClose,
             trailing = {
                 Text(
@@ -99,169 +120,211 @@ fun VoiceSettingsScreen(
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = MimoreSpacing.screenMargin),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
+            // 1. Hands-free "Hey Mimore" + Spoken Replies
             item {
                 MimoreSurfaceCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Default assistant", style = MaterialTheme.typography.titleSmall, color = p.primaryText)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
                                 Text(
-                                    if (permissions.defaultAssistantHeld) "Active on power hold & corner swipe" else "Not assigned",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = p.secondaryText,
+                                    text = "Hands-free \"Hey Mimore\"",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = p.primaryText,
                                 )
-                            }
-                            if (permissions.defaultAssistantHeld) {
-                                Text("On", style = MaterialTheme.typography.labelMedium, color = p.success)
-                            } else {
-                                MimorePrimaryButton(text = "Set", onClick = onRequestDefaultAssistant)
-                            }
-                        }
-
-                        MimoreGroupDivider()
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Microphone", style = MaterialTheme.typography.titleSmall, color = p.primaryText)
-                                Text(wakeStatusText, style = MaterialTheme.typography.bodySmall, color = p.secondaryText)
-                            }
-                            if (permissions.recordAudioEnabled) {
-                                Text("On", style = MaterialTheme.typography.labelMedium, color = p.success)
-                            } else {
-                                MimoreSecondaryButton(
-                                    text = "Allow",
-                                    onClick = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                                )
-                            }
-                        }
-
-                        MimoreGroupDivider()
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            MimoreSecondaryButton(
-                                text = "Test sheet",
-                                onClick = onTestAssistSheet,
-                                modifier = Modifier.weight(1f),
-                            )
-                            MimorePrimaryButton(
-                                text = "Guided setup",
-                                onClick = onOpenOnboarding,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                MimoreSurfaceCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("\"Hey Mimore\" voice match", style = MaterialTheme.typography.titleSmall, color = p.primaryText)
                                 Text(
-                                    if (preferences.hasVoiceprint) "Saved on this device" else "Not enrolled",
+                                    text = if (!permissions.recordAudioEnabled) {
+                                        "Needs microphone access to listen"
+                                    } else if (handsFreeEnabled) {
+                                        wakeStatusText.ifBlank { "Listening when screen is on" }
+                                    } else {
+                                        "Off"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = p.secondaryText,
                                 )
                             }
                             Switch(
-                                checked = preferences.voiceMatchEnabled,
-                                onCheckedChange = { checked -> onUpdatePreferences { it.copy(voiceMatchEnabled = checked) } },
-                                colors = SwitchDefaults.colors(checkedThumbColor = p.onAccent, checkedTrackColor = p.accent),
+                                checked = handsFreeEnabled,
+                                onCheckedChange = { enabled ->
+                                    if (enabled && !permissions.recordAudioEnabled) {
+                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    } else {
+                                        onUpdatePreferences {
+                                            it.copy(
+                                                wakeWordMode = if (enabled) {
+                                                    WakeWordMode.SCREEN_ON_ONLY
+                                                } else {
+                                                    WakeWordMode.OFF
+                                                },
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = p.onAccent,
+                                    checkedTrackColor = p.accent,
+                                    uncheckedThumbColor = p.mutedText,
+                                    uncheckedTrackColor = p.secondaryBackground,
+                                    uncheckedBorderColor = p.hairline,
+                                ),
                             )
                         }
+
+                        MimoreGroupDivider()
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            MimoreSecondaryButton(
-                                text = if (preferences.hasVoiceprint) "Re-record" else "Enroll",
-                                onClick = onOpenOnboarding,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (preferences.hasVoiceprint) {
-                                MimoreSecondaryButton(
-                                    text = if (enrollment.isTestingWakeWord) "Listening…" else "Test",
-                                    enabled = !enrollment.isTestingWakeWord,
-                                    onClick = onTestWakeWord,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                MimoreSecondaryButton(
-                                    text = "Delete",
-                                    danger = true,
-                                    onClick = onDeleteVoiceprint,
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(
-                            visible = enrollment.testResultMessage.isNotBlank(),
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut(),
-                        ) {
-                            Surface(
-                                color = p.secondaryBackground,
-                                shape = RoundedCornerShape(MimoreSpacing.fieldRadius),
-                                modifier = Modifier.fillMaxWidth(),
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
-                                    text = enrollment.testResultMessage,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = "Spoken replies",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                                     color = p.primaryText,
-                                    modifier = Modifier.padding(10.dp),
+                                )
+                                Text(
+                                    text = if (spokenRepliesEnabled) "Mimore answers aloud" else "Visual sheet only",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = p.secondaryText,
                                 )
                             }
+                            Switch(
+                                checked = spokenRepliesEnabled,
+                                onCheckedChange = { enabled ->
+                                    onUpdatePreferences {
+                                        it.copy(
+                                            voicePersona = if (enabled) {
+                                                VoicePersona.WARM_FRIEND
+                                            } else {
+                                                VoicePersona.QUIET_MODE
+                                            },
+                                        )
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = p.onAccent,
+                                    checkedTrackColor = p.accent,
+                                    uncheckedThumbColor = p.mutedText,
+                                    uncheckedTrackColor = p.secondaryBackground,
+                                    uncheckedBorderColor = p.hairline,
+                                ),
+                            )
                         }
                     }
                 }
             }
 
+            // 2. Voice Selector with unique flat MimoreVoiceOrb preview per voice
             item {
-                VoiceStyleControlsCard(
-                    preferences = preferences,
-                    previewingProfile = previewingProfile,
-                    onUpdatePreferences = onUpdatePreferences,
-                    onPreviewVoice = onPreviewVoice,
-                )
-            }
-
-            item {
-                WakeControlsCard(
-                    preferences = preferences,
-                    packsStatus = packsStatus,
-                    onUpdatePreferences = onUpdatePreferences,
-                    onDownloadPack = onDownloadVoicePack,
-                    onOpenExtendUnlock = onOpenExtendUnlock,
-                )
-            }
-
-            if (packsStatus.downloadedIds.isNotEmpty()) {
-                item {
-                    MimoreSecondaryButton(
-                        text = "Remove downloaded voice packs",
-                        onClick = onClearVoicePacks,
-                        modifier = Modifier.fillMaxWidth(),
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "VOICE",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = p.mutedText,
+                        modifier = Modifier.padding(start = 6.dp),
                     )
+                    MimoreSurfaceCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            VoiceProfile.entries.forEach { profile ->
+                                val isSelected = preferences.voiceProfile == profile
+                                val isPlaying = previewingProfile == profile
+                                val cardBg by animateColorAsState(
+                                    targetValue = if (isSelected) p.secondaryBackground else p.elevatedSurface,
+                                    animationSpec = tween(180),
+                                    label = "voice_row_bg",
+                                )
+                                val borderColor by animateColorAsState(
+                                    targetValue = if (isSelected) p.accent.copy(alpha = 0.55f) else p.hairline,
+                                    animationSpec = tween(180),
+                                    label = "voice_row_border",
+                                )
+                                val interaction = remember { MutableInteractionSource() }
+
+                                Surface(
+                                    color = cardBg,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(if (isSelected) 1.2.dp else 0.7.dp, borderColor),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .springyPressScale(interaction, pressedScale = 0.985f)
+                                        .clickable(interactionSource = interaction, indication = null) {
+                                            onUpdatePreferences { it.copy(voiceProfile = profile) }
+                                            onPreviewVoice(profile)
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        MimoreVoiceOrb(
+                                            voiceProfile = profile,
+                                            orbState = when {
+                                                isPlaying -> VoiceOrbState.SPEAKING
+                                                isSelected -> VoiceOrbState.IDLE
+                                                else -> VoiceOrbState.IDLE
+                                            },
+                                            amplitudeNorm = if (isPlaying) 0.55f else 0.06f,
+                                            size = 44.dp,
+                                            compactPreview = true,
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                                        ) {
+                                            Text(
+                                                text = profile.label,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = p.primaryText,
+                                                maxLines = 1,
+                                            )
+                                            Text(
+                                                text = profile.tagline,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = p.secondaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = when {
+                                                isPlaying -> "Playing"
+                                                isSelected -> "Active"
+                                                else -> "Tap"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = when {
+                                                isPlaying -> p.accent
+                                                isSelected -> p.primaryText
+                                                else -> p.mutedText
+                                            },
+                                            modifier = Modifier.padding(end = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

@@ -26,6 +26,8 @@ import com.mimore.app.voice.live.LiveVoiceEvent
 import com.mimore.app.voice.live.LiveVoiceSessionClient
 import com.mimore.app.voice.live.LiveVoiceTransport
 import com.mimore.app.voice.output.StreamingAudioPlayer
+import com.mimore.app.voice.wake.MicPipelineState
+import com.mimore.app.voice.wake.MicSessionCoordinator
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +82,7 @@ class LockScreenHandoffController @Inject constructor(
     private val telemetry: VoiceTelemetryTracker,
     private val intelligenceRetriever: IntelligenceRetriever,
     private val learningEngine: LearningEngine,
+    private val micCoordinator: MicSessionCoordinator,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val keyguardManager: KeyguardManager?
@@ -234,11 +237,15 @@ class LockScreenHandoffController @Inject constructor(
                 else -> "auto"
             }
 
+            // Ensure wake-word AudioRecord releases completely (+100ms AudioFlinger gap) before duplex mic opens.
+            micCoordinator.acquireCommandMic()
+
             // Start microphone immediately so the user's opening words aren't lost while the WebSocket connects.
             duplexAudioEngine.startStreaming(
                 sampleRateHz = if (liveProviderWire == "openai_realtime") 24_000 else 16_000,
                 postWakePcm = postWakePcm,
                 onFrame = { pcmBytes, rms, norm, hasHardwareAec ->
+                    micCoordinator.updateLiveRms(norm)
                     val eval = interruptionManager.evaluateFrame(
                         micRms = rms,
                         isAssistantSpeaking = isLiveAssistantSpeaking,
@@ -305,6 +312,7 @@ class LockScreenHandoffController @Inject constructor(
                 val err = sessionRes.exceptionOrNull()?.message ?: "Live session unavailable"
                 telemetry.recordFallback("cascade_pipeline", err)
                 duplexAudioEngine.stopStreaming()
+                micCoordinator.releaseCommandMic()
                 startCascadeCaptureSession(
                     triggerSource = triggerSource,
                     isLocked = isLocked,
@@ -546,6 +554,7 @@ class LockScreenHandoffController @Inject constructor(
                             if (!receivedAnyLiveTurn.get()) {
                                 telemetry.recordFallback("cascade_pipeline", ev.reason)
                                 duplexAudioEngine.stopStreaming()
+                                micCoordinator.forceReleaseCommandMic()
                                 liveSessionClient.closeSession()
                                 activeLiveTransport = null
                                 startCascadeCaptureSession(
@@ -570,6 +579,7 @@ class LockScreenHandoffController @Inject constructor(
 
     private suspend fun handleLiveToolGoalHandoff(goal: String, spokenAck: String) {
         duplexAudioEngine.stopStreaming()
+        micCoordinator.forceReleaseCommandMic()
         liveSessionClient.closeSession()
         activeLiveTransport = null
         liveEventsJob?.cancel()
@@ -731,6 +741,7 @@ class LockScreenHandoffController @Inject constructor(
         sessionJob?.cancel()
         isLiveAssistantSpeaking = false
         duplexAudioEngine.stopStreaming()
+        micCoordinator.forceReleaseCommandMic()
         liveSessionClient.closeSession()
         activeLiveTransport = null
         streamingAudioPlayer.releaseSession()

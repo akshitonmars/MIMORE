@@ -20,8 +20,12 @@ import com.mimore.app.voice.SpeechInputGateway
 import com.mimore.app.voice.audio.PcmWavUtil
 import com.mimore.app.voice.audio.VadDecision
 import com.mimore.app.voice.audio.VadEndpointTracker
+import com.mimore.app.voice.wake.MicPipelineState
+import com.mimore.app.voice.wake.MicSessionCoordinator
+import com.mimore.app.voice.wake.WakeWordDetector
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -41,6 +45,7 @@ class SpeechCaptureManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val configSource: BackendConfigSource,
     private val backendProvider: BackendProvider,
+    private val micCoordinator: MicSessionCoordinator,
 ) : SpeechInputGateway {
 
     @Volatile
@@ -64,52 +69,69 @@ class SpeechCaptureManager @Inject constructor(
         val prefs = configSource.currentConfig()
         val languageHint = prefs.voiceLanguageStyle.sttHint
 
-        val recorded = recordWithVadEndpoint(postWakePcm, onAmplitude)
-        if (cancelled) {
-            return SpeechCaptureResult.Cancelled
-        }
-        val pcmBytes = recorded.pcmBytes
-        if (!recorded.speechDetected || pcmBytes.size < MIN_VALID_PCM_BYTES) {
-            return SpeechCaptureResult.Empty
-        }
-
-        val wavBytes = PcmWavUtil.encodePcm16MonoToWav(pcmBytes, PcmWavUtil.SAMPLE_RATE_HZ)
-        val cloudStt = backendProvider.transcribeAudio(
-            wavBytes = wavBytes,
-            languageHint = languageHint,
-            mimeType = "audio/wav",
-            filename = "command.wav",
-        )
-        if (cloudStt.isSuccess) {
-            val stt = cloudStt.getOrThrow()
-            val clean = stt.text.trim()
-            if (clean.isNotEmpty()) {
-                return SpeechCaptureResult.Transcript(
-                    text = clean,
-                    provider = stt.provider.ifBlank { "groq" },
-                    detectedLanguage = stt.detectedLanguage,
-                )
+        // Exclusive mic handoff: forces wake AudioRecord release + 100ms AudioFlinger settle gap.
+        micCoordinator.acquireCommandMic()
+        return try {
+            val recorded = recordWithVadEndpoint(postWakePcm) { norm ->
+                micCoordinator.updateLiveRms(norm)
+                onAmplitude(norm)
             }
-        }
-
-        // Offline / backend failure fallback via Android SpeechRecognizer (when available on device).
-        if (!cancelled && SpeechRecognizer.isRecognitionAvailable(context)) {
-            onPartialTranscript("Offline speech check…")
-            val offlineText = tryOfflineSpeechRecognizer(languageHint)
-            if (!offlineText.isNullOrBlank()) {
-                return SpeechCaptureResult.Transcript(
-                    text = offlineText.trim(),
-                    provider = "android-offline",
-                    detectedLanguage = languageHint,
-                )
+            if (cancelled) {
+                return SpeechCaptureResult.Cancelled
             }
-        }
+            val pcmBytes = recorded.pcmBytes
+            if (!recorded.speechDetected || pcmBytes.size < MIN_VALID_PCM_BYTES) {
+                return SpeechCaptureResult.Empty
+            }
 
-        val errMsg = cloudStt.exceptionOrNull()?.message
-        return if (!errMsg.isNullOrBlank()) {
-            SpeechCaptureResult.Error(errMsg)
-        } else {
-            SpeechCaptureResult.Empty
+            micCoordinator.markState(MicPipelineState.PROCESSING)
+            val wavBytes = PcmWavUtil.encodePcm16MonoToWav(pcmBytes, PcmWavUtil.SAMPLE_RATE_HZ)
+            val cloudStt = backendProvider.transcribeAudio(
+                wavBytes = wavBytes,
+                languageHint = languageHint,
+                mimeType = "audio/wav",
+                filename = "command.wav",
+            )
+            if (cloudStt.isSuccess) {
+                val stt = cloudStt.getOrThrow()
+                val clean = WakeWordDetector.stripWakePrefix(stt.text.trim())
+                if (clean.isNotEmpty()) {
+                    return SpeechCaptureResult.Transcript(
+                        text = clean,
+                        provider = stt.provider.ifBlank { "groq" },
+                        detectedLanguage = stt.detectedLanguage,
+                    )
+                }
+            }
+
+            // Offline / backend failure fallback via Android SpeechRecognizer (retries transient busy/audio errors once).
+            if (!cancelled && SpeechRecognizer.isRecognitionAvailable(context)) {
+                onPartialTranscript("Offline speech check…")
+                var offlineText = tryOfflineSpeechRecognizer(languageHint, onAmplitude)
+                if (offlineText == null && !cancelled) {
+                    delay(200L)
+                    offlineText = tryOfflineSpeechRecognizer(languageHint, onAmplitude)
+                }
+                if (!offlineText.isNullOrBlank()) {
+                    val cleanOffline = WakeWordDetector.stripWakePrefix(offlineText.trim())
+                    if (cleanOffline.isNotEmpty()) {
+                        return SpeechCaptureResult.Transcript(
+                            text = cleanOffline,
+                            provider = "android-offline",
+                            detectedLanguage = languageHint,
+                        )
+                    }
+                }
+            }
+
+            val errMsg = cloudStt.exceptionOrNull()?.message
+            if (!errMsg.isNullOrBlank()) {
+                SpeechCaptureResult.Error(errMsg)
+            } else {
+                SpeechCaptureResult.Empty
+            }
+        } finally {
+            micCoordinator.releaseCommandMic()
         }
     }
 
@@ -193,7 +215,10 @@ class SpeechCaptureManager @Inject constructor(
         )
     }
 
-    private suspend fun tryOfflineSpeechRecognizer(languageHint: String): String? {
+    private suspend fun tryOfflineSpeechRecognizer(
+        languageHint: String,
+        onAmplitude: (Float) -> Unit,
+    ): String? {
         return withTimeoutOrNull(8_000L) {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
@@ -216,7 +241,12 @@ class SpeechCaptureManager @Inject constructor(
                         object : RecognitionListener {
                             override fun onReadyForSpeech(params: Bundle?) = Unit
                             override fun onBeginningOfSpeech() = Unit
-                            override fun onRmsChanged(rmsdB: Float) = Unit
+                            override fun onRmsChanged(rmsdB: Float) {
+                                // Map Android rmsdB (-2..10 dB typical) to smooth 0f..1f for orb feedback.
+                                val norm = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                                micCoordinator.updateLiveRms(norm)
+                                onAmplitude(norm)
+                            }
                             override fun onBufferReceived(buffer: ByteArray?) = Unit
                             override fun onEndOfSpeech() = Unit
                             override fun onEvent(eventType: Int, params: Bundle?) = Unit

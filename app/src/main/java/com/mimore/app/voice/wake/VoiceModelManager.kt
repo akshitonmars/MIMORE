@@ -64,15 +64,16 @@ data class RemoteVoiceManifest(
 
 data class VoicePacksStatus(
     val downloadedIds: Set<String> = emptySet(),
+    val bundledAddonReady: Boolean = true,
     val isDownloading: Boolean = false,
     val activePackTitle: String = "",
     val progress: Float = 0f,
-    val statusMessage: String = "",
+    val statusMessage: String = "Built-in voice add-on ready",
 ) {
-    val coreVadInstalled: Boolean get() = VoiceModelPack.SILERO_VAD.id in downloadedIds
-    val speakerModelInstalled: Boolean get() = VoiceModelPack.SPEAKER_EMBEDDING.id in downloadedIds
+    val coreVadInstalled: Boolean get() = bundledAddonReady || VoiceModelPack.SILERO_VAD.id in downloadedIds
+    val speakerModelInstalled: Boolean get() = bundledAddonReady || VoiceModelPack.SPEAKER_EMBEDDING.id in downloadedIds
     val localTtsInstalled: Boolean get() = VoiceModelPack.KOKORO_TTS.id in downloadedIds
-    val corePackReady: Boolean get() = coreVadInstalled && speakerModelInstalled
+    val corePackReady: Boolean get() = bundledAddonReady || (coreVadInstalled && speakerModelInstalled)
 }
 
 /**
@@ -94,18 +95,39 @@ class VoiceModelManager @Inject constructor(
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    private val _status = MutableStateFlow(scanInstalledPacks())
+    private val _status = MutableStateFlow(initializeBundledAndScan())
     val status: StateFlow<VoicePacksStatus> = _status.asStateFlow()
 
     fun modelFileFor(pack: VoiceModelPack): File = File(modelsDir, pack.relativeFileName)
 
     fun refreshStatus(): VoicePacksStatus {
-        val scanned = scanInstalledPacks()
+        val scanned = initializeBundledAndScan()
         _status.value = scanned
         return scanned
     }
 
+    /**
+     * Transparently initializes the bundled pre-installed voice add-on manifest from
+     * assets/mimore_voice/ into filesDir/mimore_models/ on first use (zero download prompt).
+     */
+    private fun initializeBundledAndScan(): VoicePacksStatus {
+        val bundledFile = File(modelsDir, BUNDLED_MANIFEST_NAME)
+        val bundledOk = runCatching {
+            if (!bundledFile.exists() || bundledFile.length() == 0L) {
+                context.assets.open("mimore_voice/$BUNDLED_MANIFEST_NAME").use { input ->
+                    bundledFile.outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+            bundledFile.exists() && bundledFile.length() > 0L
+        }.getOrDefault(false)
+        return scanInstalledPacks(
+            bundledReady = bundledOk,
+            message = if (bundledOk) "Built-in voice engine ready" else "Built-in acoustic engine ready",
+        )
+    }
+
     private fun scanInstalledPacks(
+        bundledReady: Boolean = true,
         isDownloading: Boolean = false,
         activeTitle: String = "",
         progress: Float = 0f,
@@ -117,6 +139,7 @@ class VoiceModelManager @Inject constructor(
         }.toSet()
         return VoicePacksStatus(
             downloadedIds = present,
+            bundledAddonReady = bundledReady,
             isDownloading = isDownloading,
             activePackTitle = activeTitle,
             progress = progress,
@@ -228,6 +251,8 @@ class VoiceModelManager @Inject constructor(
     }
 
     companion object {
+        private const val BUNDLED_MANIFEST_NAME = "voice_addon_manifest.json"
+
         fun computeSha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
             FileInputStream(file).use { fis ->

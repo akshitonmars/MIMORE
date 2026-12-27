@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "bundled": true,
+  "engine": "mimore-acoustic-vad-kws-v2",
+  "wake_phrases": [
+    "hey mimore",
+    "hey me more",
+    "hey mimor",
+    "hey memore",
+    "hey my more",
+    "hey mimo",
+    "a mimore"
+  ],
+  "vad": {
+    "sample_rate_hz": 16000,
+    "frame_samples": 512,
+    "ambient_floor_rms": 140,
+    "trailing_silence_ms": 1100,
+    "pre_roll_ms": 400
+  },
+  "audio_handoff": {
+    "audioflinger_release_ms": 100,
+    "rearm_delay_ms": 250
+  }
+}

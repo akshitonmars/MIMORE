@@ -170,7 +170,13 @@ class MimoreMainViewModel @Inject constructor(
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val dynamicSuggestions: StateFlow<List<String>> = taskSessions
+    // Deduplicated presentation slice for Command screen (full history remains in taskSessions).
+    val recentUniqueSessions: StateFlow<List<TaskSessionUi>> = taskSessions
+        .map { sessions -> deduplicateSessions(sessions) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val dynamicSuggestions: StateFlow<List<String>> = recentUniqueSessions
         .map { sessions -> buildDynamicSuggestions(sessions) }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DEFAULT_SUGGESTIONS)
@@ -945,7 +951,7 @@ class MimoreMainViewModel @Inject constructor(
             .filter { !it.goal.startsWith("VIP Notification", ignoreCase = true) }
             .map { it.goal.trim() }
             .filter { it.length >= 6 }
-            .distinctBy { it.lowercase() }
+            .distinctBy { normalizeTaskCommandKey(it) }
             .take(3)
             .toList()
 
@@ -954,7 +960,7 @@ class MimoreMainViewModel @Inject constructor(
         val combined = fromHistory.toMutableList()
         for (fallback in DEFAULT_SUGGESTIONS) {
             if (combined.size >= 3) break
-            if (combined.none { it.equals(fallback, ignoreCase = true) }) {
+            if (combined.none { normalizeTaskCommandKey(it) == normalizeTaskCommandKey(fallback) }) {
                 combined += fallback
             }
         }
@@ -988,5 +994,20 @@ class MimoreMainViewModel @Inject constructor(
             "Find my latest train tickets PDF and share to WhatsApp",
             "Open Wi-Fi settings to switch networks",
         )
+
+        fun normalizeTaskCommandKey(raw: String): String {
+            return raw
+                .trim()
+                .lowercase(java.util.Locale.ROOT)
+                .replace(Regex("\\s+"), " ")
+                .trimEnd('.', '!', '?', ',', ';', ':')
+        }
+
+        fun deduplicateSessions(sessions: List<TaskSessionUi>): List<TaskSessionUi> {
+            return sessions
+                .filter { !it.goal.startsWith("VIP Notification", ignoreCase = true) }
+                .sortedByDescending { it.startedAtMs }
+                .distinctBy { normalizeTaskCommandKey(it.goal) }
+        }
     }
 }

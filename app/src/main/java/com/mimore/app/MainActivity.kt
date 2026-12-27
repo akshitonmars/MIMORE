@@ -31,11 +31,8 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +64,7 @@ import com.mimore.app.ui.components.LocalAvatarImageCache
 import com.mimore.app.ui.components.MimoreIconBottomNav
 import com.mimore.app.ui.components.MimorePaperBackdrop
 import com.mimore.app.ui.components.MimoreTab
+import com.mimore.app.ui.components.PushRevealSidebarLayout
 import com.mimore.app.ui.components.rememberReducedMotion
 import com.mimore.app.ui.screens.ActionsHistoryDrawer
 import com.mimore.app.ui.screens.AppOnboardingScreen
@@ -129,6 +127,7 @@ class MainActivity : ComponentActivity() {
                 val memories by viewModel.memories.collectAsStateWithLifecycle()
                 val memoryStorage by viewModel.memoryStorage.collectAsStateWithLifecycle()
                 val taskSessions by viewModel.taskSessions.collectAsStateWithLifecycle()
+                val recentUniqueSessions by viewModel.recentUniqueSessions.collectAsStateWithLifecycle()
                 val usageSnapshot by viewModel.usageSnapshot.collectAsStateWithLifecycle()
                 val usageLoading by viewModel.usageLoading.collectAsStateWithLifecycle()
                 val usageLimitNotice by viewModel.usageLimitNotice.collectAsStateWithLifecycle()
@@ -142,7 +141,7 @@ class MainActivity : ComponentActivity() {
 
                 val reducedMotion = rememberReducedMotion()
                 val scope = rememberCoroutineScope()
-                val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+                var sidebarOpen by remember { mutableStateOf(false) }
                 var activeTab by remember { mutableStateOf(MimoreTab.COMMANDS) }
                 var librarySection by remember { mutableStateOf(LibrarySection.SAVED) }
                 val subpageStack = remember { mutableStateListOf<MimoreSubpage>() }
@@ -165,13 +164,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Clear navigation back-stack and close drawers atomically whenever session signs out.
+                // Clear navigation back-stack and close sidebar atomically whenever session signs out.
                 LaunchedEffect(sessionState) {
                     if (sessionState is AuthState.SignedOut) {
                         subpageStack.clear()
                         selectedTaskDetail = null
                         activeTab = MimoreTab.COMMANDS
-                        if (drawerState.isOpen) drawerState.close()
+                        sidebarOpen = false
                     }
                 }
 
@@ -219,12 +218,12 @@ class MainActivity : ComponentActivity() {
                 }
 
                 BackHandler(
-                    enabled = topSubpage != null || drawerState.isOpen || selectedTaskDetail != null || activeTab != MimoreTab.COMMANDS,
+                    enabled = topSubpage != null || sidebarOpen || selectedTaskDetail != null || activeTab != MimoreTab.COMMANDS,
                 ) {
                     when {
                         topSubpage != null -> popSubpage()
                         selectedTaskDetail != null -> selectedTaskDetail = null
-                        drawerState.isOpen -> scope.launch { drawerState.close() }
+                        sidebarOpen -> sidebarOpen = false
                         activeTab != MimoreTab.COMMANDS -> activeTab = MimoreTab.COMMANDS
                     }
                 }
@@ -342,36 +341,36 @@ class MainActivity : ComponentActivity() {
                 Box(modifier = Modifier.fillMaxSize()) {
                     MimorePaperBackdrop(animated = !reducedMotion)
 
-                    // Main Workspace with Left-Side Actions History Drawer (swipe or top-left icon)
-                    ModalNavigationDrawer(
-                        drawerState = drawerState,
+                    // Qwen / DeepSeek-style push-reveal sidebar (~80% width, shifts main pane right)
+                    PushRevealSidebarLayout(
+                        isOpen = sidebarOpen,
+                        onOpenChange = { sidebarOpen = it },
                         gesturesEnabled = preferences.appOnboardingCompleted && topSubpage == null && activeTab == MimoreTab.COMMANDS,
-                        scrimColor = MimoreTheme.palette.scrim,
-                        drawerContent = {
+                        sidebarContent = {
                             ActionsHistoryDrawer(
                                 sessions = taskSessions,
                                 preferences = preferences,
                                 onNewCommand = { prompt ->
-                                    scope.launch { drawerState.close() }
+                                    sidebarOpen = false
                                     activeTab = MimoreTab.COMMANDS
                                     viewModel.updateGoalInput(prompt.orEmpty())
                                 },
-                                onClose = { scope.launch { drawerState.close() } },
+                                onClose = { sidebarOpen = false },
                                 onOpenTask = { session ->
-                                    scope.launch { drawerState.close() }
+                                    sidebarOpen = false
                                     selectedTaskDetail = session
                                 },
                                 onClearHistory = viewModel::clearLogs,
                                 onOpenProfile = {
-                                    scope.launch { drawerState.close() }
+                                    sidebarOpen = false
                                     pushSubpage(MimoreSubpage.PROFILE)
                                 },
                                 onOpenSettings = {
-                                    scope.launch { drawerState.close() }
+                                    sidebarOpen = false
                                     pushSubpage(MimoreSubpage.SETTINGS)
                                 },
                                 onOpenPro = {
-                                    scope.launch { drawerState.close() }
+                                    sidebarOpen = false
                                     viewModel.refreshProWaitlistStatus()
                                     pushSubpage(MimoreSubpage.PRO)
                                 },
@@ -409,7 +408,7 @@ class MainActivity : ComponentActivity() {
                                             agentState = agentState,
                                             preferences = preferences,
                                             currentUser = currentUser,
-                                            recentSessions = taskSessions,
+                                            recentSessions = recentUniqueSessions,
                                             usageSnapshot = usageSnapshot,
                                             usageLoading = usageLoading,
                                             usageLimitNotice = usageLimitNotice,
@@ -421,7 +420,7 @@ class MainActivity : ComponentActivity() {
                                             onDismissResult = viewModel::dismissAgentResult,
                                             onOpenSummaryTarget = viewModel::openSummaryTarget,
                                             onSaveToLibrary = viewModel::saveSummaryToLibrary,
-                                            onOpenHistoryDrawer = { scope.launch { drawerState.open() } },
+                                            onOpenHistoryDrawer = { sidebarOpen = true },
                                             onOpenTaskDetail = { selectedTaskDetail = it },
                                             onOpenProfile = { pushSubpage(MimoreSubpage.PROFILE) },
                                             onOpenUsage = {
