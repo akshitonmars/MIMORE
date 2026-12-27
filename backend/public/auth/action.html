@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="color-scheme" content="dark" />
+  <title>Verify your email — Mimore</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background-color: #050505;
+      color: #f5f5f5;
+      font-family: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100dvh;
+      padding: 24px 16px;
+      background-image: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.045) 0%, rgba(5, 5, 5, 0) 58%);
+    }
+
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background-color: #0d0d0d;
+      border: 1px solid #222222;
+      border-radius: 24px;
+      padding: 32px 26px 28px;
+      text-align: center;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      margin-bottom: 32px;
+    }
+
+    .brand img {
+      display: block;
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+    }
+
+    .brand-name {
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+
+    .icon-pill {
+      width: 60px;
+      height: 60px;
+      margin: 0 auto 22px;
+      border-radius: 999px;
+      background-color: #141414;
+      border: 1px solid #262626;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .icon-pill.success {
+      background-color: rgba(34, 197, 94, 0.1);
+      border-color: rgba(34, 197, 94, 0.28);
+    }
+
+    .icon-pill.error {
+      background-color: rgba(239, 68, 68, 0.1);
+      border-color: rgba(239, 68, 68, 0.28);
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .spinner {
+      animation: spin 0.9s linear infinite;
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1.22;
+      letter-spacing: -0.025em;
+      color: #ffffff;
+    }
+
+    p.subtitle {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.55;
+      color: #a3a3a3;
+    }
+
+    .actions {
+      margin-top: 28px;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      padding: 14px 20px;
+      border-radius: 14px;
+      border: 1px solid #e5e5e5;
+      background-color: #ffffff;
+      color: #050505;
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      text-decoration: none;
+      cursor: pointer;
+      transition: transform 0.12s ease, opacity 0.15s ease;
+    }
+
+    .btn-primary:active {
+      transform: scale(0.985);
+      opacity: 0.92;
+    }
+
+    .btn-subtle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      padding: 13px 20px;
+      border-radius: 14px;
+      border: 1px solid #2c2c2c;
+      background-color: #161616;
+      color: #f5f5f5;
+      font-family: inherit;
+      font-size: 14.5px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: transform 0.12s ease, background-color 0.15s ease;
+    }
+
+    .btn-subtle:active {
+      transform: scale(0.985);
+      background-color: #1f1f1f;
+    }
+
+    .helper {
+      margin: 14px 0 0;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: #737373;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <main class="card" role="main" aria-live="polite">
+    <div class="brand">
+      <img src="/mimore-logo.png" width="28" height="28" alt="Mimore" onerror="this.style.display='none'" />
+      <span class="brand-name">Mimore</span>
+    </div>
+
+    <!-- Loading -->
+    <section id="state-loading">
+      <div class="icon-pill" aria-hidden="true">
+        <svg class="spinner" width="24" height="24" viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="12" r="9" stroke="#303030" stroke-width="2.2" />
+          <path d="M21 12a9 9 0 0 0-9-9" stroke="#f5f5f5" stroke-width="2.2" stroke-linecap="round" />
+        </svg>
+      </div>
+      <h1>Verifying your email...</h1>
+      <p class="subtitle">Confirming your Mimore account.</p>
+    </section>
+
+    <!-- Success -->
+    <section id="state-success" class="hidden">
+      <div class="icon-pill success" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+          <path d="M5 12.5l4.5 4.5L19 7.5" stroke="#22c55e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </div>
+      <h1>You're verified</h1>
+      <p class="subtitle">Your email is confirmed. Head back to Mimore and sign in (or continue where you left off).</p>
+      <div class="actions">
+        <a id="open-mimore-success" class="btn-primary" href="#">Open Mimore</a>
+        <p class="helper">If the app doesn't open automatically, switch back to Mimore on your phone.</p>
+      </div>
+    </section>
+
+    <!-- Expired / Invalid -->
+    <section id="state-expired" class="hidden">
+      <div class="icon-pill error" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+          <path d="M7 7l10 10M17 7L7 17" stroke="#ef4444" stroke-width="2.4" stroke-linecap="round" />
+        </svg>
+      </div>
+      <h1>Link expired or already used</h1>
+      <p class="subtitle">If you already opened this link once, your email may already be verified—try signing in to Mimore. Otherwise, request a fresh verification email in the app.</p>
+      <div class="actions">
+        <a id="open-mimore-expired" class="btn-subtle" href="#">Open Mimore</a>
+        <p class="helper">If the app doesn't open automatically, switch back to Mimore on your phone.</p>
+      </div>
+    </section>
+
+    <!-- Missing / Unsupported -->
+    <section id="state-invalid" class="hidden">
+      <div class="icon-pill error" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+          <path d="M7 7l10 10M17 7L7 17" stroke="#ef4444" stroke-width="2.4" stroke-linecap="round" />
+        </svg>
+      </div>
+      <h1>Invalid verification link</h1>
+      <p class="subtitle">This link isn't valid or isn't supported on this page. Open Mimore to sign in or request a new verification email.</p>
+      <div class="actions">
+        <a id="open-mimore-invalid" class="btn-subtle" href="#">Open Mimore</a>
+        <p class="helper">If the app doesn't open automatically, switch back to Mimore on your phone.</p>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+    import { getAuth, applyActionCode } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+
+    // Uses Android package launcher intent for com.mimore.app (no extra manifest filter needed).
+    // If you later register mimore://verified in AndroidManifest.xml, you can switch to that URI.
+    const APP_LAUNCH_URL = "intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.mimore.app;end";
+    const FALLBACK_FIREBASE_WEB_API_KEY = "AIzaSyDPrvlVUNeBc-6kfbSQMxmSDJolRPMPhNk";
+
+    const stateLoading = document.getElementById("state-loading");
+    const stateSuccess = document.getElementById("state-success");
+    const stateExpired = document.getElementById("state-expired");
+    const stateInvalid = document.getElementById("state-invalid");
+
+    for (const id of ["open-mimore-success", "open-mimore-expired", "open-mimore-invalid"]) {
+      const btn = document.getElementById(id);
+      if (btn) btn.href = APP_LAUNCH_URL;
+    }
+
+    function showState(target) {
+      stateLoading.classList.add("hidden");
+      stateSuccess.classList.add("hidden");
+      stateExpired.classList.add("hidden");
+      stateInvalid.classList.add("hidden");
+      target.classList.remove("hidden");
+    }
+
+    async function run() {
+      const params = new URLSearchParams(window.location.search);
+      const mode = params.get("mode");
+      const oobCode = params.get("oobCode");
+      const apiKey = params.get("apiKey") || FALLBACK_FIREBASE_WEB_API_KEY;
+      // Read continueUrl if provided by Firebase (intentionally keeping user launch manual on tap).
+      const _continueUrl = params.get("continueUrl");
+
+      if (mode !== "verifyEmail" || !oobCode) {
+        showState(stateInvalid);
+        return;
+      }
+
+      try {
+        const app = initializeApp({
+          apiKey,
+          authDomain: "mimore-47ec3.firebaseapp.com",
+          projectId: "mimore-47ec3",
+        });
+        const auth = getAuth(app);
+        await applyActionCode(auth, oobCode);
+        showState(stateSuccess);
+      } catch (err) {
+        const code = err?.code || "";
+        console.error("[MimoreVerify]", code, err?.message || err);
+        if (code === "auth/expired-action-code" || code === "auth/invalid-action-code") {
+          showState(stateExpired);
+        } else {
+          showState(stateExpired);
+        }
+      }
+    }
+
+    run();
+  </script>
+</body>
+</html>

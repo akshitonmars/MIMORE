@@ -21,10 +21,26 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-function buildEmailHtml(displayName, verifyLink) {
+function resolveBaseUrl(req) {
+  const configured = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  const host = String(req?.headers?.host || '').trim();
+  if (host) return `https://${host}`;
+  return 'https://backend-xi-three-47.vercel.app';
+}
+
+function buildEmailHtml(displayName, verifyLink, baseUrl) {
   const safeName = escapeHtml(displayName || 'there');
+  const safeLink = escapeHtml(verifyLink);
+  const safeBaseUrl = escapeHtml(baseUrl);
   return `<!DOCTYPE html>
 <html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
+</head>
 <body style="margin:0; padding:0; background-color:#ffffff; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#ffffff; padding:48px 16px;">
     <tr>
@@ -36,7 +52,7 @@ function buildEmailHtml(displayName, verifyLink) {
               <table cellpadding="0" cellspacing="0" border="0" style="margin:0 auto;">
                 <tr>
                   <td style="vertical-align:middle; padding-right:8px;">
-                    <img src="https://backend-xi-three-47.vercel.app/mimore-logo.png"
+                    <img src="${safeBaseUrl}/mimore-logo.png"
                          width="26"
                          height="26"
                          alt="Mimore"
@@ -69,11 +85,19 @@ function buildEmailHtml(displayName, verifyLink) {
             </td>
           </tr>
           <tr>
-            <td align="center" style="padding-bottom:36px;">
-              <a href="${verifyLink}"
-                 style="display:inline-block; background-color:#0a0a0a; color:#ffffff; text-decoration:none; font-size:15px; font-weight:600; padding:13px 32px; border-radius:10px;">
+            <td align="center" style="padding-bottom:20px;">
+              <a href="${safeLink}"
+                 style="display:inline-block; background-color:#ffffff; color:#050505; border:1px solid #d4d4d4; text-decoration:none; font-size:15px; font-weight:600; padding:13px 32px; border-radius:10px;">
                 Verify email
               </a>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding-bottom:32px;">
+              <p style="margin:0; font-size:11.5px; line-height:1.5; color:#888888; word-break:break-all;">
+                If the button doesn’t work, copy and open this link:<br />
+                <a href="${safeLink}" style="color:#666666; text-decoration:underline;">${safeLink}</a>
+              </p>
             </td>
           </tr>
           <tr>
@@ -125,8 +149,9 @@ export async function handleSendVerify(req, res) {
     const cleanEmail = email.trim();
     const cleanName = typeof displayName === 'string' && displayName.trim() ? displayName.trim() : 'there';
 
+    const baseUrl = resolveBaseUrl(req);
     const verifyLink = await admin.auth().generateEmailVerificationLink(cleanEmail, {
-      url: 'https://mimore-47ec3.firebaseapp.com',
+      url: `${baseUrl}/auth/action`,
       handleCodeInApp: false,
     });
 
@@ -141,7 +166,7 @@ export async function handleSendVerify(req, res) {
         sender: { name: 'Mimore', email: senderEmail },
         to: [{ email: cleanEmail, name: cleanName }],
         subject: 'Verify your email for Mimore',
-        htmlContent: buildEmailHtml(cleanName, verifyLink),
+        htmlContent: buildEmailHtml(cleanName, verifyLink, baseUrl),
       }),
     });
 
