@@ -190,6 +190,7 @@ class ActionVerificationEngine @Inject constructor() {
 
         if (expectation.expectCartMutation) {
             val evidence = cartMutationEvidence(
+                preScreen = preScreen,
                 postScreen = postScreen,
                 expectedProductTitle = expectation.expectedProductTitle,
                 cartCountBefore = expectation.cartCountBefore,
@@ -313,6 +314,7 @@ class ActionVerificationEngine @Inject constructor() {
         )
     }
     private fun cartMutationEvidence(
+        preScreen: PrunedScreen,
         postScreen: PrunedScreen,
         expectedProductTitle: String?,
         cartCountBefore: Int?,
@@ -320,6 +322,14 @@ class ActionVerificationEngine @Inject constructor() {
         val cartCountAfter = extractCartCount(postScreen)
         if (cartCountBefore != null && cartCountAfter != null && cartCountAfter > cartCountBefore) {
             return "cart count increased from $cartCountBefore to $cartCountAfter"
+        }
+
+        // Recognize any universal stepper quantity transition (ADD -> quantity N / Increase / Decrease)
+        // immediately as VERIFIED so the loop stays in fast XML_ONLY instead of escalating to SOM_VISION.
+        val preStepperSignals = countStepperSignals(preScreen)
+        val postStepperSignals = countStepperSignals(postScreen)
+        if (postStepperSignals > preStepperSignals) {
+            return "quantity stepper updated ($preStepperSignals -> $postStepperSignals)"
         }
 
         val visibleText = buildString {
@@ -399,6 +409,24 @@ class ActionVerificationEngine @Inject constructor() {
         }
         val hasCount = labels.any { it.trim().matches(Regex("""[1-9]\d{0,2}""")) }
         return hasPlus && hasMinus && hasCount
+    }
+
+    private fun countStepperSignals(screen: PrunedScreen): Int {
+        var count = 0
+        for (node in screen.nodes) {
+            val combined = "${node.text.orEmpty()} ${node.desc.orEmpty()} ${node.resId.orEmpty()}".lowercase()
+            if (STEPPER_SIGNAL_REGEX.containsMatchIn(combined)) {
+                count++
+            }
+        }
+        return count
+    }
+
+    companion object {
+        private val STEPPER_SIGNAL_REGEX = Regex(
+            """\b(?:increase\s+quantity|decrease\s+quantity|quantity\s+[1-9]\d*|qty\s*[:=]?\s*[1-9]\d*|quantity_plus|quantity_minus|remove\s+item)\b""",
+            RegexOption.IGNORE_CASE,
+        )
     }
 
     private fun productTokens(value: String): Set<String> =

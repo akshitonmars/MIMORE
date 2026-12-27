@@ -321,7 +321,8 @@ class AccessibilityBridge @Inject constructor(
         val hud = floatingHudManager
         if (hud != null) {
             hud.setTemporarilyHiddenForCapture(true)
-            kotlinx.coroutines.delay(40L)
+            // Wait ~80ms (2 display frames) so SurfaceFlinger flushes INVISIBLE before takeScreenshot().
+            kotlinx.coroutines.delay(80L)
         }
         return try {
             svc.takeRawScreenshotBitmap()

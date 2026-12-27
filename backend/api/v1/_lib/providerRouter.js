@@ -40,13 +40,14 @@ const PER_PROVIDER_DEFAULT_CAPS = {
 // (comfortably inside Android OkHttp's shared 30s readTimeout / 35s callTimeout).
 const TOTAL_REQUEST_BUDGET_MS = 12000;
 const VISION_REQUEST_BUDGET_MS = 16000;
-const TRANSIENT_MODEL_COOLDOWN_MS = 180 * 1000;
+const TRANSIENT_MODEL_COOLDOWN_MS = 45 * 1000;
 const GROQ_RATE_LIMIT_COOLDOWN_MS = 60 * 1000;
+const OPENROUTER_INFLIGHT_COOLDOWN_MS = 20 * 1000;
 const noThinkingModels = new Set();
 const PERMANENT_BILLING_COOLDOWN_MS = 30 * 60 * 1000;
 const PERMANENT_AUTH_COOLDOWN_MS = 30 * 60 * 1000;
-const RATE_LIMIT_BASE_COOLDOWN_MS = 180 * 1000;
-const TRANSIENT_BASE_COOLDOWN_MS = 180 * 1000;
+const RATE_LIMIT_BASE_COOLDOWN_MS = 45 * 1000;
+const TRANSIENT_BASE_COOLDOWN_MS = 45 * 1000;
 const MAX_COOLDOWN_MS = 30 * 60 * 1000;
 
 export const SYSTEM_PROMPT = CORE_AGENT_SYSTEM_PROMPT;
@@ -369,12 +370,28 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
     return null;
   };
   const parsedNodeId = toFiniteNum(parsed.node_id);
-  const rawX = toFiniteNum(parsed.x_pct) ?? toFiniteNum(parsed.x);
-  const rawY = toFiniteNum(parsed.y_pct) ?? toFiniteNum(parsed.y);
-  const xPct = rawX === null ? null : (rawX > 1 ? rawX / 1000 : rawX);
-  const yPct = rawY === null ? null : (rawY > 1 ? rawY / 1000 : rawY);
-  if (normalizedAction === 'tap' && parsedNodeId === null && (xPct === null || yPct === null)) {
-    throw createProviderError(502, true, false, `${providerName}: tap action missing both node_id and coordinates`);
+  const directXPct = toFiniteNum(parsed.x_pct);
+  const directYPct = toFiniteNum(parsed.y_pct);
+  const rawX = directXPct ?? toFiniteNum(parsed.x);
+  const rawY = directYPct ?? toFiniteNum(parsed.y);
+  // Reject explicit out-of-range x_pct / y_pct (e.g. Qwen3-VL returning raw pixel ratios like 2.377)
+  // rather than letting Android clamp them to the bottom navigation bar.
+  if (normalizedAction === 'tap' && parsedNodeId === null) {
+    if (directXPct !== null && (directXPct < 0 || directXPct > 1)) {
+      throw createProviderError(502, true, false, `${providerName}: invalid out-of-range x_pct=${directXPct}`);
+    }
+    if (directYPct !== null && (directYPct < 0 || directYPct > 1)) {
+      throw createProviderError(502, true, false, `${providerName}: invalid out-of-range y_pct=${directYPct}`);
+    }
+  }
+  const xPct = rawX === null ? null : (directXPct !== null ? directXPct : (rawX > 1 ? rawX / 1000 : rawX));
+  const yPct = rawY === null ? null : (directYPct !== null ? directYPct : (rawY > 1 ? rawY / 1000 : rawY));
+  if (normalizedAction === 'tap' && (
+    (parsedNodeId === null && (xPct === null || yPct === null)) ||
+    (xPct !== null && (xPct < 0 || xPct > 1)) ||
+    (yPct !== null && (yPct < 0 || yPct > 1))
+  )) {
+    throw createProviderError(502, true, false, `${providerName}: tap action missing valid node_id or normalized [0,1] coordinates`);
   }
   const conciseThought = String(parsed.thought || '').trim().split(/\s+/).slice(0, 12).join(' ');
 
@@ -497,8 +514,13 @@ export function classifyHttpFailure(providerLabel, status, bodyText, retryAfterH
   const retryAfterSec = Number(retryAfterHeader);
   const retryAfterMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 0;
 
-  // Permanent billing / credit / auth errors — NEVER retry.
+  // OpenRouter "in-flight" / "in_flight_budget" HTTP 402 is transient concurrency contention,
+  // NOT permanent credit exhaustion — use a short 20s cooldown instead of a 30m lockout.
   if (status === 402) {
+    const lower = snippet.toLowerCase();
+    if (lower.includes('in-flight') || lower.includes('in_flight_budget') || lower.includes('in flight')) {
+      return createProviderError(402, true, false, `${providerLabel} HTTP 402 transient in-flight budget: ${snippet}`, OPENROUTER_INFLIGHT_COOLDOWN_MS);
+    }
     return createProviderError(402, false, true, `${providerLabel} HTTP 402: Insufficient credits (${snippet})`);
   }
   if (status === 401 || status === 403) {
@@ -576,14 +598,20 @@ export class ProviderHealthRegistry {
 
   recordFailure(providerId, err, nowMs = Date.now(), { isVisionCall = false, model = '' } = {}) {
     const isGroq = providerId === 'groq' || providerId === 'groq_120b';
-    const cooldownMs = err.status === 402
-      ? PERMANENT_BILLING_COOLDOWN_MS
-      : (err.status === 401 || err.status === 403 || err.permanent)
-        ? PERMANENT_AUTH_COOLDOWN_MS
-        : (err.status === 429 && isGroq)
-          ? Math.max(err.retryAfterMs || 0, GROQ_RATE_LIMIT_COOLDOWN_MS)
-          : Math.max(err.retryAfterMs || 0, TRANSIENT_MODEL_COOLDOWN_MS);
-    const nextStatus = (err.status === 402 || err.status === 401 || err.status === 403 || err.permanent)
+    const msgLower = String(err.message || '').toLowerCase();
+    const isTransient402 = err.status === 402 && !err.permanent && (
+      msgLower.includes('in-flight') || msgLower.includes('in_flight_budget') || msgLower.includes('in flight')
+    );
+    const cooldownMs = isTransient402
+      ? OPENROUTER_INFLIGHT_COOLDOWN_MS
+      : err.status === 402
+        ? PERMANENT_BILLING_COOLDOWN_MS
+        : (err.status === 401 || err.status === 403 || err.permanent)
+          ? PERMANENT_AUTH_COOLDOWN_MS
+          : (err.status === 429 && isGroq)
+            ? Math.max(err.retryAfterMs || 0, GROQ_RATE_LIMIT_COOLDOWN_MS)
+            : Math.max(err.retryAfterMs || 0, TRANSIENT_MODEL_COOLDOWN_MS);
+    const nextStatus = (!isTransient402 && (err.status === 402 || err.status === 401 || err.status === 403 || err.permanent))
       ? 'exhausted'
       : 'cooldown';
 
@@ -996,6 +1024,7 @@ async function runResilientInference(
 
       try {
         let result;
+        let effectiveMaxTokens = maxTokens;
         if (id === 'gemini' || id === 'gemini_vision') {
           result = await invokeGemini(
             cfg,
@@ -1038,7 +1067,7 @@ async function runResilientInference(
           const isGptOss = cfg.model.toLowerCase().includes('gpt-oss');
           // Reasoning models (openai/gpt-oss-20b / 120b) need 640 output tokens so internal
           // reasoning tokens never starve the JSON response and trigger json_validate_failed.
-          const groqMaxTokens = isGptOss ? 640 : Math.min(maxTokens, 320);
+          effectiveMaxTokens = isGptOss ? 640 : Math.min(maxTokens, 320);
           const groqExtraBody = isGptOss ? { reasoning_effort: 'low' } : {};
           result = await invokeOpenAiCompatible(
             cfg,
@@ -1046,7 +1075,7 @@ async function runResilientInference(
             systemPrompt,
             prompt,
             null,
-            groqMaxTokens,
+            effectiveMaxTokens,
             callTimeoutMs,
             fetchImpl,
             parser,
@@ -1110,7 +1139,7 @@ async function runResilientInference(
           attempt,
           ok: true,
           latencyMs,
-          maxTokens,
+          maxTokens: effectiveMaxTokens,
           tokenUsage: result.tokenUsage,
         });
 
@@ -1120,7 +1149,7 @@ async function runResilientInference(
           provider: id,
           model: cfg.model,
           latencyMs,
-          maxTokens,
+          maxTokens: effectiveMaxTokens,
           tokenUsage: result.tokenUsage,
           fallbackUsed: i > 0,
         });
@@ -1131,7 +1160,7 @@ async function runResilientInference(
           failoverReason: failureSummaries.length > 0 ? failureSummaries.join(' -> ') : null,
           telemetry: {
             latencyMs,
-            maxTokens,
+            maxTokens: effectiveMaxTokens,
             tokenUsage: result.tokenUsage,
             attempts,
           },

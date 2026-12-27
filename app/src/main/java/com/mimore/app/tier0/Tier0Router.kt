@@ -251,15 +251,8 @@ class Tier0Router @Inject constructor(
                 return Tier0ActionOutcome(true, "Opened Instagram story camera.", launchedPackage = DeepLinkRegistry.PKG_INSTAGRAM)
             }
         }
-        PLAY_STORE_SINGLE_REGEX.find(trimmed)?.let { match ->
-            val app = match.groupValues[1].trim()
-            if (app.length >= 2) {
-                val spec = deepLinkRegistry.playStoreInstall(app)
-                if (deepLinkRegistry.launch(spec)) {
-                    return Tier0ActionOutcome(true, "Opened Play Store page for $app.", launchedPackage = DeepLinkRegistry.PKG_PLAY_STORE)
-                }
-            }
-        }
+        // Note: single-app "install/download <app>" is handled in tryHeadStart() (NOT COMPLETED at Step 0)
+        // so the agent continues on Play Store to tap "Install" and watch installation if requested.
 
         // 6. Direct YouTube search (search/find finish in Tier 0; play/watch are Head-Start so Step 1 taps the video)
         YOUTUBE_SEARCH_REGEX.find(trimmed)?.let { match ->
@@ -309,6 +302,21 @@ class Tier0Router @Inject constructor(
     fun tryHeadStart(goal: String): Tier0ActionOutcome? {
         val trimmed = goal.trim()
         val blocked = configSource.currentConfig().protectedAppPackages
+
+        // Play Store install head-start for single- or multi-step goals ("install reddit from play store", "install zomato and login").
+        // Opens market://details?id=<pkg> and continues to Step 1 so Mimore taps Install.
+        PLAY_STORE_SINGLE_REGEX.find(trimmed)?.let { match ->
+            val appName = match.groupValues[1].trim().trim('"', '\'', ' ', ',', '.')
+            val knownPkg = deepLinkRegistry.lookupKnownPackage(appName)
+            val spec = deepLinkRegistry.playStoreInstall(knownPkg ?: appName)
+            if (deepLinkRegistry.launch(spec)) {
+                return Tier0ActionOutcome(
+                    success = true,
+                    detail = "Opened Play Store page for $appName; tap Install next.",
+                    launchedPackage = DeepLinkRegistry.PKG_PLAY_STORE,
+                )
+            }
+        }
 
         // Play Store install head-start for multi-step tasks like "Install Zomato and login"
         MULTISTEP_INSTALL_REGEX.find(trimmed)?.let { match ->

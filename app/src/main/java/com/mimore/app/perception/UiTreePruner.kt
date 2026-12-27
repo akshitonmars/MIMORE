@@ -167,7 +167,8 @@ class UiTreePruner @Inject constructor(
             val isStepperContainer = resIdLower.contains("stepper")
             val isListRowRollup = node.isClickable && !hasText && !hasDesc && (
                 resIdLower.contains("contact_row_container") ||
-                    (shortCls in wrapperClasses && node.bounds.width > (screenWidthPx * 0.70f))
+                    resIdLower.contains("row_container") ||
+                    node.bounds.width > (screenWidthPx * 0.70f)
                 )
             val isAvatar = isAvatarNode(node, shortCls, resIdLower)
 
@@ -221,7 +222,7 @@ class UiTreePruner @Inject constructor(
 
                 val rolledUpLabel = when {
                     isStepperContainer -> extractStepperLabel(node)
-                    isListRowRollup -> extractRowDescendantText(node, maxDepth = 4)
+                    isListRowRollup -> extractRowDescendantText(node, maxDepth = 7)
                     else -> null
                 }
 
@@ -296,12 +297,14 @@ class UiTreePruner @Inject constructor(
             .coerceAtMost(maxChars / 3)
 
         var nextId = 1
+        var nextStaticId = -1
         var clickableCount = 0
         var hasLoadingCopy = false
         var remainingPriorityChars = reservedPriorityChars
 
         for ((candidate, role) in preClassified) {
-            val nodeId = nextId
+            val isNumberedTarget = candidate.raw.isClickable || candidate.raw.isEditable || candidate.raw.isCheckable
+            val nodeId = if (isNumberedTarget) nextId else nextStaticId
             val flags = buildFlags(
                 clickable = candidate.raw.isClickable,
                 parentClickable = candidate.parentClickable,
@@ -344,16 +347,9 @@ class UiTreePruner @Inject constructor(
                 ?: harvestedLabel
                 ?: resourceFallback
 
-            // Spatial fallback: if an ADD/+ button had no card ancestor title, match the nearest text node above/left.
-            val fallbackProductTitle = if (
-                candidate.boundProductTitle == null &&
-                isShortCommerceActionLabel(rawTextSnippet ?: rawDescSnippet)
-            ) {
-                findSpatialProductTitle(candidate.raw.bounds, candidates, screenWidthPx, screenHeightPx)
-            } else {
-                null
-            }
-            val effectiveProductTitle = (candidate.boundProductTitle ?: fallbackProductTitle)
+            // Strict same-card ADD binder ONLY (never fall back spatially to adjacent cards,
+            // which previously bound "Increase quantity" from a neighboring stepper).
+            val effectiveProductTitle = candidate.boundProductTitle
                 ?.normalizeWhitespace(36)
 
             val textSnippet = if (effectiveProductTitle != null && !rawTextSnippet.isNullOrBlank() &&
@@ -409,11 +405,17 @@ class UiTreePruner @Inject constructor(
                 if (candidate.isProductCardContainer) add("PRODUCT_CARD")
             }.joinToString(",")
 
-            val formattedLine = formatCompactLine(
-                pruned,
-                extraFlags,
-                if (effectiveProductTitle != null) UiSemanticRole.ADD_TO_CART else role,
-            )
+            val formattedLine = if (isNumberedTarget) {
+                formatCompactLine(
+                    pruned,
+                    extraFlags,
+                    if (effectiveProductTitle != null) UiSemanticRole.ADD_TO_CART else role,
+                )
+            } else {
+                val label = (pruned.text ?: pruned.desc ?: pruned.hint)?.trim().orEmpty()
+                if (label.isEmpty()) continue
+                "TEXT: \"$label\""
+            }
             val isPriority = role in priorityRoles
             val effectiveMax = if (isPriority) maxChars else (maxChars - remainingPriorityChars)
             if (lineBuilder.length + formattedLine.length + 1 > effectiveMax) {
@@ -423,18 +425,25 @@ class UiTreePruner @Inject constructor(
                 remainingPriorityChars = (remainingPriorityChars - (formattedLine.length + 1)).coerceAtLeast(0)
             }
 
-            nextId++
-            if (pruned.clickable && pruned.enabled) clickableCount++
+            if (isNumberedTarget) {
+                nextId++
+                if (pruned.clickable && pruned.enabled) clickableCount++
+                targets[nodeId] = NodeTarget(
+                    nodeId = nodeId,
+                    bounds = candidate.raw.bounds,
+                    viewIdResourceName = candidate.raw.viewIdResourceName,
+                    rawText = candidate.raw.text,
+                    contentDescription = candidate.raw.contentDescription
+                        ?: effectiveProductTitle?.let { "${rawDescSnippet ?: "ADD"} ($it)" }
+                        ?: candidate.rolledUpLabel
+                        ?: resourceFallback,
+                    className = candidate.raw.className,
+                    semanticRole = if (effectiveProductTitle != null) UiSemanticRole.ADD_TO_CART else role,
+                )
+            } else {
+                nextStaticId--
+            }
             prunedNodes += pruned
-            targets[nodeId] = NodeTarget(
-                nodeId = nodeId,
-                bounds = candidate.raw.bounds,
-                viewIdResourceName = candidate.raw.viewIdResourceName,
-                rawText = candidate.raw.text,
-                contentDescription = candidate.raw.contentDescription ?: effectiveProductTitle?.let { "${rawDescSnippet ?: "ADD"} ($it)" } ?: resourceFallback,
-                className = candidate.raw.className,
-                semanticRole = if (effectiveProductTitle != null) UiSemanticRole.ADD_TO_CART else role,
-            )
             lineBuilder.append(formattedLine).append('\n')
 
             structureBuilder
@@ -563,19 +572,26 @@ class UiTreePruner @Inject constructor(
         }
         val builder = StringBuilder(header)
         for (node in updatedNodes) {
-            val role = UiSemanticRole.entries.firstOrNull { it.wireValue == node.semanticRole } ?: UiSemanticRole.UNKNOWN
-            val flags = buildFlags(
-                clickable = node.clickable,
-                parentClickable = node.parentClickable,
-                editable = node.editable,
-                scrollable = node.scrollable,
-                enabled = node.enabled,
-                selected = node.selected,
-                checkable = false,
-                checked = false,
-                isVirtualOcr = node.isVirtualOcr,
-            )
-            val line = formatCompactLine(node, flags, role)
+            val isNumbered = node.nodeId > 0 && (node.clickable || node.editable || node.isVirtualOcr)
+            val line = if (isNumbered) {
+                val role = UiSemanticRole.entries.firstOrNull { it.wireValue == node.semanticRole } ?: UiSemanticRole.UNKNOWN
+                val flags = buildFlags(
+                    clickable = node.clickable,
+                    parentClickable = node.parentClickable,
+                    editable = node.editable,
+                    scrollable = node.scrollable,
+                    enabled = node.enabled,
+                    selected = node.selected,
+                    checkable = false,
+                    checked = false,
+                    isVirtualOcr = node.isVirtualOcr,
+                )
+                formatCompactLine(node, flags, role)
+            } else {
+                val label = (node.text ?: node.desc ?: node.hint)?.trim().orEmpty()
+                if (label.isEmpty()) continue
+                "TEXT: \"$label\""
+            }
             if (builder.length + line.length + 1 <= maxChars) {
                 builder.append('\n').append(line)
             }
@@ -763,12 +779,18 @@ class UiTreePruner @Inject constructor(
     private fun extractRowDescendantText(node: RawUiNode, maxDepth: Int): String? {
         val texts = mutableListOf<String>()
         fun walk(n: RawUiNode, depth: Int) {
-            if (depth > maxDepth || texts.size >= 3 || !n.isVisibleToUser) return
+            if (depth > maxDepth || texts.size >= 4 || !n.isVisibleToUser) return
             val cls = shortenClassName(n.className)
-            if (cls == "TextView") {
-                val t = n.text?.trim()?.takeIf { it.isNotEmpty() }
-                if (t != null && !t.equals("group profile icon", true) && !t.equals("profile icon", true)) {
-                    texts += t
+            val candidate = when {
+                cls == "TextView" -> n.text?.trim()
+                cls != "ImageView" -> n.text?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: n.contentDescription?.trim()?.takeIf { it.isNotEmpty() }
+                else -> null
+            }
+            if (!candidate.isNullOrBlank()) {
+                val lower = candidate.lowercase()
+                if (!lower.contains("group profile icon") && !lower.contains("profile icon") && !lower.contains("profile picture")) {
+                    texts += candidate
                 }
             }
             for (c in n.children) walk(c, depth + 1)
@@ -873,7 +895,7 @@ class UiTreePruner @Inject constructor(
             RegexOption.IGNORE_CASE,
         )
         private val NON_PRODUCT_TITLE_REGEX = Regex(
-            """^(?:₹\s*\d[\d,.]*|rs\.?\s*\d[\d,.]*|\d+(?:\.\d+)?\s*(?:g|gm|gms|kg|ml|l|ltr|pc|pcs|pack|packs|mins?|hrs?|%)(?:\s+off)?|mrp.*|save\s+.*|off|bestseller|ad|sponsored|\+|-|add|buy|customisable|out\s+of\s+stock|\d+\s+options?|chilled|zero\s+sugar|sugar\s+free|no\s+added\s+sugar|veg|non[- ]?veg|trending|new|popular|view\s+nutritional\s+information.*|nutritional\s+info.*)$""",
+            """^(?:₹\s*\d[\d,.]*|rs\.?\s*\d[\d,.]*|\d+(?:\.\d+)?\s*(?:g|gm|gms|kg|ml|l|ltr|pc|pcs|pack|packs|mins?|hrs?|%)(?:\s+off)?|mrp.*|save\s+.*|off|bestseller|ad|sponsored|\+|-|add|buy|customisable|out\s+of\s+stock|\d+\s+options?|chilled|zero\s+sugar|sugar\s+free|no\s+added\s+sugar|veg|non[- ]?veg|trending|new|popular|view\s+nutritional\s+information.*|nutritional\s+info.*|increase\s+quantity.*|decrease\s+quantity.*|quantity\s*\d*.*|qty.*|remove\s+item.*)$""",
             RegexOption.IGNORE_CASE,
         )
 

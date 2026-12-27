@@ -967,7 +967,7 @@ test('extracts first balanced JSON object when Groq emits trailing garbage or du
   assert.equal(res.body.decision.node_id, 5);
 });
 
-test('circuit breaker enforces 30min on 402/401, 60s on Groq 429, and 180s on 408/503', () => {
+test('circuit breaker enforces 30min on 402/401, 20s on OpenRouter in-flight 402, 60s on Groq 429, and 45s on 408/503', () => {
   const reg = new ProviderHealthRegistry();
   const t0 = 1_000_000;
   reg.recordFailure('openrouter', { status: 402, permanent: true, message: 'No credits' }, t0);
@@ -976,7 +976,12 @@ test('circuit breaker enforces 30min on 402/401, 60s on Groq 429, and 180s on 40
 
   assert.equal(reg.getState('openrouter').cooldownUntilMs - t0, 30 * 60 * 1000);
   assert.equal(reg.getState('groq', 'openai/gpt-oss-20b').cooldownUntilMs - t0, 60 * 1000);
-  assert.equal(reg.getState('gemini_vision', 'gemini-3.8-flash').cooldownUntilMs - t0, 180 * 1000);
+  assert.equal(reg.getState('gemini_vision', 'gemini-3.8-flash').cooldownUntilMs - t0, 45 * 1000);
+
+  const reg2 = new ProviderHealthRegistry();
+  reg2.recordFailure('openrouter', { status: 402, permanent: false, message: 'OpenRouter HTTP 402 transient in-flight budget' }, t0);
+  assert.equal(reg2.getState('openrouter').status, 'cooldown');
+  assert.equal(reg2.getState('openrouter').cooldownUntilMs - t0, 20 * 1000);
 });
 
 test('routes SOM_VISION without gemini-helium: gemini-3.8-flash (4s) -> cloudflare -> qwen_vl with 180s breaker', async () => {
@@ -1022,10 +1027,10 @@ test('routes SOM_VISION without gemini-helium: gemini-3.8-flash (4s) -> cloudfla
 
   assert.equal(first.ok, true);
   assert.deepEqual(seenCalls, ['gemini-3.8-flash', 'cloudflare']);
-  // 180s vision circuit breaker puts gemini_vision on cooldown after HTTP 503.
+  // 45s transient vision circuit breaker puts gemini_vision on cooldown after HTTP 503.
   const snap = registry.snapshot(getProviderConfigs({ GEMINI_API_KEY: 'gem-key' }));
   assert.equal(snap.gemini_vision.status, 'cooldown');
-  assert.ok(snap.gemini_vision.cooldownRemainingMs > 150000);
+  assert.ok(snap.gemini_vision.cooldownRemainingMs > 30000 && snap.gemini_vision.cooldownRemainingMs <= 45000);
 
   // Next step skips gemini-3.8-flash and goes straight to cloudflare.
   seenCalls.length = 0;
@@ -1272,4 +1277,60 @@ test('parses string node_id and fails over when tap omits both node_id and coord
   assert.equal(callCount, 2);
   assert.equal(res.body.decision.action, 'tap');
   assert.equal(res.body.decision.node_id, 7);
+});
+
+test('rejects out-of-range y_pct=2.377 from vision model and fails over cleanly, and logs Groq 640 maxTokens', async () => {
+  let calls = 0;
+  const res = await executeWithOrchestration(
+    {
+      goal: 'Tap Diet Coke ADD',
+      step: 4,
+      maxSteps: 28,
+      perception_mode: 'SOM_VISION',
+      screenshotBase64: 'ZmFrZQ==',
+      prunedScreenText: '#5 Button [CLICKABLE] "ADD (Diet Coke)"',
+    },
+    {
+      env: {
+        GEMINI_API_KEY: 'gem-key',
+        CLOUDFLARE_API_KEY: 'cf-key',
+        CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+      },
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return jsonResponse(200, {
+            candidates: [{
+              content: { parts: [{ text: JSON.stringify({ thought: 'Bad coords', action: 'tap_xy', x_pct: 0.5, y_pct: 2.377 }) }] },
+            }],
+          });
+        }
+        return jsonResponse(200, {
+          choices: [{ message: { content: JSON.stringify({ thought: 'Tap add', action: 'tap_node', node_id: 5 }) } }],
+        });
+      },
+    },
+  );
+  assert.equal(res.ok, true);
+  assert.equal(calls, 2);
+  assert.equal(res.body.decision.node_id, 5);
+
+  const groqRes = await executeWithOrchestration(
+    { goal: 'Open search', step: 1, maxSteps: 15, prunedScreenText: '#1 Button [CLICKABLE] "Search"' },
+    {
+      env: { GROQ_API_KEY: 'groq-key' },
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async () => jsonResponse(200, {
+        choices: [{ message: { content: JSON.stringify({ thought: 'Tap search', action: 'tap_node', node_id: 1 }) } }],
+      }),
+    },
+  );
+  assert.equal(groqRes.ok, true);
+  assert.equal(groqRes.body.telemetry.maxTokens, 640);
+  assert.equal(groqRes.body.telemetry.attempts[0].maxTokens, 640);
 });
