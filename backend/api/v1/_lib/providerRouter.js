@@ -1036,7 +1036,9 @@ async function runResilientInference(
           );
         } else if (id === 'groq' || id === 'groq_120b') {
           const isGptOss = cfg.model.toLowerCase().includes('gpt-oss');
-          const groqMaxTokens = Math.min(maxTokens, 320);
+          // Reasoning models (openai/gpt-oss-20b / 120b) need 640 output tokens so internal
+          // reasoning tokens never starve the JSON response and trigger json_validate_failed.
+          const groqMaxTokens = isGptOss ? 640 : Math.min(maxTokens, 320);
           const groqExtraBody = isGptOss ? { reasoning_effort: 'low' } : {};
           result = await invokeOpenAiCompatible(
             cfg,

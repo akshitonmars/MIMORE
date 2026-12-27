@@ -104,9 +104,23 @@ class SomRenderer @Inject constructor() {
             }
             val textBounds = Rect()
             var markedCount = 0
-            for (node in screen.nodes) {
-                if (markedCount >= MAX_SOM_BADGES) break
-                if (!node.clickable && !node.editable && !node.parentClickable && !node.isVirtualOcr) continue
+            // Prioritise real clickable/editable/virtual OCR targets; skip redundant parentClickable
+            // child duplicates so Blinkit/Zepto product ADD buttons never get cut off past the cap.
+            val badgeCandidates = screen.nodes.filter { node ->
+                (node.clickable || node.editable || node.isVirtualOcr) &&
+                    node.enabled &&
+                    screen.nodeTargets[node.nodeId]?.bounds?.isValidArea == true
+            }.sortedByDescending { node ->
+                val txt = "${node.text.orEmpty()} ${node.desc.orEmpty()} ${node.resId.orEmpty()}".lowercase()
+                when {
+                    txt.contains("add (") || txt == "add" || txt.contains("stepper") || txt.contains("view cart") || txt.contains("add to cart") -> 3
+                    txt.contains("search") -> 2
+                    node.isVirtualOcr -> 1
+                    else -> 0
+                }
+            }.take(MAX_SOM_BADGES)
+
+            for (node in badgeCandidates) {
                 val rawBounds = screen.nodeTargets[node.nodeId]?.bounds ?: continue
                 if (!rawBounds.isValidArea) continue
 
@@ -122,8 +136,9 @@ class SomRenderer @Inject constructor() {
                 val padX = 7f
                 val pillW = (textBounds.width() + padX * 2f).coerceAtLeast(24f)
                 val pillH = 22f
-                val pillLeft = left.coerceIn(1f, (dstW - pillW - 1f).coerceAtLeast(1f))
-                val pillTop = (top - 2f).coerceIn(1f, (dstH - pillH - 1f).coerceAtLeast(1f))
+                // Offset badge slightly above-left so it never covers the first letters of button/item text.
+                val pillLeft = (left - 4f).coerceIn(1f, (dstW - pillW - 1f).coerceAtLeast(1f))
+                val pillTop = (top - pillH - 2f).coerceAtLeast(1f).coerceIn(1f, (dstH - pillH - 1f).coerceAtLeast(1f))
                 val pillRect = RectF(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH)
 
                 canvas.drawRoundRect(pillRect, 6f, 6f, pillPaint)
@@ -151,7 +166,7 @@ class SomRenderer @Inject constructor() {
     companion object {
         const val TARGET_WIDTH_PX = 720
         const val JPEG_QUALITY = 55
-        const val MAX_SOM_BADGES = 35
+        const val MAX_SOM_BADGES = 45
         private val INK_PRIMARY_COLOR = Color.argb(217, 0x19, 0x18, 0x15)
         private val BOX_STROKE_COLOR = Color.argb(120, 0x19, 0x18, 0x15)
     }

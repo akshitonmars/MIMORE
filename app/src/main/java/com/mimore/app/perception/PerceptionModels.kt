@@ -36,6 +36,7 @@ enum class ScreenNavigationState(val wireValue: String) {
     CHECKOUT_OR_PAYMENT("checkout_payment"),
     CHAT_LIST("chat_list"),
     CONVERSATION_THREAD("conversation_thread"),
+    MEDIA_VIEWER("media_viewer"),
     ATTACHMENT_SHEET("attachment_sheet"),
     SYSTEM_DIALOG("system_dialog"),
     PERMISSION_PROMPT("permission_prompt"),

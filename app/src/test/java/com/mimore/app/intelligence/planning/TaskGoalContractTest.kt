@@ -130,19 +130,21 @@ class TaskGoalContractTest {
     }
 
     @Test
-    fun rejectsUnrelatedProductAndDoesNotCountUnknownTitles() {
+    fun doesNotCountUnknownTitlesAndDoesNotOverrideAddTapWithScroll() {
         val goal = TaskGoalContract.parse("Add two types of bread to cart")
         val progress = TaskProgressLedger(goal)
         assertFalse(progress.recordVerifiedAdd(""))
         val screen = screen(
             state = ScreenNavigationState.SEARCH_RESULTS,
             nodes = listOf(
-                node(1, "Sweet Bun", UiSemanticRole.TEXT_LABEL),
+                node(1, "Coca-Cola Diet Coke Soft Drink", UiSemanticRole.TEXT_LABEL),
                 node(2, "Add", UiSemanticRole.ADD_TO_CART, clickable = true),
             ),
         )
+        // v0.5.2: category scroll override removed so valid ADD taps execute directly.
         val guarded = ActionPreconditionGuard.enforce(goal, progress, screen, AgentDecision(action = "tap", nodeId = 2))
-        assertEquals("ask_user", guarded.action)
+        assertEquals("tap", guarded.action)
+        assertEquals(2, guarded.nodeId)
         assertFalse(progress.quotaMet)
     }
 

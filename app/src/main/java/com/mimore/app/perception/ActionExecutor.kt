@@ -131,12 +131,16 @@ class ActionExecutor @Inject constructor(
             return ActionResult.Failed("Node #$resolvedId not found or could not be tapped")
         }
 
-        // Instant local post-tap verification when XML did not immediately change
+        // Instant local post-tap verification capped tightly so exec stays <= 1400ms total.
+        val execStartMs = System.currentTimeMillis()
         if (beforeDHash != null && target != null && target.bounds.isValidArea) {
-            delay(400)
+            delay(250)
             val freshXmlHash = (accessibilityBridge.captureScreen() as? PerceptionState.Ready)?.screen?.screenHash
-            if (freshXmlHash == preHash) {
-                val afterDHash = accessibilityBridge.captureDHash()
+            val remainingBudgetMs = MAX_EXEC_VERIFY_MS - (System.currentTimeMillis() - execStartMs)
+            if (freshXmlHash == preHash && remainingBudgetMs > 250L) {
+                val afterDHash = kotlinx.coroutines.withTimeoutOrNull(remainingBudgetMs.coerceAtMost(500L)) {
+                    accessibilityBridge.captureDHash()
+                }
                 if (afterDHash != null) {
                     val dist = ScreenDiffGuard.hammingDistance(beforeDHash, afterDHash)
                     lastDiffHamming = dist
@@ -309,13 +313,15 @@ class ActionExecutor @Inject constructor(
             }
         }
 
+        // Fallback smooth 380ms swipe in the safe center-left lane (x=45%) so we never
+        // accidentally phantom-tap right-aligned ADD buttons (x=80%-95%).
         val (width, height) = accessibilityBridge.getScreenDimensions()
-        val x = width * 0.5f
+        val x = width * SAFE_SCROLL_LANE_X_RATIO
         val (startY, endY) = when (direction) {
-            ScrollDirection.DOWN -> (height * 0.75f) to (height * 0.25f)
-            ScrollDirection.UP -> (height * 0.30f) to (height * 0.80f)
+            ScrollDirection.DOWN -> (height * 0.75f) to (height * 0.28f)
+            ScrollDirection.UP -> (height * 0.28f) to (height * 0.75f)
         }
-        val swiped = accessibilityBridge.dispatchSwipeGesture(x, startY, x, endY)
+        val swiped = accessibilityBridge.dispatchSwipeGesture(x, startY, x, endY, durationMs = SCROLL_SWIPE_DURATION_MS)
         return if (swiped) {
             ActionResult.Success("Swiped $direction")
         } else {
@@ -451,6 +457,9 @@ class ActionExecutor @Inject constructor(
 
     companion object {
         private const val INLINE_SMALLER_AREA_RATIO = 0.45f
+        private const val SAFE_SCROLL_LANE_X_RATIO = 0.45f
+        private const val SCROLL_SWIPE_DURATION_MS = 380L
+        private const val MAX_EXEC_VERIFY_MS = 1400L
         private val INLINE_ACTION_WORD_REGEX = Regex(
             """\b(?:add|add\s+to\s+cart|add\s+item|buy|buy\s+now|share|like|close|remove)\b""",
             RegexOption.IGNORE_CASE,

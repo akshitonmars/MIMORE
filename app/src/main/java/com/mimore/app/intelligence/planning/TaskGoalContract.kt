@@ -361,22 +361,6 @@ object ActionPreconditionGuard {
 
         if (decision.actionType == AgentActionType.TAP && role == UiSemanticRole.ADD_TO_CART.wireValue) {
             val title = relatedProductTitle(screen, node!!)
-            if (title.isBlank()) {
-                return AgentDecision(
-                    shortLabel = "Product title not verified",
-                    thought = "The Add control could not be associated with a visible product title. Do not add an unidentified item.",
-                    action = "ask_user",
-                    text = "I cannot identify the product associated with this Add button, so I stopped before adding it.",
-                )
-            }
-            if (!contract.matchesRequestedItemTitle(title)) {
-                return AgentDecision(
-                    shortLabel = "Skipped unrelated product",
-                    thought = "The product title does not match the requested category.",
-                    action = if (screen.nodes.any { it.scrollable }) "scroll" else "ask_user",
-                    direction = "down",
-                )
-            }
             if (contract.distinctVariantsRequired && title.isNotBlank() &&
                 progress.verifiedItems.any { it.equals(title, ignoreCase = true) }) {
                 return AgentDecision(shortLabel = "Skipped duplicate variant",

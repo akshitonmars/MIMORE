@@ -823,10 +823,23 @@ class AgentOrchestrator @Inject constructor(
                     stepOcrMs = visualCapture.ocrMs
                     stepDHashBefore = visualCapture.dHash
                     stepModeLabel = perceptionMode.wireValue
-                    val screenshotBytes = if (perceptionMode == PerceptionMode.SOM_VISION) {
+                    var screenshotBytes = if (perceptionMode == PerceptionMode.SOM_VISION) {
                         visualCapture.somJpegBytes
                     } else {
                         null
+                    }
+                    // Never send a completely blind frame (nodes==0 && ocr==0 && screenshot==0B) to /backend;
+                    // wait up to 1500ms for cold-launch splash settle or attach the 720px screenshot first.
+                    if (screen.nodes.isEmpty() && screen.ocrEnrichedCount == 0 && (screenshotBytes == null || screenshotBytes.isEmpty())) {
+                        waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                        val settled = (perceptionGateway.captureScreen() as? PerceptionState.Ready)?.screen
+                        if (settled != null && settled.nodes.isNotEmpty()) {
+                            screen = settled
+                            lastScreen = screen
+                        }
+                        if (screen.nodes.isEmpty() && screen.ocrEnrichedCount == 0) {
+                            screenshotBytes = perceptionGateway.captureCompressedScreenshot()
+                        }
                     }
                     stepSomBytes = if (saveVisualTrace) (visualCapture.somJpegBytes ?: screenshotBytes) else null
                     val inferStartedMs = System.currentTimeMillis()

@@ -159,8 +159,46 @@ class UiTreePruner @Inject constructor(
                 !hasDesc &&
                 !hasHint &&
                 cleanedIdLabel == null
+            val resIdLower = node.viewIdResourceName.orEmpty().substringAfterLast('/').lowercase()
+            val isFullScreenShellWrapper = isFullScreenWrapperId(resIdLower) &&
+                !hasText && !hasDesc && !hasHint &&
+                node.bounds.width > (screenWidthPx * 0.85f) &&
+                node.bounds.height > (screenHeightPx * 0.85f)
+            val isStepperContainer = resIdLower.contains("stepper")
+            val isListRowRollup = node.isClickable && !hasText && !hasDesc && (
+                resIdLower.contains("contact_row_container") ||
+                    (shortCls in wrapperClasses && node.bounds.width > (screenWidthPx * 0.70f))
+                )
+            val isAvatar = isAvatarNode(node, shortCls, resIdLower)
 
-            if (node.bounds.isValidArea && !isPureWrapper &&
+            // Drop redundant [PARENT_CLICKABLE] child TextView/ImageView when its clickable parent
+            // already carries text (or rolls it up) — eliminates Blinkit sidebar double-badging (#17/#18..#24).
+            val clickableAncestor = if (hasParentClickable) {
+                ancestorStack.asReversed().take(3).firstOrNull { it.isClickable }
+            } else {
+                null
+            }
+            val redundantParentClickableChild = clickableAncestor != null &&
+                !isAvatar &&
+                !isStepperContainer &&
+                (shortCls == "TextView" || shortCls == "ImageView") &&
+                !isShortCommerceActionLabel(node.text ?: node.contentDescription) &&
+                run {
+                    val parentLabel = listOfNotNull(
+                        clickableAncestor.text?.takeIf { it.isNotBlank() },
+                        clickableAncestor.contentDescription?.takeIf { it.isNotBlank() },
+                    ).joinToString(" ")
+                    val childLabel = (node.text ?: node.contentDescription).orEmpty().trim()
+                    val parentWillRollUp = clickableAncestor.viewIdResourceName.orEmpty().lowercase().contains("contact_row_container") ||
+                        (shortenClassName(clickableAncestor.className) in wrapperClasses &&
+                            clickableAncestor.bounds.width > (screenWidthPx * 0.70f) &&
+                            parentLabel.isBlank())
+                    (childLabel.isBlank() && shortCls == "ImageView") ||
+                        (childLabel.isNotBlank() && parentLabel.contains(childLabel, ignoreCase = true)) ||
+                        (parentWillRollUp && shortCls == "TextView")
+                }
+
+            if (node.bounds.isValidArea && !isPureWrapper && !isFullScreenShellWrapper && !redundantParentClickableChild &&
                 (isInteractive || hasText || hasDesc || hasHint || (hasParentClickable && cleanedIdLabel != null))
             ) {
                 val rawActionLabel = node.text?.takeIf { it.isNotBlank() }
@@ -181,6 +219,12 @@ class UiTreePruner @Inject constructor(
                     containsShortCommerceActionDescendant(node, maxDepth = 4) &&
                     !isShortCommerceActionLabel(rawActionLabel)
 
+                val rolledUpLabel = when {
+                    isStepperContainer -> extractStepperLabel(node)
+                    isListRowRollup -> extractRowDescendantText(node, maxDepth = 4)
+                    else -> null
+                }
+
                 candidates += CandidateNode(
                     raw = node,
                     shortClass = shortCls,
@@ -189,6 +233,8 @@ class UiTreePruner @Inject constructor(
                     cleanedResLabel = cleanedIdLabel,
                     boundProductTitle = boundProductTitle,
                     isProductCardContainer = isProductCardContainer,
+                    isAvatar = isAvatar,
+                    rolledUpLabel = rolledUpLabel,
                 )
             }
 
@@ -206,10 +252,12 @@ class UiTreePruner @Inject constructor(
         scan(redactedRoot, clickableAncestorDistance = 0)
 
         val limitedCandidates = if (candidates.size > maxNodes) {
-            val interactive = candidates.filter { it.isInteractive }
+            // Reserve XML budget for commerce actions (ADD, stepper, View Cart, Search) before
+            // generic wrappers or side-rail tabs.
+            val commercePriority = candidates.filter { isCommercePriorityCandidate(it) }
+            val otherInteractive = candidates.filter { it.isInteractive && !isCommercePriorityCandidate(it) }
             val passive = candidates.filterNot { it.isInteractive }
-            val keep = (interactive + passive.take((maxNodes - interactive.size).coerceAtLeast(0)))
-                .take(maxNodes)
+            val keep = (commercePriority + otherInteractive + passive).take(maxNodes)
             val keepSet = keep.toSet()
             candidates.filter { it in keepSet }
         } else {
@@ -292,6 +340,7 @@ class UiTreePruner @Inject constructor(
 
             val rawTextSnippet = directText
             val rawDescSnippet = directDesc?.takeIf { it != directText }
+                ?: candidate.rolledUpLabel
                 ?: harvestedLabel
                 ?: resourceFallback
 
@@ -354,9 +403,15 @@ class UiTreePruner @Inject constructor(
                 },
             )
 
+            val extraFlags = buildList {
+                if (flags.isNotEmpty()) add(flags)
+                if (candidate.isAvatar) add("AVATAR")
+                if (candidate.isProductCardContainer) add("PRODUCT_CARD")
+            }.joinToString(",")
+
             val formattedLine = formatCompactLine(
                 pruned,
-                if (candidate.isProductCardContainer && flags.isNotEmpty()) "$flags,PRODUCT_CARD" else flags,
+                extraFlags,
                 if (effectiveProductTitle != null) UiSemanticRole.ADD_TO_CART else role,
             )
             val isPriority = role in priorityRoles
@@ -663,7 +718,64 @@ class UiTreePruner @Inject constructor(
         val cleanedResLabel: String?,
         val boundProductTitle: String? = null,
         val isProductCardContainer: Boolean = false,
+        val isAvatar: Boolean = false,
+        val rolledUpLabel: String? = null,
     )
+
+    private fun isCommercePriorityCandidate(cand: CandidateNode): Boolean {
+        val label = "${cand.raw.text.orEmpty()} ${cand.raw.contentDescription.orEmpty()} ${cand.rolledUpLabel.orEmpty()} ${cand.raw.viewIdResourceName.orEmpty()}".lowercase()
+        return cand.boundProductTitle != null ||
+            isShortCommerceActionLabel(cand.raw.text ?: cand.raw.contentDescription) ||
+            label.contains("stepper") ||
+            label.contains("view cart") ||
+            label.contains("add to cart") ||
+            label.contains("search")
+    }
+
+    private fun isAvatarNode(node: RawUiNode, shortCls: String, resIdLower: String): Boolean {
+        val descLower = node.contentDescription.orEmpty().lowercase()
+        val textLower = node.text.orEmpty().lowercase()
+        if (resIdLower.contains("contact_photo") || resIdLower.contains("avatar")) return true
+        if (descLower.contains("profile icon") || descLower.contains("group icon") || descLower.contains("profile picture")) return true
+        if (shortCls == "ImageView" && (descLower.contains("picture") || textLower.contains("picture") || descLower.contains("photo"))) return true
+        return false
+    }
+
+    private fun isFullScreenWrapperId(resIdLower: String): Boolean {
+        return resIdLower == "coordinator" ||
+            resIdLower == "touch_outside" ||
+            resIdLower == "container" ||
+            resIdLower == "root"
+    }
+
+    private fun extractStepperLabel(node: RawUiNode): String? {
+        val tokens = mutableListOf<String>()
+        fun walk(n: RawUiNode, depth: Int) {
+            if (depth > 4 || tokens.size >= 4) return
+            n.text?.trim()?.takeIf { it.isNotEmpty() }?.let(tokens::add)
+                ?: n.contentDescription?.trim()?.takeIf { it.isNotEmpty() }?.let(tokens::add)
+            for (c in n.children) walk(c, depth + 1)
+        }
+        walk(node, 0)
+        return tokens.distinct().takeIf { it.isNotEmpty() }?.joinToString(" ")?.take(40)
+    }
+
+    private fun extractRowDescendantText(node: RawUiNode, maxDepth: Int): String? {
+        val texts = mutableListOf<String>()
+        fun walk(n: RawUiNode, depth: Int) {
+            if (depth > maxDepth || texts.size >= 3 || !n.isVisibleToUser) return
+            val cls = shortenClassName(n.className)
+            if (cls == "TextView") {
+                val t = n.text?.trim()?.takeIf { it.isNotEmpty() }
+                if (t != null && !t.equals("group profile icon", true) && !t.equals("profile icon", true)) {
+                    texts += t
+                }
+            }
+            for (c in n.children) walk(c, depth + 1)
+        }
+        walk(node, 1)
+        return texts.distinct().takeIf { it.isNotEmpty() }?.joinToString(" · ")?.take(80)
+    }
 
     private fun findCardProductTitle(
         actionNode: RawUiNode,
@@ -672,8 +784,14 @@ class UiTreePruner @Inject constructor(
     ): String? {
         val maxCardHeight = (screenHeightPx * CARD_MAX_HEIGHT_RATIO).toInt().coerceAtLeast(1)
         // Walk up to 3 ancestor containers smaller than 45% of screen height.
+        // Prefer the ancestor card container's own contentDescription when it looks like a product title
+        // (e.g. Blinkit "Coca-Cola Diet Coke Soft Drink, 330 ml").
         for (card in ancestors.asReversed().take(3)) {
             if (card.bounds.height >= maxCardHeight) break
+            val cardDesc = card.contentDescription?.trim()
+            if (looksLikeProductTitle(cardDesc)) {
+                return cardDesc
+            }
             val texts = mutableListOf<String>()
             collectProductTextCandidates(card, skipNode = actionNode, out = texts, depth = 0)
             val best = pickBestProductTitle(texts)
@@ -689,9 +807,13 @@ class UiTreePruner @Inject constructor(
         depth: Int,
     ) {
         if (depth > 6 || node === skipNode || !node.isVisibleToUser) return
-        val label = node.text?.takeIf { it.isNotBlank() } ?: node.contentDescription?.takeIf { it.isNotBlank() }
-        if (label != null) {
-            out += label.trim()
+        val shortCls = shortenClassName(node.className)
+        // Ignore ImageView descriptions ("View nutritional information", decorative icons)
+        if (shortCls != "ImageView") {
+            val label = node.text?.takeIf { it.isNotBlank() } ?: node.contentDescription?.takeIf { it.isNotBlank() }
+            if (label != null) {
+                out += label.trim()
+            }
         }
         for (child in node.children) {
             collectProductTextCandidates(child, skipNode, out, depth + 1)
@@ -751,7 +873,7 @@ class UiTreePruner @Inject constructor(
             RegexOption.IGNORE_CASE,
         )
         private val NON_PRODUCT_TITLE_REGEX = Regex(
-            """^(?:₹\s*\d[\d,.]*|rs\.?\s*\d[\d,.]*|\d+(?:\.\d+)?\s*(?:g|gm|gms|kg|ml|l|ltr|pc|pcs|pack|packs|mins?|hrs?|%)(?:\s+off)?|mrp.*|save\s+.*|off|bestseller|ad|sponsored|\+|-|add|buy|customisable|out\s+of\s+stock|\d+\s+options?)$""",
+            """^(?:₹\s*\d[\d,.]*|rs\.?\s*\d[\d,.]*|\d+(?:\.\d+)?\s*(?:g|gm|gms|kg|ml|l|ltr|pc|pcs|pack|packs|mins?|hrs?|%)(?:\s+off)?|mrp.*|save\s+.*|off|bestseller|ad|sponsored|\+|-|add|buy|customisable|out\s+of\s+stock|\d+\s+options?|chilled|zero\s+sugar|sugar\s+free|no\s+added\s+sugar|veg|non[- ]?veg|trending|new|popular|view\s+nutritional\s+information.*|nutritional\s+info.*)$""",
             RegexOption.IGNORE_CASE,
         )
 

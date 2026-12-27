@@ -5,6 +5,7 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -33,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
@@ -64,6 +66,19 @@ class FloatingHudManager @Inject constructor(
     override fun hideHud() {
         mainScope.launch {
             detachOverlay()
+        }
+    }
+
+    /**
+     * Temporarily hides Mimore's floating overlay (INVISIBLE + alpha=0f) so takeScreenshot()
+     * never obscures target app headers (Back/Share/Close) or gets boxed by SoM/OCR.
+     */
+    suspend fun setTemporarilyHiddenForCapture(hidden: Boolean) {
+        withContext(Dispatchers.Main.immediate) {
+            overlayView?.let { view ->
+                view.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+                view.alpha = if (hidden) 0f else 1f
+            }
         }
     }
 

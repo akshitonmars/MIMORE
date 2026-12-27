@@ -261,12 +261,13 @@ class Tier0Router @Inject constructor(
             }
         }
 
-        // 6. Direct YouTube search
+        // 6. Direct YouTube search (search/find finish in Tier 0; play/watch are Head-Start so Step 1 taps the video)
         YOUTUBE_SEARCH_REGEX.find(trimmed)?.let { match ->
             val query = match.groupValues[1].trim().trimEnd('.', '?', '!')
-            if (query.length >= 2 && !hardBlockGuard.evaluate("com.google.android.youtube", userBlockedPackages = blocked).isBlocked) {
+            val isPlayIntent = YOUTUBE_PLAY_INTENT_REGEX.containsMatchIn(trimmed)
+            if (!isPlayIntent && query.length >= 2 && !hardBlockGuard.evaluate("com.google.android.youtube", userBlockedPackages = blocked).isBlocked) {
                 if (intentExecutor.searchYouTube(query)) {
-                    return Tier0ActionOutcome(true, "Searched YouTube for \"$query\".")
+                    return Tier0ActionOutcome(true, "Searched YouTube for \"$query\".", launchedPackage = DeepLinkRegistry.PKG_YOUTUBE)
                 }
             }
         }
@@ -322,6 +323,21 @@ class Tier0Router @Inject constructor(
                         launchedPackage = DeepLinkRegistry.PKG_PLAY_STORE,
                     )
                 }
+            }
+        }
+
+        // YouTube play/watch head-start (e.g. "play ashke on youtube" -> open results, continue to Step 1 to tap video)
+        YOUTUBE_PLAY_HEADSTART_REGEX.find(trimmed)?.let { match ->
+            val query = match.groupValues[1].trim().trim('"', '\'', ' ', ',', '.', '?', '!')
+            if (query.length >= 2 &&
+                !hardBlockGuard.evaluate(DeepLinkRegistry.PKG_YOUTUBE, userBlockedPackages = blocked).isBlocked &&
+                deepLinkRegistry.launch(deepLinkRegistry.youtubeSearch(query, headStart = true))
+            ) {
+                return Tier0ActionOutcome(
+                    success = true,
+                    detail = "Opened YouTube search for \"$query\"; tap matching video next.",
+                    launchedPackage = DeepLinkRegistry.PKG_YOUTUBE,
+                )
             }
         }
 
@@ -418,6 +434,8 @@ class Tier0Router @Inject constructor(
         private val TIMER_REGEX = Regex("""^(?:set\s+)?(?:a\s+)?timer\s+(?:for\s+)?(\d{1,3})\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)$""")
         private val ALARM_REGEX = Regex("""^(?:set\s+(?:an\s+)?alarm\s+(?:for|at)|wake\s+me\s+(?:up\s+)?at)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$""")
         private val YOUTUBE_SEARCH_REGEX = Regex("""^(?:search|find|play|watch)\s+(?:for\s+)?(.+?)\s+on\s+youtube$""", RegexOption.IGNORE_CASE)
+        private val YOUTUBE_PLAY_INTENT_REGEX = Regex("""^(?:play|watch)\s+""", RegexOption.IGNORE_CASE)
+        private val YOUTUBE_PLAY_HEADSTART_REGEX = Regex("""^(?:play|watch)\s+(.+?)\s+on\s+youtube$""", RegexOption.IGNORE_CASE)
         private val YOUTUBE_MULTISTEP_SEARCH_REGEX = Regex("""(?:open\s+youtube|on\s+youtube)\s*[,;:]?\s*(?:and\s+)?search\s+(?:for\s+)?['"]?([^'",;]+?)['"]?(?:\s*[,;]|\s+and\s+|\s+then\s+|$)""", RegexOption.IGNORE_CASE)
         private val MULTISTEP_INSTALL_REGEX = Regex("""\b(?:install|download)\s+([a-z][a-z0-9\s]{1,22}?)(?:\s+from\s+play\s*store)?(?:\s*[,;]|\s+and\s+|\s+then\s+)""", RegexOption.IGNORE_CASE)
         private val PLAY_STORE_SINGLE_REGEX = Regex("""^(?:install|download|get)\s+([a-z][a-z0-9\s]{1,24}?)(?:\s+from\s+(?:the\s+)?play\s*store)?$""", RegexOption.IGNORE_CASE)

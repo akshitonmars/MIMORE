@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import com.mimore.app.brain.HybridVisualCapture
 import com.mimore.app.brain.ScreenPerceptionGateway
 import com.mimore.app.data.prefs.BackendConfigSource
+import com.mimore.app.overlay.FloatingHudManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +38,7 @@ class AccessibilityBridge @Inject constructor(
     private val configSource: BackendConfigSource,
     private val ocrLabelEnricher: OcrLabelEnricher = OcrLabelEnricher(PiiRedactor(), uiTreePruner),
     private val somRenderer: SomRenderer = SomRenderer(),
+    private val floatingHudManager: FloatingHudManager? = null,
 ) : ScreenPerceptionGateway {
     @Volatile
     private var service: MimoreAccessibilityService? = null
@@ -174,7 +176,7 @@ class AccessibilityBridge @Inject constructor(
             _blockedBanner.value = HardBlockGuard.PAUSED_MESSAGE
             return null
         }
-        val bitmap = svc.takeRawScreenshotBitmap() ?: return null
+        val bitmap = captureBitmapWithoutHud(svc) ?: return null
         return try {
             lastPrunedScreen?.passwordBounds?.let { somRenderer.redactPasswordRegionsInPlace(bitmap, it) }
             val result = somRenderer.renderSomJpeg(
@@ -218,7 +220,7 @@ class AccessibilityBridge @Inject constructor(
             return HybridVisualCapture(screen = screen)
         }
         val captureStartMs = System.currentTimeMillis()
-        val bitmap = svc.takeRawScreenshotBitmap() ?: return HybridVisualCapture(screen = screen)
+        val bitmap = captureBitmapWithoutHud(svc) ?: return HybridVisualCapture(screen = screen)
         val captureMs = (System.currentTimeMillis() - captureStartMs).coerceAtLeast(1L)
         var workBitmap: android.graphics.Bitmap? = null
         return try {
@@ -282,7 +284,7 @@ class AccessibilityBridge @Inject constructor(
         ) {
             return null
         }
-        val bitmap = svc.takeRawScreenshotBitmap() ?: return null
+        val bitmap = captureBitmapWithoutHud(svc) ?: return null
         return try {
             lastPrunedScreen?.passwordBounds?.let { somRenderer.redactPasswordRegionsInPlace(bitmap, it) }
             val hash = ScreenDiffGuard.computeDHash(bitmap)
@@ -313,6 +315,19 @@ class AccessibilityBridge @Inject constructor(
             prevHash = nextHash
         }
         return prevHash
+    }
+
+    private suspend fun captureBitmapWithoutHud(svc: MimoreAccessibilityService): android.graphics.Bitmap? {
+        val hud = floatingHudManager
+        if (hud != null) {
+            hud.setTemporarilyHiddenForCapture(true)
+            kotlinx.coroutines.delay(40L)
+        }
+        return try {
+            svc.takeRawScreenshotBitmap()
+        } finally {
+            hud?.setTemporarilyHiddenForCapture(false)
+        }
     }
 
     private fun resolveAppLabel(svc: MimoreAccessibilityService, packageName: String): String {

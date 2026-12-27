@@ -174,6 +174,9 @@ class SemanticUiAnalyzer @Inject constructor() {
                 ScreenNavigationState.ATTACHMENT_SHEET
             roles.contains(UiSemanticRole.MESSAGE_INPUT) || (pkgLower.contains("whatsapp") && roles.contains(UiSemanticRole.ATTACHMENT_BUTTON)) ->
                 ScreenNavigationState.CONVERSATION_THREAD
+            nodes.size <= 6 && (allText.contains("back") || allText.contains("navigate up")) &&
+                (allText.contains("share") || allText.contains("group icon") || allText.contains("profile icon") || allText.contains("photo") || allText.contains("image")) ->
+                ScreenNavigationState.MEDIA_VIEWER
             pkgLower.contains("whatsapp") && allText.contains("chats") ->
                 ScreenNavigationState.CHAT_LIST
             roles.contains(UiSemanticRole.SEARCH_INPUT) && !roles.contains(UiSemanticRole.FILTER_SORT_CONTROL) && nodes.count { it.semanticRole == UiSemanticRole.LIST_ITEM.wireValue } <= 5 ->

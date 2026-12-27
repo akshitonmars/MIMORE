@@ -438,7 +438,7 @@ test('NVIDIA NIM disables thinking mode and Groq gpt-oss uses low reasoning_effo
   assert.equal(groqFallback.ok, true);
   assert.equal(nvidiaTimeouts, 1, '408 timeout must not retry twice');
   assert.equal(groqBody.reasoning_effort, 'low');
-  assert.ok(groqBody.max_tokens <= 320);
+  assert.equal(groqBody.max_tokens, 640);
 });
 
 test('createGeminiLiveSession discovers Live model and mints ephemeral token without leaking key', async () => {
@@ -746,6 +746,7 @@ test('durable task state survives history truncation and preserves navigation/ca
   assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('AUTO-SAVE'));
   assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('DEEP-LINK-FIRST'));
   assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('SHOPPING-ADD'));
+  assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('MESSAGING-ROW'));
 });
 
 test('escalates VERIFY_CART_CONTENTS and keeps 10 step history entries', async () => {
