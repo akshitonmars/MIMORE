@@ -30,9 +30,23 @@ function buildEmailHtml(displayName, verifyLink) {
     <tr>
       <td align="center">
         <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:460px;">
+          <!-- Brand Header with Logo -->
           <tr>
             <td align="center" style="padding-bottom:36px;">
-              <span style="font-size:20px; font-weight:700; color:#050505; letter-spacing:-0.4px;">Mimore</span>
+              <table cellpadding="0" cellspacing="0" border="0" style="margin:0 auto;">
+                <tr>
+                  <td style="vertical-align:middle; padding-right:8px;">
+                    <img src="https://backend-xi-three-47.vercel.app/mimore-logo.png"
+                         width="26"
+                         height="26"
+                         alt="Mimore"
+                         style="display:block; border-radius:6px;" />
+                  </td>
+                  <td style="vertical-align:middle;">
+                    <span style="font-size:20px; font-weight:700; color:#050505; letter-spacing:-0.4px;">Mimore</span>
+                  </td>
+                </tr>
+              </table>
             </td>
           </tr>
           <tr>
