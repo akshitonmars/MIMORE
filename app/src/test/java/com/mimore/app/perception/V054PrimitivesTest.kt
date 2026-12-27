@@ -59,6 +59,7 @@ class V054PrimitivesTest {
             navigationState = ScreenNavigationState.SEARCH_RESULTS,
             nodes = listOf(
                 PrunedUiNode(12, "ViewGroup", desc = "milk bread address", resId = "eta-address-details", bounds = "[20,80,700,160]", clickable = true),
+                PrunedUiNode(30, "TextView", text = "Search", bounds = "[40,220,900,300]", clickable = true, semanticRole = UiSemanticRole.SEARCH_TRIGGER.wireValue),
                 PrunedUiNode(40, "TextView", text = "Amul Milk Bread 400g", bounds = "[40,500,900,620]", clickable = true, semanticRole = UiSemanticRole.LIST_ITEM.wireValue),
             ),
         )
