@@ -27,6 +27,8 @@ import com.mimore.app.voice.live.LiveVoiceSessionClient
 import com.mimore.app.voice.live.LiveVoiceTransport
 import com.mimore.app.voice.output.StreamingAudioPlayer
 import com.mimore.app.voice.wake.MicPipelineState
+import com.mimore.app.data.usage.ReservationOutcome
+import com.mimore.app.data.usage.UsageManager
 import com.mimore.app.voice.wake.MicSessionCoordinator
 import com.mimore.app.web.ExecutionLane
 import com.mimore.app.web.LocalIntentRouter
@@ -87,6 +89,7 @@ class LockScreenHandoffController @Inject constructor(
     private val learningEngine: LearningEngine,
     private val micCoordinator: MicSessionCoordinator,
     private val webClient: MimoreWebClient,
+    private val usageManager: UsageManager,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val keyguardManager: KeyguardManager?
@@ -765,6 +768,15 @@ class LockScreenHandoffController @Inject constructor(
 
         val route = LocalIntentRouter.classify(goal)
         if (route.lane == ExecutionLane.LIVE_INFO) {
+            val reservation = usageManager.reserveTaskSlot(goal = goal, maxSteps = 1)
+            if (reservation is ReservationOutcome.Blocked) {
+                earconGateway.play(VoiceEarcon.STOP_KILL)
+                _overlayState.value = VoiceOverlayState.Error(reservation.message, isDeviceLocked = locked)
+                if (configSource.currentConfig().voicePersona != VoicePersona.QUIET_MODE) {
+                    speechGateway.speak(reservation.message)
+                }
+                return
+            }
             val webRes = webClient.fetchWebAnswer(
                 query = goal,
                 cityHint = route.weatherCity,
@@ -775,6 +787,9 @@ class LockScreenHandoffController @Inject constructor(
                 val title = answer.weather?.locationName?.takeIf { it.isNotBlank() } ?: "Mimore"
                 recordHistory("user", goal)
                 recordHistory("assistant", answer.summary)
+                val taskId = taskLogSink.startTask(goal)
+                taskLogSink.finishTask(taskId, "COMPLETED", answer.summary)
+                usageManager.recordActiveTaskOutcome("completed", 1)
                 _overlayState.value = VoiceOverlayState.SpeakingResult(
                     transcript = goal,
                     spokenText = answer.summary,
@@ -795,6 +810,7 @@ class LockScreenHandoffController @Inject constructor(
                 scheduleAutoDismiss()
                 return
             }
+            usageManager.recordActiveTaskOutcome("failed", 0)
         }
 
         val prefs = configSource.currentConfig()
@@ -874,6 +890,7 @@ class LockScreenHandoffController @Inject constructor(
         recordHistory("assistant", answerText)
 
         val taskId = taskLogSink.startTask(goal)
+        val tierARes = usageManager.reserveTaskSlot(goal = goal, maxSteps = 1)
         taskLogSink.recordStep(
             taskId = taskId,
             step = 1,
@@ -884,6 +901,9 @@ class LockScreenHandoffController @Inject constructor(
             result = answerText,
             provider = provider,
         )
+        if (tierARes is ReservationOutcome.Allowed) {
+            usageManager.recordActiveTaskOutcome("completed", 1)
+        }
         taskLogSink.finishTask(taskId, "COMPLETED", answerText)
 
         earconGateway.play(VoiceEarcon.TASK_DONE)
@@ -1012,24 +1032,43 @@ class LockScreenHandoffController @Inject constructor(
     }
 
     private fun launchTierBExecution(goal: String, spokenAck: String, inputMode: String) {
-        activeVoiceGoal = goal
-        recordHistory("user", goal)
-        if (spokenAck.isNotBlank() && configSource.currentConfig().voicePersona != VoicePersona.QUIET_MODE) {
-            scope.launch { speechGateway.speak(spokenAck) }
+        scope.launch {
+            val maxSteps = configSource.currentConfig().maxStepsCap.coerceIn(5, 30)
+            when (val reservation = usageManager.reserveTaskSlot(goal = goal, maxSteps = maxSteps)) {
+                is ReservationOutcome.Blocked -> {
+                    earconGateway.play(VoiceEarcon.STOP_KILL)
+                    _overlayState.value = VoiceOverlayState.Error(
+                        message = reservation.message,
+                        isDeviceLocked = isDeviceLocked(),
+                    )
+                    if (configSource.currentConfig().voicePersona != VoicePersona.QUIET_MODE) {
+                        speechGateway.speak(reservation.message)
+                    }
+                    return@launch
+                }
+                is ReservationOutcome.Allowed -> {
+                    activeVoiceGoal = goal
+                    recordHistory("user", goal)
+                    if (spokenAck.isNotBlank() && configSource.currentConfig().voicePersona != VoicePersona.QUIET_MODE) {
+                        launch { speechGateway.speak(spokenAck) }
+                    }
+                    MimoreAgentForegroundService.startGoal(
+                        context = context,
+                        goal = goal,
+                        vipAutoApproved = false,
+                        inputMode = inputMode,
+                        maxSteps = reservation.maxSteps,
+                    )
+                    _overlayState.value = VoiceOverlayState.RunningTask(
+                        goal = goal,
+                        step = 1,
+                        maxSteps = reservation.maxSteps,
+                        statusLabel = "RUNNING",
+                        collapseToHud = true,
+                    )
+                }
+            }
         }
-        MimoreAgentForegroundService.startGoal(
-            context = context,
-            goal = goal,
-            vipAutoApproved = false,
-            inputMode = inputMode,
-        )
-        _overlayState.value = VoiceOverlayState.RunningTask(
-            goal = goal,
-            step = 1,
-            maxSteps = configSource.currentConfig().maxStepsCap,
-            statusLabel = "RUNNING",
-            collapseToHud = true,
-        )
     }
 
     private fun observeAgentCompletionForVoice() {

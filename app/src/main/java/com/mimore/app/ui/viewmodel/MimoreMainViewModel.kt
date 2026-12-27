@@ -384,10 +384,23 @@ class MimoreMainViewModel @Inject constructor(
         val route = LocalIntentRouter.classify(goal)
         if (route.lane == ExecutionLane.LIVE_INFO) {
             val requestUid = sessionManager.currentUid ?: return
-            _usageLimitNotice.value = null
             _liveWebLoading.value = true
             _liveWebAnswer.value = null
             sessionManager.userScope.launch {
+                val reservation = usageManager.reserveTaskSlot(goal = goal, maxSteps = 1)
+                if (reservation is ReservationOutcome.Blocked) {
+                    if (!sessionManager.isCurrentRequestUid(requestUid)) return@launch
+                    _liveWebLoading.value = false
+                    _usageLimitNotice.value = UsageLimitNotice(
+                        reason = reservation.reason,
+                        message = reservation.message,
+                        nextEligibleAtMs = reservation.nextEligibleAtMs,
+                        resetAtMs = reservation.resetAtMs,
+                    )
+                    lastGoalSubmitKey = ""
+                    return@launch
+                }
+                _usageLimitNotice.value = null
                 val taskId = taskLogSink.startTask(goal)
                 val res = webClient.fetchWebAnswer(
                     query = goal,
@@ -400,6 +413,7 @@ class MimoreMainViewModel @Inject constructor(
                     onSuccess = { ans ->
                         _liveWebAnswer.value = ans
                         taskLogSink.finishTask(taskId, "COMPLETED", ans.summary)
+                        usageManager.recordActiveTaskOutcome("completed", 1)
                     },
                     onFailure = { err ->
                         val msg = err.message ?: "Unable to fetch live answer right now."
@@ -411,6 +425,7 @@ class MimoreMainViewModel @Inject constructor(
                             query = goal,
                         )
                         taskLogSink.finishTask(taskId, "FAILED", msg)
+                        usageManager.recordActiveTaskOutcome("failed", 0)
                     },
                 )
             }
@@ -418,9 +433,33 @@ class MimoreMainViewModel @Inject constructor(
         }
 
         if (route.lane == ExecutionLane.INTERNAL_BROWSER) {
-            _usageLimitNotice.value = null
+            val requestUid = sessionManager.currentUid ?: return
             _liveWebAnswer.value = null
-            internalBrowserAgent.runBrowserGoal(goal = goal, startUrl = route.targetUrl)
+            sessionManager.userScope.launch {
+                val reservation = usageManager.reserveTaskSlot(goal = goal, maxSteps = 10)
+                if (reservation is ReservationOutcome.Blocked) {
+                    if (!sessionManager.isCurrentRequestUid(requestUid)) return@launch
+                    _usageLimitNotice.value = UsageLimitNotice(
+                        reason = reservation.reason,
+                        message = reservation.message,
+                        nextEligibleAtMs = reservation.nextEligibleAtMs,
+                        resetAtMs = reservation.resetAtMs,
+                    )
+                    lastGoalSubmitKey = ""
+                    return@launch
+                }
+                _usageLimitNotice.value = null
+                internalBrowserAgent.runBrowserGoal(
+                    goal = goal,
+                    startUrl = route.targetUrl,
+                    maxSteps = reservation.maxSteps.coerceAtMost(10),
+                    onComplete = {
+                        sessionManager.userScope.launch {
+                            usageManager.recordActiveTaskOutcome("completed", 1)
+                        }
+                    },
+                )
+            }
             return
         }
 

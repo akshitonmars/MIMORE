@@ -15,6 +15,7 @@ import androidx.lifecycle.lifecycleScope
 import com.mimore.app.MainActivity
 import com.mimore.app.data.auth.AuthState
 import com.mimore.app.data.auth.SessionManager
+import com.mimore.app.data.usage.UsageManager
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -28,6 +29,11 @@ class MimoreAgentForegroundService : LifecycleService() {
 
     @Inject
     lateinit var sessionManager: SessionManager
+
+    @Inject
+    lateinit var usageManager: UsageManager
+
+    private var lastObservedSteps: Int = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -74,6 +80,25 @@ class MimoreAgentForegroundService : LifecycleService() {
                     is AgentRuntimeState.Completed -> "Done: ${state.summary}"
                     is AgentRuntimeState.Cancelled -> state.message
                     is AgentRuntimeState.Failed -> "Stopped: ${state.message}"
+                }
+                when (state) {
+                    is AgentRuntimeState.Running -> lastObservedSteps = state.step
+                    is AgentRuntimeState.Completed -> {
+                        val steps = lastObservedSteps.coerceAtLeast(1)
+                        lastObservedSteps = 0
+                        launch { usageManager.recordActiveTaskOutcome("completed", steps) }
+                    }
+                    is AgentRuntimeState.Failed -> {
+                        val steps = lastObservedSteps.coerceAtLeast(0)
+                        lastObservedSteps = 0
+                        launch { usageManager.recordActiveTaskOutcome("failed", steps) }
+                    }
+                    is AgentRuntimeState.Cancelled -> {
+                        val steps = lastObservedSteps.coerceAtLeast(0)
+                        lastObservedSteps = 0
+                        launch { usageManager.recordActiveTaskOutcome("cancelled", steps) }
+                    }
+                    else -> Unit
                 }
                 val mgr = getSystemService(NotificationManager::class.java)
                 mgr?.notify(NOTIFICATION_ID, buildNotification(text))

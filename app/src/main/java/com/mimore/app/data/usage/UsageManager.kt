@@ -243,14 +243,19 @@ class UsageManager @Inject constructor(
     }
 
     suspend fun recordActiveTaskOutcome(status: String, stepsUsed: Int) {
-        val requestId = activeClientRequestId ?: return
-        val requestUid = activeRequestUid ?: return
         if (status == "running") return
-        if (!sessionManager.isCurrentRequestUid(requestUid)) {
-            activeClientRequestId = null
-            activeRequestUid = null
-            return
-        }
+        val claimedPair = synchronized(this) {
+            val id = activeClientRequestId
+            val uid = activeRequestUid
+            if (id == null || uid == null) null
+            else {
+                activeClientRequestId = null
+                activeRequestUid = null
+                id to uid
+            }
+        } ?: return
+        val (requestId, requestUid) = claimedPair
+        if (!sessionManager.isCurrentRequestUid(requestUid)) return
         val updated = authClient.reportTaskCompletionToServer(requestId, status, stepsUsed)
         if (sessionManager.isCurrentRequestUid(requestUid)) {
             if (updated != null) {
@@ -258,8 +263,6 @@ class UsageManager @Inject constructor(
             }
             refreshFromServer()
         }
-        activeClientRequestId = null
-        activeRequestUid = null
     }
 
     private fun commitServerSnapshot(uid: String, snapshot: UsageSnapshot) {
