@@ -51,6 +51,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -354,6 +355,7 @@ fun CommandScreen(
                     .border(1.dp, headerBorderColor, CircleShape)
                     .clickable(
                         interactionSource = menuInteraction,
+                        indication = ripple(bounded = true),
                         onClick = {
                             keyboardController?.hide()
                             focusManager.clearFocus(force = true)
@@ -393,6 +395,7 @@ fun CommandScreen(
                         .border(1.dp, headerBorderColor, CircleShape)
                         .clickable(
                             interactionSource = upgradeInteraction,
+                            indication = ripple(bounded = true),
                             onClick = onOpenPro,
                         )
                         .semantics { contentDescription = "Upgrade" },
