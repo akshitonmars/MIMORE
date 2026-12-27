@@ -59,8 +59,10 @@ const BROWSER_RE = /\b(search (on |the )?web|google |duckduckgo|browse |open (th
 const URL_RE = /(https?:\/\/[^\s]+|(?:www\.)?[a-z0-9-]+\.(?:com|org|net|io|ai|in|co\.in|gov|edu|dev)(?:\/[^\s]*)?)/i;
 const NATIVE_ACTION_RE = /\b(send (a )?(message|msg|text|whatsapp)|call |dial |ring |add .* to cart|order .* (on|from) |install |uninstall |download app|turn (on|off) (wifi|bluetooth|flashlight|hotspot|dnd|airplane)|set (an )?(alarm|timer)|take (a )?(photo|selfie|screenshot)|open my |launch )\b/i;
 
+const WEATHER_FILLER_RE = /\b(check|show|tell|give|get|find|what|what's|whats|is|are|the|my|our|current|currently|local|outside|here|today|tomorrow|tonight|right|now|this|week|please|how|can|you|me|for|in|at|of|about|weather|wheather|wether|weathr|waether|weater|temperature|temprature|forecast|forcast|rain|aqi|humidity)\b/gi;
+
 function extractCityFromWeatherQuery(goal) {
-  const cleaned = String(goal || '').replace(/[?!.,]+$/g, '').trim();
+  const cleaned = normalizeQueryTypos(String(goal || '')).replace(/[?!.,]+$/g, '').trim();
   const patterns = [
     /\b(?:weather|temperature|forecast|rain|aqi|air quality)\s+(?:in|at|for|of)\s+([a-zA-Z\s.'-]{2,40})/i,
     /\b(?:in|at|for)\s+([a-zA-Z\s.'-]{2,40})\s+(?:weather|temperature|forecast|rain|today|tomorrow)/i,
@@ -70,7 +72,8 @@ function extractCityFromWeatherQuery(goal) {
     const m = cleaned.match(re);
     if (m && m[1]) {
       const candidate = m[1]
-        .replace(/\b(today|tomorrow|right now|now|this week|currently|please)\b/gi, '')
+        .replace(WEATHER_FILLER_RE, ' ')
+        .replace(/\s+/g, ' ')
         .trim();
       if (candidate.length >= 2) return candidate;
     }
@@ -678,7 +681,14 @@ export async function handleWebAnswer(req, res) {
         console.log('[webEngine] weather resolved via IP geo:', ipGeo.source, city || `${lat},${lon}`);
       }
     }
-    const wx = await fetchOpenMeteoWeather({ lat, lon, city });
+    let wx = await fetchOpenMeteoWeather({ lat, lon, city });
+    // If an extracted city wasn't valid/found and we hadn't tried IP geo yet, fall back to Vercel/IP geo.
+    if (!wx.ok && city && (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon)))) {
+      const ipGeo = await resolveVercelOrIpGeo(req);
+      if (ipGeo) {
+        wx = await fetchOpenMeteoWeather({ lat: ipGeo.lat, lon: ipGeo.lon, city: ipGeo.city });
+      }
+    }
     if (wx.ok) {
       return res.status(200).json({
         ...wx.body,

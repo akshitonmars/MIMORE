@@ -169,8 +169,13 @@ object LocalIntentRouter {
         return WebRouteDecision(ExecutionLane.OS_AGENT, "default_os_agent", targetUrl = searchUrl)
     }
 
+    private val WEATHER_FILLER_RE = Regex(
+        """\b(check|show|tell|give|get|find|what|what's|whats|is|are|the|my|our|current|currently|local|outside|here|today|tomorrow|tonight|right|now|this|week|please|how|can|you|me|for|in|at|of|about|weather|wheather|wether|weathr|waether|weater|temperature|temprature|forecast|forcast|rain|aqi|humidity)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private fun extractWeatherCity(goal: String): String {
-        val cleaned = goal.trimEnd('?', '!', '.', ',').trim()
+        val cleaned = normalizeQueryTypos(goal).trimEnd('?', '!', '.', ',').trim()
         val patterns = listOf(
             Regex("""\b(?:weather|temperature|forecast|rain|aqi|air quality)\s+(?:in|at|for|of)\s+([a-zA-Z\s.'-]{2,40})""", RegexOption.IGNORE_CASE),
             Regex("""\b(?:in|at|for)\s+([a-zA-Z\s.'-]{2,40})\s+(?:weather|temperature|forecast|rain|today|tomorrow)""", RegexOption.IGNORE_CASE),
@@ -179,7 +184,7 @@ object LocalIntentRouter {
         for (re in patterns) {
             val match = re.find(cleaned)?.groupValues?.getOrNull(1)
             if (!match.isNullOrBlank()) {
-                val stripped = match.replace(Regex("""\b(today|tomorrow|right now|now|this week|currently|please)\b""", RegexOption.IGNORE_CASE), "").trim()
+                val stripped = match.replace(WEATHER_FILLER_RE, " ").replace(Regex("""\s+"""), " ").trim()
                 if (stripped.length >= 2) return stripped
             }
         }

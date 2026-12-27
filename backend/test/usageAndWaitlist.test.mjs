@@ -37,14 +37,21 @@ test('rolling 60-minute window blocks a fourth Free task and reports the next el
   assert.equal(Date.parse(decision.snapshot.nextEligibleAt), firstStart + ROLLING_HOUR_MS);
 });
 
-test('daily limit uses the supplied local timezone', () => {
+test('daily limit uses the supplied local timezone and excludes failed events', () => {
   const nowMs = Date.parse('2026-12-19T18:00:00.000Z');
   const events = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18].map((hrsAgo, idx) => ({
     client_request_id: `req-${idx}`,
     startedMs: nowMs - hrsAgo * 60 * 60 * 1000 - 70 * 60 * 1000,
     local_date: formatLocalDate(nowMs, 'Asia/Kolkata'),
-    status: idx === 4 ? 'failed' : 'completed',
+    status: 'completed',
   }));
+  // Add a failed attempt — must NOT count against daily quota.
+  events.push({
+    client_request_id: 'req-failed',
+    startedMs: nowMs - 80 * 60 * 1000,
+    local_date: formatLocalDate(nowMs, 'Asia/Kolkata'),
+    status: 'failed',
+  });
   const decision = checkReservationAllowed({ events, clientRequestId: 'req-11', nowMs, timeZone: 'Asia/Kolkata' });
   assert.equal(decision.allowed, false);
   assert.equal(decision.reason, 'daily_limit');
@@ -77,8 +84,8 @@ test('usage snapshot separates successful and failed task counts', () => {
     nowMs,
     timeZone: 'UTC',
   });
-  assert.equal(snapshot.dailyUsed, 5);
-  assert.equal(snapshot.dailyRemaining, 5);
+  assert.equal(snapshot.dailyUsed, 4);
+  assert.equal(snapshot.dailyRemaining, 6);
   assert.equal(snapshot.completedTasks, 1);
   assert.equal(snapshot.failedTasks, 1);
   assert.equal(snapshot.limitReason, 'hourly_limit');
