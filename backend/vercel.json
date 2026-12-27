@@ -3,12 +3,10 @@
   "functions": {
     "api/v1/**/*.js": {
       "maxDuration": 30
-    },
-    "api/send-verify.js": {
-      "maxDuration": 30
     }
   },
   "rewrites": [
+    { "source": "/api/send-verify", "destination": "/api/v1/account/me?_route=send-verify" },
     { "source": "/v1/health", "destination": "/api/v1/health" },
     { "source": "/v1/agent/plan", "destination": "/api/v1/agent/plan" },
     { "source": "/v1/agent/step", "destination": "/api/v1/agent-step" },

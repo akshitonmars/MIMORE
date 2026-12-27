@@ -1,5 +1,6 @@
 import { verifyClientAuth } from '../_lib/auth.js';
 import { getNeonSql, verifyNeonUser } from '../_lib/neon.js';
+import { handleSendVerify } from '../_lib/sendVerify.js';
 import { sanitizeAvatarUrl } from '../_lib/usagePolicy.js';
 
 function profileFallback(user) {
@@ -31,6 +32,9 @@ function normalizeProfileRow(row, user) {
 }
 
 export default async function handler(req, res) {
+  if (req.query?._route === 'send-verify' || String(req.url || '').startsWith('/api/send-verify')) {
+    return handleSendVerify(req, res);
+  }
   if (!verifyClientAuth(req, res)) return;
   if (!['GET', 'PATCH', 'DELETE'].includes(req.method)) {
     return res.status(405).json({ error: 'Method not allowed' });
