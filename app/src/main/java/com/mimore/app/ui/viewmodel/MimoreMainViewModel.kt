@@ -26,7 +26,14 @@ import com.mimore.app.data.db.MemoryRecordEntity
 import com.mimore.app.data.db.estimatedSizeBytes
 import com.mimore.app.data.usage.MemoryStorageStats
 import com.mimore.app.data.db.MemorySource
+import com.mimore.app.data.db.RoomTaskLogSink
 import com.mimore.app.data.db.TaskLogDao
+import com.mimore.app.web.BrowserSheetState
+import com.mimore.app.web.ExecutionLane
+import com.mimore.app.web.InternalBrowserAgent
+import com.mimore.app.web.LocalIntentRouter
+import com.mimore.app.web.MimoreWebClient
+import com.mimore.app.web.WebAnswerResponse
 import com.mimore.app.data.db.TaskLogEntity
 import com.mimore.app.data.db.VipRuleDao
 import com.mimore.app.data.db.VipRuleEntity
@@ -139,6 +146,9 @@ class MimoreMainViewModel @Inject constructor(
     private val usageManager: UsageManager,
     private val macroCache: MacroCache,
     private val runTelemetryCollector: RunTelemetryCollector,
+    private val webClient: MimoreWebClient,
+    val internalBrowserAgent: InternalBrowserAgent,
+    private val taskLogSink: RoomTaskLogSink,
 ) : ViewModel() {
 
     val sessionState: StateFlow<AuthState> = sessionManager.authState
@@ -233,10 +243,22 @@ class MimoreMainViewModel @Inject constructor(
     private val _forcedPerceptionMode = MutableStateFlow(runTelemetryCollector.forcedPerceptionModeOverride)
     val forcedPerceptionMode: StateFlow<String?> = _forcedPerceptionMode.asStateFlow()
 
+    private val _liveWebAnswer = MutableStateFlow<WebAnswerResponse?>(null)
+    val liveWebAnswer: StateFlow<WebAnswerResponse?> = _liveWebAnswer.asStateFlow()
+
+    private val _liveWebLoading = MutableStateFlow(false)
+    val liveWebLoading: StateFlow<Boolean> = _liveWebLoading.asStateFlow()
+
+    val browserState: StateFlow<BrowserSheetState> = internalBrowserAgent.state
+
     init {
         sessionManager.registerClearStateHook {
             _goalInput.value = ""
             _usageLimitNotice.value = null
+            _liveWebAnswer.value = null
+            _liveWebLoading.value = false
+            internalBrowserAgent.closeSheet()
+            internalBrowserAgent.clearSessionCookies()
             lastGoalSubmitKey = ""
             lastGoalSubmitMs = 0L
             _authUiState.value = AuthUiState()
@@ -358,6 +380,50 @@ class MimoreMainViewModel @Inject constructor(
             _goalInput.value = customGoal
         }
 
+        // Three-lane intent router: LIVE_INFO and INTERNAL_BROWSER bypass AccessibilityService completely.
+        val route = LocalIntentRouter.classify(goal)
+        if (route.lane == ExecutionLane.LIVE_INFO) {
+            val requestUid = sessionManager.currentUid ?: return
+            _usageLimitNotice.value = null
+            _liveWebLoading.value = true
+            _liveWebAnswer.value = null
+            sessionManager.userScope.launch {
+                val taskId = taskLogSink.startTask(goal)
+                val res = webClient.fetchWebAnswer(
+                    query = goal,
+                    cityHint = route.weatherCity,
+                    forceWeather = route.isWeather,
+                )
+                if (!sessionManager.isCurrentRequestUid(requestUid)) return@launch
+                _liveWebLoading.value = false
+                res.fold(
+                    onSuccess = { ans ->
+                        _liveWebAnswer.value = ans
+                        taskLogSink.finishTask(taskId, "COMPLETED", ans.summary)
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Unable to fetch live answer right now."
+                        _liveWebAnswer.value = WebAnswerResponse(
+                            lane = "LIVE_INFO",
+                            cardType = "web_answer",
+                            summary = msg,
+                            searchUrl = route.targetUrl,
+                            query = goal,
+                        )
+                        taskLogSink.finishTask(taskId, "FAILED", msg)
+                    },
+                )
+            }
+            return
+        }
+
+        if (route.lane == ExecutionLane.INTERNAL_BROWSER) {
+            _usageLimitNotice.value = null
+            _liveWebAnswer.value = null
+            internalBrowserAgent.runBrowserGoal(goal = goal, startUrl = route.targetUrl)
+            return
+        }
+
         val requestUid = sessionManager.currentUid ?: return
         sessionManager.userScope.launch {
             val maxSteps = securePreferences.currentConfig().maxStepsCap.coerceIn(5, usageSnapshot.value.maxStepsPerTask)
@@ -384,6 +450,24 @@ class MimoreMainViewModel @Inject constructor(
 
     fun dismissUsageLimitNotice() {
         _usageLimitNotice.value = null
+    }
+
+    fun dismissLiveWebAnswer() {
+        _liveWebAnswer.value = null
+        _liveWebLoading.value = false
+    }
+
+    fun openUrlInBrowser(url: String) {
+        if (url.isBlank()) return
+        internalBrowserAgent.openUrlManually(url)
+    }
+
+    fun stopBrowserAgent() {
+        internalBrowserAgent.stopAgentOnly()
+    }
+
+    fun closeBrowserSheet() {
+        internalBrowserAgent.closeSheet()
     }
 
     fun refreshUsage() {

@@ -1,7 +1,19 @@
 import { verifyClientAuth } from '../_lib/auth.js';
 import { planIntentAndTier, warmSelfHostedGuiEndpoint } from '../_lib/providerRouter.js';
+import { handleIntentRoute, handleWebAnswer, handleWebStep } from '../_lib/webEngine.js';
 
 export default async function handler(req, res) {
+  const route = String(req.query?._route || '').trim();
+  if (route === 'web-answer' || String(req.url || '').startsWith('/web/answer') || String(req.url || '').startsWith('/v1/web/answer')) {
+    return handleWebAnswer(req, res);
+  }
+  if (route === 'web-step' || String(req.url || '').startsWith('/web/step') || String(req.url || '').startsWith('/v1/web/step')) {
+    return handleWebStep(req, res);
+  }
+  if (route === 'intent-route' || String(req.url || '').startsWith('/v1/agent/route')) {
+    return handleIntentRoute(req, res);
+  }
+
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }

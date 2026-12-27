@@ -28,6 +28,9 @@ import com.mimore.app.voice.live.LiveVoiceTransport
 import com.mimore.app.voice.output.StreamingAudioPlayer
 import com.mimore.app.voice.wake.MicPipelineState
 import com.mimore.app.voice.wake.MicSessionCoordinator
+import com.mimore.app.web.ExecutionLane
+import com.mimore.app.web.LocalIntentRouter
+import com.mimore.app.web.MimoreWebClient
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +86,7 @@ class LockScreenHandoffController @Inject constructor(
     private val intelligenceRetriever: IntelligenceRetriever,
     private val learningEngine: LearningEngine,
     private val micCoordinator: MicSessionCoordinator,
+    private val webClient: MimoreWebClient,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val keyguardManager: KeyguardManager?
@@ -758,6 +762,40 @@ class LockScreenHandoffController @Inject constructor(
             transcript = goal,
             isDeviceLocked = locked,
         )
+
+        val route = LocalIntentRouter.classify(goal)
+        if (route.lane == ExecutionLane.LIVE_INFO) {
+            val webRes = webClient.fetchWebAnswer(
+                query = goal,
+                cityHint = route.weatherCity,
+                forceWeather = route.isWeather,
+            )
+            val answer = webRes.getOrNull()
+            if (answer != null && answer.summary.isNotBlank()) {
+                val title = answer.weather?.locationName?.takeIf { it.isNotBlank() } ?: "Mimore"
+                recordHistory("user", goal)
+                recordHistory("assistant", answer.summary)
+                _overlayState.value = VoiceOverlayState.SpeakingResult(
+                    transcript = goal,
+                    spokenText = answer.summary,
+                    displayTitle = title,
+                    isDeviceLocked = locked,
+                    isSpeaking = true,
+                )
+                speechGateway.speakWithAmplitude(answer.summary) { amp ->
+                    val cur = _overlayState.value
+                    if (cur is VoiceOverlayState.SpeakingResult) {
+                        _overlayState.value = cur.copy(amplitudeNorm = amp)
+                    }
+                }
+                val cur = _overlayState.value
+                if (cur is VoiceOverlayState.SpeakingResult) {
+                    _overlayState.value = cur.copy(isSpeaking = false, amplitudeNorm = 0.05f, statusLabel = "DONE")
+                }
+                scheduleAutoDismiss()
+                return
+            }
+        }
 
         val prefs = configSource.currentConfig()
         val libraryHints = loadLibraryHints()

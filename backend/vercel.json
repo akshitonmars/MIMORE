@@ -8,6 +8,11 @@
   "rewrites": [
     { "source": "/auth/action", "destination": "/auth/action.html" },
     { "source": "/api/send-verify", "destination": "/api/v1/account/me?_route=send-verify" },
+    { "source": "/web/answer", "destination": "/api/v1/agent/plan?_route=web-answer" },
+    { "source": "/web/step", "destination": "/api/v1/agent/plan?_route=web-step" },
+    { "source": "/v1/web/answer", "destination": "/api/v1/agent/plan?_route=web-answer" },
+    { "source": "/v1/web/step", "destination": "/api/v1/agent/plan?_route=web-step" },
+    { "source": "/v1/agent/route", "destination": "/api/v1/agent/plan?_route=intent-route" },
     { "source": "/v1/health", "destination": "/api/v1/health" },
     { "source": "/v1/agent/plan", "destination": "/api/v1/agent/plan" },
     { "source": "/v1/agent/step", "destination": "/api/v1/agent-step" },

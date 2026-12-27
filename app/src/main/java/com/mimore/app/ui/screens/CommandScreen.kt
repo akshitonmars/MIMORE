@@ -121,6 +121,8 @@ import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.theme.NewsreaderFontFamily
 import com.mimore.app.ui.viewmodel.TaskSessionUi
 import com.mimore.app.ui.viewmodel.UsageLimitNotice
+import com.mimore.app.web.WebAnswerResponse
+import com.mimore.app.web.ui.MimoreLiveInfoCard
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -250,6 +252,10 @@ fun CommandScreen(
     usageSnapshot: UsageSnapshot,
     usageLoading: Boolean = false,
     usageLimitNotice: UsageLimitNotice?,
+    liveWebAnswer: WebAnswerResponse? = null,
+    liveWebLoading: Boolean = false,
+    onOpenUrlInBrowser: (String) -> Unit = {},
+    onDismissLiveWebAnswer: () -> Unit = {},
     onGoalChange: (String) -> Unit,
     onToggleMemory: (Boolean) -> Unit,
     onRunGoal: (String?) -> Unit,
@@ -571,6 +577,41 @@ fun CommandScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Live Web-Info / Weather card (runs without AccessibilityService)
+            AnimatedVisibility(
+                visible = liveWebLoading || liveWebAnswer != null,
+                enter = fadeIn(tween(200)) + expandVertically(tween(200)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(150)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MimoreSpacing.screenMargin, vertical = 6.dp),
+                ) {
+                    val ans = liveWebAnswer
+                    if (ans != null) {
+                        MimoreLiveInfoCard(
+                            answer = ans,
+                            onOpenUrl = onOpenUrlInBrowser,
+                            onDismiss = onDismissLiveWebAnswer,
+                        )
+                    } else if (liveWebLoading) {
+                        Surface(
+                            color = p.surface,
+                            shape = RoundedCornerShape(MimoreSpacing.cardRadius),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Looking that up…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.secondaryText,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            )
                         }
                     }
                 }

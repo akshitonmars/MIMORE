@@ -83,6 +83,7 @@ import com.mimore.app.ui.screens.VoiceSettingsScreen
 import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.viewmodel.MimoreMainViewModel
 import com.mimore.app.ui.viewmodel.TaskSessionUi
+import com.mimore.app.web.ui.MimoreBrowserSheet
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -131,6 +132,9 @@ class MainActivity : ComponentActivity() {
                 val usageSnapshot by viewModel.usageSnapshot.collectAsStateWithLifecycle()
                 val usageLoading by viewModel.usageLoading.collectAsStateWithLifecycle()
                 val usageLimitNotice by viewModel.usageLimitNotice.collectAsStateWithLifecycle()
+                val liveWebAnswer by viewModel.liveWebAnswer.collectAsStateWithLifecycle()
+                val liveWebLoading by viewModel.liveWebLoading.collectAsStateWithLifecycle()
+                val browserState by viewModel.browserState.collectAsStateWithLifecycle()
                 val authState by viewModel.authUiState.collectAsStateWithLifecycle()
                 val isSessionSignedIn = sessionState is AuthState.SignedIn
                 val voiceEnrollment by viewModel.voiceEnrollment.collectAsStateWithLifecycle()
@@ -412,6 +416,10 @@ class MainActivity : ComponentActivity() {
                                             usageSnapshot = usageSnapshot,
                                             usageLoading = usageLoading,
                                             usageLimitNotice = usageLimitNotice,
+                                            liveWebAnswer = liveWebAnswer,
+                                            liveWebLoading = liveWebLoading,
+                                            onOpenUrlInBrowser = viewModel::openUrlInBrowser,
+                                            onDismissLiveWebAnswer = viewModel::dismissLiveWebAnswer,
                                             onGoalChange = viewModel::updateGoalInput,
                                             onToggleMemory = viewModel::toggleLibraryCapture,
                                             onRunGoal = viewModel::runGoal,
@@ -715,6 +723,14 @@ class MainActivity : ComponentActivity() {
                             onComplete = viewModel::completeAppOnboardingFull,
                         )
                     }
+
+                    // Collapsible Internal Browser Sheet (WebView + JS DOM driver)
+                    MimoreBrowserSheet(
+                        state = browserState,
+                        controller = viewModel.internalBrowserAgent.controller,
+                        onTakeOver = viewModel::stopBrowserAgent,
+                        onClose = viewModel::closeBrowserSheet,
+                    )
 
                     // Cold-start session restoration gate prevents flashing the Login screen to signed-in users.
                     if (sessionState is AuthState.Initializing) {
