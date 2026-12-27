@@ -448,11 +448,12 @@ class MimoreMainViewModel @Inject constructor(
                     lastGoalSubmitKey = ""
                     return@launch
                 }
+                val allowed = reservation as? ReservationOutcome.Allowed ?: return@launch
                 _usageLimitNotice.value = null
                 internalBrowserAgent.runBrowserGoal(
                     goal = goal,
                     startUrl = route.targetUrl,
-                    maxSteps = reservation.maxSteps.coerceAtMost(10),
+                    maxSteps = allowed.maxSteps.coerceAtMost(10),
                     onComplete = {
                         sessionManager.userScope.launch {
                             usageManager.recordActiveTaskOutcome("completed", 1)
