@@ -54,10 +54,15 @@ fun UserAvatar(
     user: UserSession?,
     size: Dp = 34.dp,
     displayNameOverride: String? = null,
+    backgroundColor: androidx.compose.ui.graphics.Color? = null,
+    borderWidth: Dp = 0.8.dp,
+    borderColor: androidx.compose.ui.graphics.Color? = null,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
+    val resolvedBg = backgroundColor ?: p.secondaryBackground
+    val resolvedBorder = borderColor ?: p.hairline
     val imageCache = LocalAvatarImageCache.current
     val normalizedUrl = remember(user?.photoUrl) {
         AvatarUtils.normalizePhotoUrl(user?.photoUrl)
@@ -74,7 +79,7 @@ fun UserAvatar(
     val clickableMod = if (onClick != null) {
         Modifier
             .springyPressScale(interaction, pressedScale = 0.92f)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .clickable(interactionSource = interaction, onClick = onClick)
     } else {
         Modifier
     }
@@ -82,10 +87,10 @@ fun UserAvatar(
     Box(
         modifier = modifier
             .size(size)
-            .then(clickableMod)
             .clip(CircleShape)
-            .background(p.secondaryBackground)
-            .border(0.8.dp, p.hairline, CircleShape),
+            .background(resolvedBg)
+            .border(borderWidth, resolvedBorder, CircleShape)
+            .then(clickableMod),
         contentAlignment = Alignment.Center,
     ) {
         key(user?.uid, normalizedUrl) {

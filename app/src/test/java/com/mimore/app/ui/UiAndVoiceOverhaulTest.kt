@@ -1,6 +1,7 @@
 package com.mimore.app.ui
 
 import com.mimore.app.data.prefs.VoiceProfile
+import com.mimore.app.ui.screens.buildDistinctSuggestedActions
 import com.mimore.app.ui.viewmodel.MimoreMainViewModel
 import com.mimore.app.ui.viewmodel.TaskSessionUi
 import com.mimore.app.voice.ui.OrbSignature
@@ -26,6 +27,25 @@ class UiAndVoiceOverhaulTest {
         assertEquals(3000L, deduped[0].startedAtMs)
         assertEquals("Check Zomato", deduped[1].goal)
         assertEquals(2000L, deduped[1].startedAtMs)
+    }
+
+    @Test
+    fun `buildDistinctSuggestedActions excludes visible recents and avoids truncated sentences`() {
+        val recents = listOf(
+            TaskSessionUi(taskId = 1, goal = "play ashke on youtube", status = "COMPLETED", summary = "", startedAtMs = 3000L, steps = emptyList()),
+            TaskSessionUi(taskId = 2, goal = "go to blinkit add two breads to cart", status = "COMPLETED", summary = "", startedAtMs = 2000L, steps = emptyList()),
+        )
+        val suggestions = buildDistinctSuggestedActions(
+            allSessions = recents,
+            visibleRecents = recents,
+        )
+        assertTrue(suggestions.isNotEmpty())
+        suggestions.forEach { item ->
+            assertFalse("Suggestion should not be truncated with ellipsis: ${item.label}", item.label.contains("…"))
+            assertFalse("Suggestion should not duplicate recent YouTube task: ${item.label}", item.label.contains("YouTube", ignoreCase = true))
+            assertFalse("Suggestion should not duplicate recent Blinkit task: ${item.label}", item.label.contains("Blinkit", ignoreCase = true))
+            assertTrue("Suggestion label should stay concise: ${item.label}", item.label.split(' ').size <= 3)
+        }
     }
 
     @Test

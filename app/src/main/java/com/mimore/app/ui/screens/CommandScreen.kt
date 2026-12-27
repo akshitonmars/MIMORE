@@ -20,7 +20,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -63,9 +65,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalFocusManager
@@ -119,10 +126,20 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private data class SuggestedActionItem(
+internal data class SuggestedActionItem(
     val label: String,
     val prompt: String,
     val kind: String,
+)
+
+private val CURATED_SUGGESTIONS = listOf(
+    SuggestedActionItem(label = "Find a PDF", prompt = "Find my latest PDF in Downloads", kind = "folder"),
+    SuggestedActionItem(label = "Compare prices", prompt = "Compare milk prices on Blinkit and Zepto", kind = "price"),
+    SuggestedActionItem(label = "Play music", prompt = "Play chill music on YouTube", kind = "search"),
+    SuggestedActionItem(label = "Navigate nearby", prompt = "Find coffee shops nearby on Maps", kind = "pin"),
+    SuggestedActionItem(label = "Share a file", prompt = "Find my latest screenshot and share on WhatsApp", kind = "image"),
+    SuggestedActionItem(label = "Set an alarm", prompt = "Set an alarm for 7 AM", kind = "search"),
+    SuggestedActionItem(label = "Wi-Fi settings", prompt = "Open Wi-Fi settings", kind = "search"),
 )
 
 private fun normalizeCommandKey(raw: String): String =
@@ -131,32 +148,95 @@ private fun normalizeCommandKey(raw: String): String =
         .replace(Regex("\\s+"), " ")
         .trimEnd('.', '!', '?', ',', ';', ':')
 
-private fun suggestedActionsFromHistory(sessions: List<TaskSessionUi>): List<SuggestedActionItem> =
-    sessions.asSequence()
+private fun classifyCommandKind(normalized: String): String = when {
+    listOf("file", "download", "pdf", "document", "receipt", "screenshot").any { normalized.contains(it) } -> "folder"
+    listOf("compare", "price", "cost", "cheaper", "deal", "milk", "bread", "blinkit", "zepto").any { normalized.contains(it) } -> "price"
+    listOf("share", "send", "whatsapp", "message").any { normalized.contains(it) } -> "image"
+    listOf("map", "nearby", "location", "route", "restaurant", "coffee", "navigate").any { normalized.contains(it) } -> "pin"
+    else -> "search"
+}
+
+private fun conciseTopicLabel(prompt: String, kind: String): String? {
+    val norm = normalizeCommandKey(prompt)
+    return when {
+        norm.contains("pdf") -> "Find a PDF"
+        norm.contains("screenshot") -> "Latest screenshot"
+        norm.contains("ticket") -> "Train tickets"
+        norm.contains("alarm") -> "Set an alarm"
+        norm.contains("timer") -> "Set a timer"
+        norm.contains("wi-fi") || norm.contains("wifi") -> "Wi-Fi settings"
+        norm.contains("bluetooth") -> "Bluetooth"
+        norm.contains("weather") -> "Check weather"
+        norm.contains("youtube") && (norm.contains("play") || norm.contains("music") || norm.contains("song")) -> "Play on YouTube"
+        norm.contains("spotify") -> "Play on Spotify"
+        norm.contains("whatsapp") -> "WhatsApp chat"
+        norm.contains("zomato") -> "Order on Zomato"
+        norm.contains("swiggy") -> "Order on Swiggy"
+        norm.contains("blinkit") -> "Shop on Blinkit"
+        norm.contains("zepto") -> "Shop on Zepto"
+        norm.contains("amazon") -> "Shop on Amazon"
+        norm.contains("flipkart") -> "Shop on Flipkart"
+        norm.contains("map") || norm.contains("navigate") || norm.contains("directions") -> "Navigate nearby"
+        kind == "folder" -> "Find a file"
+        kind == "price" -> "Compare prices"
+        kind == "image" -> "Share a file"
+        kind == "pin" -> "Explore nearby"
+        else -> null
+    }
+}
+
+/**
+ * Builds concise 2–3 word suggestion pills that are ALWAYS distinct from [visibleRecents].
+ * Never truncates full sentences with ellipses.
+ */
+internal fun buildDistinctSuggestedActions(
+    allSessions: List<TaskSessionUi>,
+    visibleRecents: List<TaskSessionUi>,
+    maxCount: Int = 4,
+): List<SuggestedActionItem> {
+    val recentKeys = visibleRecents.map { normalizeCommandKey(it.goal) }.toSet()
+    val recentLabels = visibleRecents.mapNotNull {
+        val norm = normalizeCommandKey(it.goal)
+        conciseTopicLabel(it.goal, classifyCommandKind(norm))?.lowercase(Locale.ROOT)
+    }.toSet()
+    val recentWords = recentKeys.flatMap { it.split(' ') }.filter { it.length >= 4 }.toSet()
+
+    val usedLabels = LinkedHashSet<String>()
+    val usedPrompts = LinkedHashSet<String>()
+    val result = mutableListOf<SuggestedActionItem>()
+
+    fun tryAdd(item: SuggestedActionItem) {
+        if (result.size >= maxCount) return
+        val promptKey = normalizeCommandKey(item.prompt)
+        val labelKey = item.label.trim().lowercase(Locale.ROOT)
+        if (promptKey in recentKeys || promptKey in usedPrompts) return
+        if (labelKey in recentLabels || labelKey in usedLabels) return
+        // Avoid echoing the same core subject word from any visible recent task.
+        val labelWords = labelKey.split(' ').filter { it.length >= 4 }
+        if (labelWords.any { it in recentWords }) return
+        usedLabels += labelKey
+        usedPrompts += promptKey
+        result += item
+    }
+
+    // 1. Prefer concise topic pills derived from older (non-visible) history entries.
+    allSessions
         .sortedByDescending { it.startedAtMs }
-        .mapNotNull { session ->
+        .forEach { session ->
             val prompt = session.goal.trim()
-            if (prompt.isBlank()) return@mapNotNull null
-            val normalized = normalizeCommandKey(prompt)
-            val kind = when {
-                listOf("file", "download", "pdf", "document", "receipt").any { keyword -> normalized.contains(keyword) } -> "folder"
-                listOf("compare", "price", "cost", "cheaper", "deal").any { keyword -> normalized.contains(keyword) } -> "price"
-                listOf("share", "send", "whatsapp", "message").any { keyword -> normalized.contains(keyword) } -> "image"
-                listOf("map", "nearby", "location", "route", "restaurant", "coffee").any { keyword -> normalized.contains(keyword) } -> "pin"
-                else -> "search"
-            }
-            val label = when (kind) {
-                "folder" -> "Find a file"
-                "price" -> "Compare prices"
-                "image" -> "Share or message"
-                "pin" -> "Explore nearby"
-                else -> prompt.take(24).let { if (prompt.length > 24) "$it…" else it }
-            }
-            SuggestedActionItem(label = label, prompt = prompt, kind = kind)
+            if (prompt.isBlank()) return@forEach
+            val norm = normalizeCommandKey(prompt)
+            if (norm in recentKeys) return@forEach
+            val kind = classifyCommandKind(norm)
+            val label = conciseTopicLabel(prompt, kind) ?: return@forEach
+            tryAdd(SuggestedActionItem(label = label, prompt = prompt, kind = kind))
         }
-        .distinctBy { normalizeCommandKey(it.prompt) }
-        .take(5)
-        .toList()
+
+    // 2. Fill remaining slots from curated concise suggestions guaranteed distinct from recents.
+    CURATED_SUGGESTIONS.forEach { tryAdd(it) }
+
+    return result
+}
 
 @Composable
 fun CommandScreen(
@@ -227,8 +307,11 @@ fun CommandScreen(
     }
     var heroSubtitleIndex by remember { mutableIntStateOf(0) }
     var quickSettingsExpanded by remember { mutableStateOf(false) }
-    val suggestedActions = remember(visibleRecents) {
-        suggestedActionsFromHistory(visibleRecents)
+    val suggestedActions = remember(recentSessions, visibleRecents) {
+        buildDistinctSuggestedActions(
+            allSessions = recentSessions,
+            visibleRecents = visibleRecents,
+        )
     }
 
     LaunchedEffect(heroSubtitles) {
@@ -248,93 +331,89 @@ fun CommandScreen(
                 if (isComposerFocused) focusManager.clearFocus()
             },
     ) {
-        // Balanced top bar with mathematically centred Newsreader wordmark
+        // Unified 3-circle top header aligned with bottom composer margins & mathematically centered wordmark
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = MimoreSpacing.screenMargin),
         ) {
+            val headerBtnSize = 40.dp
+            val headerBorderColor = p.hairline
+            val headerFillColor = p.elevatedSurface
+
+            // Left Circle (Menu)
             val menuInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .size(44.dp)
+                    .size(headerBtnSize)
+                    .springyPressScale(menuInteraction, pressedScale = 0.92f)
                     .clip(CircleShape)
-                    .semantics { contentDescription = "Open history" }
-                    .springyPressScale(menuInteraction, pressedScale = 0.90f)
+                    .background(headerFillColor)
+                    .border(1.dp, headerBorderColor, CircleShape)
                     .clickable(
                         interactionSource = menuInteraction,
-                        indication = null,
                         onClick = {
                             keyboardController?.hide()
                             focusManager.clearFocus(force = true)
                             onOpenHistoryDrawer()
                         },
-                    ),
+                    )
+                    .semantics { contentDescription = "Open history" },
                 contentAlignment = Alignment.Center,
             ) {
-                MimoreMenuHistoryIcon(tint = p.primaryText, size = 20.dp)
+                MimoreMenuHistoryIcon(tint = p.primaryText, size = 18.dp)
             }
 
+            // True screen-centered wordmark scaled down ~12% (30.sp -> 26.5.sp)
             Text(
                 text = "Mimore",
                 fontFamily = NewsreaderFontFamily,
                 fontWeight = FontWeight.Medium,
-                fontSize = 30.sp,
+                fontSize = 26.5.sp,
                 letterSpacing = (-0.4).sp,
                 color = p.primaryText,
                 modifier = Modifier.align(Alignment.Center),
             )
 
+            // Right Cluster: Upgrade Diamond Circle + Profile Avatar Circle (identical outer shells)
             Row(
                 modifier = Modifier.align(Alignment.CenterEnd),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val isPro = false
-                val proTagInteraction = remember { MutableInteractionSource() }
-                val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)
-                Surface(
-                    shape = CircleShape,
-                    color = if (isPro) p.success else p.successSubtle,
-                    border = if (isPro) null else BorderStroke(0.8.dp, p.success.copy(alpha = 0.35f)),
-                    shadowElevation = 0.dp,
+                val upgradeInteraction = remember { MutableInteractionSource() }
+                Box(
                     modifier = Modifier
-                        .height(28.dp)
-                        .springyPressScale(proTagInteraction, pressedScale = 0.93f)
+                        .size(headerBtnSize)
+                        .springyPressScale(upgradeInteraction, pressedScale = 0.92f)
                         .clip(CircleShape)
+                        .background(headerFillColor)
+                        .border(1.dp, headerBorderColor, CircleShape)
                         .clickable(
-                            interactionSource = proTagInteraction,
-                            indication = null,
+                            interactionSource = upgradeInteraction,
                             onClick = onOpenPro,
                         )
-                        .semantics { contentDescription = if (isPro) "Mimore Pro" else "Upgrade to Mimore Pro" },
+                        .semantics { contentDescription = "Upgrade" },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 11.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (isPro) "PRO" else "Upgrade",
-                            color = if (isPro) onProGreen else p.success,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = if (isPro) 0.5.sp else 0.1.sp,
-                            maxLines = 1,
-                        )
-                    }
+                    MimoreDiamondGemIcon(
+                        tint = p.success,
+                        size = 18.dp,
+                    )
                 }
 
                 Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .semantics { contentDescription = "Open profile" },
+                    modifier = Modifier.semantics { contentDescription = "Open profile" },
                     contentAlignment = Alignment.Center,
                 ) {
                     UserAvatar(
                         user = currentUser,
-                        size = 33.dp,
+                        size = headerBtnSize,
+                        backgroundColor = headerFillColor,
+                        borderWidth = 1.dp,
+                        borderColor = headerBorderColor,
                         onClick = onOpenProfile,
                     )
                 }
@@ -1030,6 +1109,54 @@ fun CommandScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * Crisp faceted flat-top gem / diamond vector icon (crown table, side bevels, and pavilion).
+ */
+@Composable
+private fun MimoreDiamondGemIcon(
+    tint: Color,
+    size: Dp = 18.dp,
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokeWidth = (w * 0.085f).coerceAtLeast(1.35.dp.toPx())
+        val stroke = Stroke(
+            width = strokeWidth,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+
+        val crownTopLeft = Offset(w * 0.27f, h * 0.18f)
+        val crownTopRight = Offset(w * 0.73f, h * 0.18f)
+        val girdleLeft = Offset(w * 0.09f, h * 0.42f)
+        val girdleRight = Offset(w * 0.91f, h * 0.42f)
+        val culet = Offset(w * 0.50f, h * 0.85f)
+
+        // Outer faceted gem silhouette
+        val outline = Path().apply {
+            moveTo(crownTopLeft.x, crownTopLeft.y)
+            lineTo(crownTopRight.x, crownTopRight.y)
+            lineTo(girdleRight.x, girdleRight.y)
+            lineTo(culet.x, culet.y)
+            lineTo(girdleLeft.x, girdleLeft.y)
+            close()
+        }
+        drawPath(path = outline, color = tint, style = stroke)
+
+        // Horizontal girdle line
+        drawLine(color = tint, start = girdleLeft, end = girdleRight, strokeWidth = strokeWidth * 0.88f, cap = StrokeCap.Round)
+
+        // Interior crown & pavilion facet lines
+        val innerLeft = Offset(w * 0.34f, h * 0.42f)
+        val innerRight = Offset(w * 0.66f, h * 0.42f)
+        drawLine(color = tint, start = crownTopLeft, end = innerLeft, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
+        drawLine(color = tint, start = crownTopRight, end = innerRight, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
+        drawLine(color = tint, start = innerLeft, end = culet, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
+        drawLine(color = tint, start = innerRight, end = culet, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
     }
 }
 
