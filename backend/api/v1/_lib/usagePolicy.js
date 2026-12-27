@@ -73,6 +73,28 @@ export function computeNextLocalMidnightMs(nowMs, timeZone) {
   return nowMs + 24 * 60 * 60 * 1000;
 }
 
+function normalizeEpochMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : NaN;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    return Date.parse(value);
+  }
+  return NaN;
+}
+
+function normalizeLocalDateString(value, startedMs, tz) {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value.trim())) {
+    return value.trim().slice(0, 10);
+  }
+  if (value instanceof Date && Number.isFinite(value.getTime())) {
+    return value.toISOString().slice(0, 10);
+  }
+  return Number.isFinite(startedMs) ? formatLocalDate(startedMs, tz) : '';
+}
+
 export function evaluateUsageSnapshot({
   events = [],
   nowMs = Date.now(),
@@ -84,11 +106,16 @@ export function evaluateUsageSnapshot({
   const hourAgoMs = nowMs - ROLLING_HOUR_MS;
   const dailyResetAtMs = computeNextLocalMidnightMs(nowMs, tz);
 
-  const normalized = events.map((ev) => ({
-    ...ev,
-    startedMs: typeof ev.startedMs === 'number' ? ev.startedMs : Date.parse(ev.started_at || ''),
-    localDate: ev.local_date || (Number.isFinite(Date.parse(ev.started_at || '')) ? formatLocalDate(Date.parse(ev.started_at), tz) : ''),
-  })).filter((ev) => Number.isFinite(ev.startedMs));
+  const normalized = events.map((ev) => {
+    const startedMs = typeof ev.startedMs === 'number'
+      ? ev.startedMs
+      : normalizeEpochMs(ev.started_at);
+    return {
+      ...ev,
+      startedMs,
+      localDate: normalizeLocalDateString(ev.local_date, startedMs, tz),
+    };
+  }).filter((ev) => Number.isFinite(ev.startedMs));
 
   const todayEvents = normalized.filter((ev) => ev.localDate === today || formatLocalDate(ev.startedMs, tz) === today);
   const rollingHourEvents = normalized
@@ -202,9 +229,8 @@ export function buildDailyHistory(events = [], timeZone = 'UTC') {
   const tz = normalizeTimezone(timeZone);
   const dailyMap = new Map();
   for (const ev of events) {
-    const key = ev.local_date
-      ? String(ev.local_date).slice(0, 10)
-      : (Number.isFinite(Date.parse(ev.started_at || '')) ? formatLocalDate(Date.parse(ev.started_at), tz) : '');
+    const startedMs = typeof ev.startedMs === 'number' ? ev.startedMs : normalizeEpochMs(ev.started_at);
+    const key = normalizeLocalDateString(ev.local_date, startedMs, tz);
     if (!key) continue;
     const prev = dailyMap.get(key) || { date: key, tasks: 0, completed: 0, failed: 0, steps: 0 };
     prev.tasks += 1;

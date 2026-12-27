@@ -35,7 +35,7 @@ export default async function handler(req, res) {
       const [profileRows, events] = await Promise.all([
         sql`SELECT plan FROM public.profiles WHERE id = ${auth.user.id}::uuid LIMIT 1`,
         sql`
-          SELECT id, client_request_id, local_date, timezone, status, steps_used, max_steps, started_at, finished_at
+          SELECT id, client_request_id, to_char(local_date, 'YYYY-MM-DD') AS local_date, timezone, status, steps_used, max_steps, started_at, finished_at
           FROM public.task_usage_events
           WHERE user_id = ${auth.user.id}::uuid
             AND started_at >= ${since}::timestamptz
@@ -64,7 +64,8 @@ export default async function handler(req, res) {
           usage: usageSummary,
         });
       }
-    } catch {
+    } catch (error) {
+      console.error('agent-step plan/usage verification failed:', error?.message || error);
       return res.status(503).json({ error: 'Unable to verify your Mimore plan and usage.' });
     }
   }

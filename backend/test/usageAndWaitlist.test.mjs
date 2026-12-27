@@ -138,3 +138,24 @@ test('sanitizeAvatarUrl rejects blanks, literal null, and non-http schemes', () 
     'https://lh3.googleusercontent.com/a/avatar123',
   );
 });
+
+test('evaluateUsageSnapshot and buildDailyHistory handle Postgres Date objects safely', () => {
+  const nowMs = Date.parse('2026-12-27T10:30:00.000Z');
+  const events = [
+    {
+      local_date: new Date('2026-12-27T00:00:00.000Z'),
+      started_at: new Date('2026-12-27T10:15:00.000Z'),
+      status: 'completed',
+      steps_used: 3,
+    },
+  ];
+  const snapshot = evaluateUsageSnapshot({ events, nowMs, timeZone: 'Asia/Kolkata' });
+  assert.equal(snapshot.dailyUsed, 1);
+  assert.equal(snapshot.monthlyTasks, 1);
+  assert.equal(snapshot.completedTasks, 1);
+
+  const hist = buildDailyHistory(events, 'Asia/Kolkata');
+  assert.equal(hist.length, 1);
+  assert.equal(hist[0].date, '2026-12-27');
+  assert.equal(hist[0].tasks, 1);
+});

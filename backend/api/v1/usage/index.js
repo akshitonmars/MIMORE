@@ -22,7 +22,7 @@ export default async function handler(req, res) {
     const tz = normalizeTimezone(req.query?.timezone || req.headers['x-mimore-timezone']);
     const since = new Date(Date.now() - 32 * 24 * 60 * 60 * 1000).toISOString();
     const events = await sql`
-      SELECT id, client_request_id, goal_preview, local_date, timezone, status,
+      SELECT id, client_request_id, goal_preview, to_char(local_date, 'YYYY-MM-DD') AS local_date, timezone, status,
              steps_used, max_steps, started_at, finished_at
       FROM public.task_usage_events
       WHERE user_id = ${auth.user.id}::uuid
@@ -68,7 +68,8 @@ export default async function handler(req, res) {
         finishedAt: ev.finished_at,
       })),
     });
-  } catch {
+  } catch (error) {
+    console.error('usage index failed:', error?.message || error);
     return res.status(503).json({ ok: false, configured: false, error: 'Neon usage service is unavailable.' });
   }
 }

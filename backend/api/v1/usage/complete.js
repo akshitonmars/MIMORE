@@ -41,7 +41,7 @@ export default async function handler(req, res) {
     const since = new Date(Date.now() - 32 * 24 * 60 * 60 * 1000).toISOString();
     const [events, profileRows] = await Promise.all([
       sql`
-        SELECT id, client_request_id, goal_preview, local_date, timezone, status,
+        SELECT id, client_request_id, goal_preview, to_char(local_date, 'YYYY-MM-DD') AS local_date, timezone, status,
                steps_used, max_steps, started_at, finished_at
         FROM public.task_usage_events
         WHERE user_id = ${auth.user.id}::uuid
@@ -60,7 +60,8 @@ export default async function handler(req, res) {
     });
 
     return res.status(200).json({ ok: true, updated, usage, snapshot });
-  } catch {
+  } catch (error) {
+    console.error('usage complete failed:', error?.message || error);
     return res.status(503).json({ ok: false, error: 'Neon task completion sync is unavailable.' });
   }
 }
