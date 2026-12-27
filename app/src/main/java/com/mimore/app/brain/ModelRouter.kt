@@ -1,6 +1,7 @@
 package com.mimore.app.brain
 
 import com.mimore.app.data.prefs.BackendConfigSource
+import kotlinx.coroutines.delay
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -31,10 +32,21 @@ class ModelRouter @Inject constructor(
             failoverReason = "${localEdgeProvider.providerName}: ${localAttempt.exceptionOrNull()?.message}"
         }
 
-        val backendResult = backendProvider.generateNextStep(request)
+        var backendResult = backendProvider.generateNextStep(request)
+        if (backendResult.isFailure && isTransientDnsError(backendResult.exceptionOrNull())) {
+            delay(600L)
+            backendResult = backendProvider.generateNextStep(request)
+        }
         return backendResult.map { routed ->
             val combinedFailover = listOfNotNull(failoverReason, routed.failoverReason).joinToString(" -> ").ifBlank { null }
             routed.copy(failoverReason = combinedFailover)
         }
+    }
+
+    private fun isTransientDnsError(error: Throwable?): Boolean {
+        val msg = error?.message.orEmpty().lowercase()
+        return msg.contains("unable to resolve host") ||
+            msg.contains("no address associated with hostname") ||
+            error?.cause is java.net.UnknownHostException
     }
 }

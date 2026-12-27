@@ -388,11 +388,22 @@ object ActionPreconditionGuard {
     }
 
     fun relatedProductTitle(screen: PrunedScreen, target: PrunedUiNode): String {
+        // Prefer explicitly bound product name in ADD (<product>) emitted by UiTreePruner / OcrLabelEnricher.
+        val targetLabel = listOfNotNull(target.text, target.desc, target.ocrLabel).joinToString(" ")
+        BOUND_ADD_TITLE_REGEX.find(targetLabel)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.length >= 3 }?.let {
+            return it
+        }
         val index = screen.nodes.indexOfFirst { it.nodeId == target.nodeId }
         if (index <= 0) return ""
         return screen.nodes.subList((index - 6).coerceAtLeast(0), index).asReversed()
             .asSequence().mapNotNull { it.text?.trim()?.takeIf(String::isNotBlank) ?: it.desc?.trim()?.takeIf(String::isNotBlank) }
-            .firstOrNull { it.length >= 3 && !it.matches(Regex("""[₹$]?\s?[\d,.]+""")) &&
-                !it.equals("add", true) && !it.equals("view cart", true) }.orEmpty()
+            .firstOrNull {
+                it.length >= 3 &&
+                    !it.matches(Regex("""[₹$]?\s?[\d,.]+""")) &&
+                    !it.equals("add", true) &&
+                    !it.equals("view cart", true)
+            }.orEmpty()
     }
+
+    private val BOUND_ADD_TITLE_REGEX = Regex("""\badd(?:\s+(?:to\s+(?:cart|bag)|item))?\s*\(([^)]{3,80})\)""", RegexOption.IGNORE_CASE)
 }

@@ -12,6 +12,7 @@ Rules:
 2. SEARCH-BEFORE-TAP: When goal says "search for X", NEVER tap a feed/video card unless X visibly appears in node text; open Search first.
 3. AUTO-SAVE: Notes/Settings apps (e.g. Google Keep) auto-save; once typed and verified, return done — never tap + or mic to "save".
 4. DEEP-LINK-FIRST: If a matching route appears in discovered_deep_links, use deep_link with its uri instead of tapping menus.
+5. SHOPPING-ADD: On shopping apps, tap the specific ADD (...) button—not the product title/card. If a Product Details page opens for a matching item, tap the bottom Add to cart button and then press back to add more items; do NOT scroll down into 'Similar products'.
 For open_app set app_name/text. For tap_xy use 0-1000 normalized x,y. Never repeat BLOCKED_ACTIONS or invent unlisted node_id. Never tap checkout/pay/place-order/send without ask_user.`;
 
 export const MODULAR_PLAN_SYSTEM_PROMPT = `You are Mimore, a fast native Android voice assistant performing intent triage.

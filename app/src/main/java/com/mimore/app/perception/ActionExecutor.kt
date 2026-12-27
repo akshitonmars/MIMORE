@@ -91,13 +91,23 @@ class ActionExecutor @Inject constructor(
 
         // Click Fallback Cascade:
         // 1) ACTION_CLICK on node
-        // 2) Walk up to 3 parent levels for clickable ancestor
-        // 3) 70ms dispatchGesture() at center of boundsInScreen (+ offset retry if dHash unchanged)
+        // 2) Walk up to 3 parent levels for clickable ancestor ONLY when target is NOT a small
+        //    inline action button (ADD, +, -, Buy, Share, Like, Close) or much smaller than parent.
+        // 3) 70ms dispatchGesture() at center of boundsInScreen (+4px,+4px retry if dHash unchanged)
+        val targetLabel = listOfNotNull(
+            target?.rawText,
+            target?.contentDescription,
+            liveNode?.text?.toString(),
+            liveNode?.contentDescription?.toString(),
+        ).joinToString(" ")
+        val isInlineButton = isInlineActionButton(targetLabel) ||
+            (liveNode != null && isMuchSmallerThanClickableParent(liveNode))
+
         var actionLabel = ""
         if (liveNode != null) {
             if (liveNode.isClickable && liveNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 actionLabel = "Tapped node #$resolvedId"
-            } else if (performClickAncestor(liveNode, maxHops = 3)) {
+            } else if (!isInlineButton && performClickAncestor(liveNode, maxHops = 3)) {
                 actionLabel = "Tapped ancestor of node #$resolvedId"
             }
         }
@@ -109,7 +119,11 @@ class ActionExecutor @Inject constructor(
                 durationMs = 70L,
             )
             if (tapped) {
-                actionLabel = "Gesture-tapped node #$resolvedId"
+                actionLabel = if (isInlineButton) {
+                    "Gesture-tapped inline button #$resolvedId"
+                } else {
+                    "Gesture-tapped node #$resolvedId"
+                }
             }
         }
 
@@ -382,6 +396,25 @@ class ActionExecutor @Inject constructor(
         }
     }
 
+    private fun isMuchSmallerThanClickableParent(node: AccessibilityNodeInfo): Boolean {
+        val childRect = android.graphics.Rect()
+        node.getBoundsInScreen(childRect)
+        val childArea = (childRect.width().toLong() * childRect.height().toLong()).coerceAtLeast(1L)
+        var current: AccessibilityNodeInfo? = node.parent
+        var hops = 0
+        while (current != null && hops < 3) {
+            if (current.isClickable) {
+                val parentRect = android.graphics.Rect()
+                current.getBoundsInScreen(parentRect)
+                val parentArea = (parentRect.width().toLong() * parentRect.height().toLong()).coerceAtLeast(1L)
+                return isSignificantlySmallerArea(childArea, parentArea)
+            }
+            current = current.parent
+            hops++
+        }
+        return false
+    }
+
     private fun performClickAncestor(node: AccessibilityNodeInfo, maxHops: Int = 3): Boolean {
         var current: AccessibilityNodeInfo? = node.parent
         var hops = 0
@@ -414,5 +447,26 @@ class ActionExecutor @Inject constructor(
             if (match != null) return match
         }
         return null
+    }
+
+    companion object {
+        private const val INLINE_SMALLER_AREA_RATIO = 0.45f
+        private val INLINE_ACTION_WORD_REGEX = Regex(
+            """\b(?:add|add\s+to\s+cart|add\s+item|buy|buy\s+now|share|like|close|remove)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val INLINE_SYMBOL_REGEX = Regex("""(?:^|\s)[+\-](?:\s|$)""")
+
+        fun isInlineActionButton(label: String?): Boolean {
+            val trimmed = label?.trim().orEmpty()
+            if (trimmed.isEmpty()) return false
+            return INLINE_ACTION_WORD_REGEX.containsMatchIn(trimmed) ||
+                INLINE_SYMBOL_REGEX.containsMatchIn(trimmed)
+        }
+
+        fun isSignificantlySmallerArea(childArea: Long, parentArea: Long): Boolean {
+            if (childArea <= 0L || parentArea <= 0L) return false
+            return childArea.toFloat() < (parentArea.toFloat() * INLINE_SMALLER_AREA_RATIO)
+        }
     }
 }

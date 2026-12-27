@@ -125,6 +125,8 @@ class UiTreePruner @Inject constructor(
         var scrollableUp = false
         var scrollableDown = false
 
+        val ancestorStack = ArrayDeque<RawUiNode>()
+
         fun scan(node: RawUiNode, clickableAncestorDistance: Int) {
             if (!node.isVisibleToUser) return
             if (node.isPassword && node.bounds.isValidArea) {
@@ -161,12 +163,32 @@ class UiTreePruner @Inject constructor(
             if (node.bounds.isValidArea && !isPureWrapper &&
                 (isInteractive || hasText || hasDesc || hasHint || (hasParentClickable && cleanedIdLabel != null))
             ) {
+                val rawActionLabel = node.text?.takeIf { it.isNotBlank() }
+                    ?: node.contentDescription?.takeIf { it.isNotBlank() }
+                    ?: extractChildLabel(node, maxDepth = 2)
+                val boundProductTitle = if (isShortCommerceActionLabel(rawActionLabel)) {
+                    findCardProductTitle(
+                        actionNode = node,
+                        ancestors = ancestorStack.toList(),
+                        screenHeightPx = screenHeightPx,
+                    )
+                } else {
+                    null
+                }
+                val isProductCardContainer = isInteractive &&
+                    node.bounds.height < (screenHeightPx * CARD_MAX_HEIGHT_RATIO) &&
+                    node.bounds.height >= (screenHeightPx * 0.08f) &&
+                    containsShortCommerceActionDescendant(node, maxDepth = 4) &&
+                    !isShortCommerceActionLabel(rawActionLabel)
+
                 candidates += CandidateNode(
                     raw = node,
                     shortClass = shortCls,
                     isInteractive = isInteractive,
                     parentClickable = hasParentClickable && (hasText || hasDesc || hasHint || cleanedIdLabel != null),
                     cleanedResLabel = cleanedIdLabel,
+                    boundProductTitle = boundProductTitle,
+                    isProductCardContainer = isProductCardContainer,
                 )
             }
 
@@ -175,9 +197,11 @@ class UiTreePruner @Inject constructor(
                 clickableAncestorDistance in 1..2 -> clickableAncestorDistance + 1
                 else -> 0
             }
+            ancestorStack.addLast(node)
             for (child in node.children) {
                 scan(child, nextDistance)
             }
+            ancestorStack.removeLast()
         }
         scan(redactedRoot, clickableAncestorDistance = 0)
 
@@ -199,6 +223,7 @@ class UiTreePruner @Inject constructor(
 
         val priorityRoles = setOf(
             UiSemanticRole.CART_BUTTON,
+            UiSemanticRole.ADD_TO_CART,
             UiSemanticRole.CHECKOUT_CTA,
             UiSemanticRole.SEARCH_INPUT,
             UiSemanticRole.SEARCH_TRIGGER,
@@ -266,10 +291,40 @@ class UiTreePruner @Inject constructor(
                 null
             }
 
-            val textSnippet = directText
-            val descSnippet = directDesc?.takeIf { it != textSnippet }
+            val rawTextSnippet = directText
+            val rawDescSnippet = directDesc?.takeIf { it != directText }
                 ?: harvestedLabel
                 ?: resourceFallback
+
+            // Spatial fallback: if an ADD/+ button had no card ancestor title, match the nearest text node above/left.
+            val fallbackProductTitle = if (
+                candidate.boundProductTitle == null &&
+                isShortCommerceActionLabel(rawTextSnippet ?: rawDescSnippet)
+            ) {
+                findSpatialProductTitle(candidate.raw.bounds, candidates, screenWidthPx, screenHeightPx)
+            } else {
+                null
+            }
+            val effectiveProductTitle = (candidate.boundProductTitle ?: fallbackProductTitle)
+                ?.normalizeWhitespace(48)
+
+            val textSnippet = if (effectiveProductTitle != null && !rawTextSnippet.isNullOrBlank() &&
+                isShortCommerceActionLabel(rawTextSnippet) &&
+                !rawTextSnippet.contains(effectiveProductTitle, ignoreCase = true)
+            ) {
+                "$rawTextSnippet ($effectiveProductTitle)"
+            } else {
+                rawTextSnippet
+            }
+            val descSnippet = if (effectiveProductTitle != null && rawTextSnippet.isNullOrBlank() &&
+                !rawDescSnippet.isNullOrBlank() &&
+                isShortCommerceActionLabel(rawDescSnippet) &&
+                !rawDescSnippet.contains(effectiveProductTitle, ignoreCase = true)
+            ) {
+                "$rawDescSnippet ($effectiveProductTitle)"
+            } else {
+                rawDescSnippet?.takeIf { it != textSnippet }
+            }
             val shortResId = candidate.raw.viewIdResourceName
                 ?.substringAfterLast("/")
                 ?.takeIf { it.isNotBlank() && it.length <= 28 }
@@ -294,10 +349,17 @@ class UiTreePruner @Inject constructor(
                 scrollable = candidate.raw.isScrollable,
                 enabled = candidate.raw.isEnabled,
                 selected = candidate.raw.isSelected,
-                semanticRole = role.wireValue,
+                semanticRole = when {
+                    effectiveProductTitle != null -> UiSemanticRole.ADD_TO_CART.wireValue
+                    else -> role.wireValue
+                },
             )
 
-            val formattedLine = formatCompactLine(pruned, flags, role)
+            val formattedLine = formatCompactLine(
+                pruned,
+                if (candidate.isProductCardContainer && flags.isNotEmpty()) "$flags,PRODUCT_CARD" else flags,
+                if (effectiveProductTitle != null) UiSemanticRole.ADD_TO_CART else role,
+            )
             val isPriority = role in priorityRoles
             val effectiveMax = if (isPriority) maxChars else (maxChars - remainingPriorityChars)
             if (lineBuilder.length + formattedLine.length + 1 > effectiveMax) {
@@ -315,9 +377,9 @@ class UiTreePruner @Inject constructor(
                 bounds = candidate.raw.bounds,
                 viewIdResourceName = candidate.raw.viewIdResourceName,
                 rawText = candidate.raw.text,
-                contentDescription = candidate.raw.contentDescription ?: resourceFallback,
+                contentDescription = candidate.raw.contentDescription ?: effectiveProductTitle?.let { "${rawDescSnippet ?: "ADD"} ($it)" } ?: resourceFallback,
                 className = candidate.raw.className,
-                semanticRole = role,
+                semanticRole = if (effectiveProductTitle != null) UiSemanticRole.ADD_TO_CART else role,
             )
             lineBuilder.append(formattedLine).append('\n')
 
@@ -528,6 +590,7 @@ class UiTreePruner @Inject constructor(
             UiSemanticRole.LOCATION_SELECTOR,
             UiSemanticRole.ADDRESS_INPUT,
             UiSemanticRole.CART_BUTTON,
+            UiSemanticRole.ADD_TO_CART,
             UiSemanticRole.CHECKOUT_CTA,
             UiSemanticRole.SEND_ACTION,
             UiSemanticRole.ATTACHMENT_BUTTON,
@@ -600,7 +663,82 @@ class UiTreePruner @Inject constructor(
         val isInteractive: Boolean,
         val parentClickable: Boolean,
         val cleanedResLabel: String?,
+        val boundProductTitle: String? = null,
+        val isProductCardContainer: Boolean = false,
     )
+
+    private fun findCardProductTitle(
+        actionNode: RawUiNode,
+        ancestors: List<RawUiNode>,
+        screenHeightPx: Int,
+    ): String? {
+        val maxCardHeight = (screenHeightPx * CARD_MAX_HEIGHT_RATIO).toInt().coerceAtLeast(1)
+        // Walk up to 3 ancestor containers smaller than 45% of screen height.
+        for (card in ancestors.asReversed().take(3)) {
+            if (card.bounds.height >= maxCardHeight) break
+            val texts = mutableListOf<String>()
+            collectProductTextCandidates(card, skipNode = actionNode, out = texts, depth = 0)
+            val best = pickBestProductTitle(texts)
+            if (best != null) return best
+        }
+        return null
+    }
+
+    private fun collectProductTextCandidates(
+        node: RawUiNode,
+        skipNode: RawUiNode,
+        out: MutableList<String>,
+        depth: Int,
+    ) {
+        if (depth > 6 || node === skipNode || !node.isVisibleToUser) return
+        val label = node.text?.takeIf { it.isNotBlank() } ?: node.contentDescription?.takeIf { it.isNotBlank() }
+        if (label != null) {
+            out += label.trim()
+        }
+        for (child in node.children) {
+            collectProductTextCandidates(child, skipNode, out, depth + 1)
+        }
+    }
+
+    private fun findSpatialProductTitle(
+        actionBounds: NodeBounds,
+        candidates: List<CandidateNode>,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+    ): String? {
+        val maxDy = (screenHeightPx * 0.25f).toInt().coerceAtLeast(160)
+        val maxDx = (screenWidthPx * 0.55f).toInt().coerceAtLeast(240)
+        return candidates
+            .mapNotNull { cand ->
+                val rawLabel = cand.raw.text?.takeIf { it.isNotBlank() } ?: cand.raw.contentDescription?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                if (!looksLikeProductTitle(rawLabel)) return@mapNotNull null
+                val b = cand.raw.bounds
+                if (!b.isValidArea) return@mapNotNull null
+                val above = b.bottom <= actionBounds.bottom + 24 &&
+                    (actionBounds.top - b.centerY) in -24..maxDy &&
+                    kotlin.math.abs(b.centerX - actionBounds.centerX) <= (actionBounds.width + maxDx / 2)
+                val left = kotlin.math.abs(b.centerY - actionBounds.centerY) <= actionBounds.height.coerceAtLeast(60) &&
+                    b.right <= actionBounds.left + 40 &&
+                    (actionBounds.left - b.centerX) in 0..maxDx
+                if (!above && !left) return@mapNotNull null
+                val dist = kotlin.math.abs(actionBounds.centerY - b.centerY) +
+                    kotlin.math.abs(actionBounds.centerX - b.centerX)
+                Triple(rawLabel.trim(), dist, rawLabel.trim().length)
+            }
+            .sortedWith(compareBy<Triple<String, Int, Int>> { it.second }.thenByDescending { it.third })
+            .firstOrNull()
+            ?.first
+    }
+
+    private fun containsShortCommerceActionDescendant(node: RawUiNode, maxDepth: Int, depth: Int = 0): Boolean {
+        if (depth > maxDepth) return false
+        if (depth > 0) {
+            val label = node.text?.takeIf { it.isNotBlank() } ?: node.contentDescription?.takeIf { it.isNotBlank() }
+            if (isShortCommerceActionLabel(label)) return true
+        }
+        return node.children.any { containsShortCommerceActionDescendant(it, maxDepth, depth + 1) }
+    }
 
     companion object {
         const val DEFAULT_MAX_NODES = 60
@@ -608,5 +746,37 @@ class UiTreePruner @Inject constructor(
         private const val MAX_TEXT_LEN = 80
         private const val MAX_DESC_LEN = 60
         private const val MAX_HINT_LEN = 40
+        private const val CARD_MAX_HEIGHT_RATIO = 0.45f
+
+        private val SHORT_COMMERCE_ACTION_REGEX = Regex(
+            """^(?:add(?:\s+(?:to\s+(?:cart|bag)|item))?|\+)$""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val NON_PRODUCT_TITLE_REGEX = Regex(
+            """^(?:₹\s*\d[\d,.]*|rs\.?\s*\d[\d,.]*|\d+(?:\.\d+)?\s*(?:g|gm|gms|kg|ml|l|ltr|pc|pcs|pack|packs|mins?|hrs?|%)(?:\s+off)?|mrp.*|save\s+.*|off|bestseller|ad|sponsored|\+|-|add|buy|customisable|out\s+of\s+stock|\d+\s+options?)$""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        fun isShortCommerceActionLabel(label: String?): Boolean {
+            val trimmed = label?.trim().orEmpty()
+            return trimmed.isNotEmpty() && SHORT_COMMERCE_ACTION_REGEX.matches(trimmed)
+        }
+
+        fun looksLikeProductTitle(label: String?): Boolean {
+            val cleaned = label?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
+            if (cleaned.length < 4) return false
+            if (isShortCommerceActionLabel(cleaned)) return false
+            if (NON_PRODUCT_TITLE_REGEX.matches(cleaned)) return false
+            if (cleaned.count(Char::isLetter) < 3) return false
+            return true
+        }
+
+        fun pickBestProductTitle(candidates: List<String>): String? {
+            return candidates
+                .map { it.trim().replace(Regex("\\s+"), " ") }
+                .filter(::looksLikeProductTitle)
+                .distinct()
+                .maxByOrNull { it.length }
+        }
     }
 }

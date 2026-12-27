@@ -360,10 +360,22 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
   // back to the canonical Android wire format so existing clients keep working seamlessly.
   const rawAction = String(parsed.action || 'ask_user').trim().toLowerCase();
   const normalizedAction = whenActionNormalized(rawAction);
-  const rawX = typeof parsed.x_pct === 'number' ? parsed.x_pct : (typeof parsed.x === 'number' ? parsed.x : null);
-  const rawY = typeof parsed.y_pct === 'number' ? parsed.y_pct : (typeof parsed.y === 'number' ? parsed.y : null);
+  const toFiniteNum = (v) => {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string' && v.trim() !== '') {
+      const n = Number(v.trim());
+      if (Number.isFinite(n)) return n;
+    }
+    return null;
+  };
+  const parsedNodeId = toFiniteNum(parsed.node_id);
+  const rawX = toFiniteNum(parsed.x_pct) ?? toFiniteNum(parsed.x);
+  const rawY = toFiniteNum(parsed.y_pct) ?? toFiniteNum(parsed.y);
   const xPct = rawX === null ? null : (rawX > 1 ? rawX / 1000 : rawX);
   const yPct = rawY === null ? null : (rawY > 1 ? rawY / 1000 : rawY);
+  if (normalizedAction === 'tap' && parsedNodeId === null && (xPct === null || yPct === null)) {
+    throw createProviderError(502, true, false, `${providerName}: tap action missing both node_id and coordinates`);
+  }
   const conciseThought = String(parsed.thought || '').trim().split(/\s+/).slice(0, 12).join(' ');
 
   const resolvedUri = parsed.uri != null && String(parsed.uri).trim() ? String(parsed.uri).trim() : null;
@@ -386,13 +398,13 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
 
   return {
     action: normalizedAction,
-    node_id: typeof parsed.node_id === 'number' ? parsed.node_id : null,
+    node_id: parsedNodeId !== null ? Math.trunc(parsedNodeId) : null,
     app_name: resolvedAppName != null ? String(resolvedAppName).trim() : null,
     uri: resolvedUri,
     x_pct: xPct,
     y_pct: yPct,
-    x: typeof parsed.x === 'number' ? parsed.x : null,
-    y: typeof parsed.y === 'number' ? parsed.y : null,
+    x: toFiniteNum(parsed.x),
+    y: toFiniteNum(parsed.y),
     text: resolvedText,
     submit: Boolean(parsed.submit),
     direction: parsed.direction != null ? String(parsed.direction) : null,

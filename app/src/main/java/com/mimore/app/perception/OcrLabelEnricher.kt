@@ -75,9 +75,10 @@ class OcrLabelEnricher @Inject constructor(
         if (rawElements.isEmpty()) return screen
         val sanitized = rawElements.mapNotNull { el ->
             val cleaned = piiRedactor.redactText(el.text.trim().replace(Regex("\\s+"), " "))
-            if (cleaned.length < 2) null else OcrTextElement(cleaned.take(60), el.bounds)
+            if (cleaned.length < 2 && cleaned != "+" && cleaned != "-") null else OcrTextElement(cleaned.take(60), el.bounds)
         }
         if (sanitized.isEmpty()) return screen
+        val boundElements = bindCommerceActionElements(sanitized, screen.screenWidthPx, screen.screenHeightPx)
 
         val ocrByNodeId = linkedMapOf<Int, String>()
         val usedIndices = mutableSetOf<Int>()
@@ -91,7 +92,7 @@ class OcrLabelEnricher @Inject constructor(
             if (!isUnlabeled) continue
             val targetBounds = screen.nodeTargets[node.nodeId]?.bounds ?: continue
             val matched = mutableListOf<String>()
-            sanitized.forEachIndexed { idx, el ->
+            boundElements.forEachIndexed { idx, el ->
                 if (intersects(el.bounds, targetBounds)) {
                     matched += el.text
                     usedIndices += idx
@@ -112,23 +113,26 @@ class OcrLabelEnricher @Inject constructor(
             .filter { it.clickable && it.enabled }
             .mapNotNull { screen.nodeTargets[it.nodeId]?.bounds }
         val candidateVirtuals = mutableListOf<OcrTextElement>()
-        if (isSparse || sanitized.size > usedIndices.size) {
-            for (idx in sanitized.indices) {
+        if (isSparse || boundElements.size > usedIndices.size) {
+            for (idx in boundElements.indices) {
                 if (idx in usedIndices) continue
-                val el = sanitized[idx]
+                val el = boundElements[idx]
                 val maxIoU = clickableBounds.maxOfOrNull { computeIoU(el.bounds, it) } ?: 0f
                 if (isSparse || maxIoU < VIRTUAL_OCR_IOU_THRESHOLD) {
                     candidateVirtuals += el
                 }
             }
         }
-        // Keep the top 25 clearest/largest OCR blocks so trees stay compact.
+        // Keep the top 25 clearest/largest OCR blocks (always prioritizing ADD (...) actions).
         val virtualNodes = candidateVirtuals
-            .sortedByDescending { it.bounds.width * it.bounds.height }
+            .sortedWith(
+                compareByDescending<OcrTextElement> { it.text.startsWith("ADD (", ignoreCase = true) || UiTreePruner.isShortCommerceActionLabel(it.text) }
+                    .thenByDescending { it.bounds.width * it.bounds.height },
+            )
             .take(MAX_VIRTUAL_OCR_NODES)
 
         val sparseLines = if (isSparse && virtualNodes.isEmpty()) {
-            sanitized.filterIndexed { idx, _ -> idx !in usedIndices }
+            boundElements.filterIndexed { idx, _ -> idx !in usedIndices }
                 .map { it.text }
                 .distinct()
                 .take(8)
@@ -142,6 +146,40 @@ class OcrLabelEnricher @Inject constructor(
             sparseOcrLines = sparseLines,
             virtualOcrNodes = virtualNodes,
         )
+    }
+
+    private fun bindCommerceActionElements(
+        elements: List<OcrTextElement>,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+    ): List<OcrTextElement> {
+        val maxDy = (screenHeightPx * 0.25f).toInt().coerceAtLeast(160)
+        val maxDx = (screenWidthPx * 0.55f).toInt().coerceAtLeast(240)
+        return elements.map { el ->
+            if (!UiTreePruner.isShortCommerceActionLabel(el.text)) return@map el
+            val nearestProduct = elements
+                .filter { cand -> cand !== el && UiTreePruner.looksLikeProductTitle(cand.text) && cand.bounds.isValidArea }
+                .mapNotNull { cand ->
+                    val b = cand.bounds
+                    val a = el.bounds
+                    val above = b.bottom <= a.bottom + 24 &&
+                        (a.top - b.centerY) in -24..maxDy &&
+                        kotlin.math.abs(b.centerX - a.centerX) <= (a.width + maxDx / 2)
+                    val left = kotlin.math.abs(b.centerY - a.centerY) <= a.height.coerceAtLeast(60) &&
+                        b.right <= a.left + 40 &&
+                        (a.left - b.centerX) in 0..maxDx
+                    if (!above && !left) return@mapNotNull null
+                    val dist = kotlin.math.abs(a.centerY - b.centerY) + kotlin.math.abs(a.centerX - b.centerX)
+                    cand.text to dist
+                }
+                .minByOrNull { it.second }
+                ?.first
+            if (nearestProduct != null) {
+                el.copy(text = "${el.text.trim()} (${nearestProduct.take(48)})")
+            } else {
+                el
+            }
+        }
     }
 
     companion object {

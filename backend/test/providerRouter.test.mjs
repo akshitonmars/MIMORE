@@ -745,6 +745,7 @@ test('durable task state survives history truncation and preserves navigation/ca
   assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('SEARCH-BEFORE-TAP'));
   assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('AUTO-SAVE'));
   assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('DEEP-LINK-FIRST'));
+  assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('SHOPPING-ADD'));
 });
 
 test('escalates VERIFY_CART_CONTENTS and keeps 10 step history entries', async () => {
@@ -1224,4 +1225,50 @@ test('injects discovered_deep_links before SCREEN and normalizes deep_link decis
   assert.equal(res.body.decision.action, 'deep_link');
   assert.equal(res.body.decision.uri, 'https://www.amazon.in/gp/css/order-history');
   assert.equal(res.body.decision.app_name, 'in.amazon.mShop.android.shopping');
+});
+
+test('parses string node_id and fails over when tap omits both node_id and coordinates', async () => {
+  let callCount = 0;
+  const res = await executeWithOrchestration(
+    {
+      goal: 'Add bread',
+      step: 10,
+      maxSteps: 28,
+      perception_mode: 'SOM_VISION',
+      screenshotBase64: 'ZmFrZQ==',
+      prunedScreenText: '#7 OcrText [OCR_VIRTUAL,CLICKABLE] "ADD (Harvest Gold Bread)"',
+    },
+    {
+      env: {
+        GEMINI_API_KEY: 'gem-key',
+        CLOUDFLARE_API_KEY: 'cf-key',
+        CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+      },
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return jsonResponse(200, {
+            candidates: [{
+              content: { parts: [{ text: JSON.stringify({ thought: 'Add bread', action: 'tap_node', node_id: null }) }] },
+            }],
+          });
+        }
+        return jsonResponse(200, {
+          choices: [{
+            message: {
+              content: JSON.stringify({ thought: 'Add bread', action: 'tap_node', node_id: '7' }),
+            },
+          }],
+        });
+      },
+    },
+  );
+
+  assert.equal(res.ok, true);
+  assert.equal(callCount, 2);
+  assert.equal(res.body.decision.action, 'tap');
+  assert.equal(res.body.decision.node_id, 7);
 });
