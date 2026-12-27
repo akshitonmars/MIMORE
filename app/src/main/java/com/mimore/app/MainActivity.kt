@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -56,11 +57,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mimore.app.brain.AgentRuntimeState
+import com.mimore.app.data.auth.AuthState
 import com.mimore.app.tier0.NotificationHelper
 import com.mimore.app.updates.MimoreInstallResult
 import com.mimore.app.updates.MimoreUpdate
 import com.mimore.app.updates.MimoreUpdateManager
 import com.mimore.app.ui.components.AccessibilityDisclosureDialog
+import com.mimore.app.ui.components.LocalAvatarImageCache
 import com.mimore.app.ui.components.MimoreIconBottomNav
 import com.mimore.app.ui.components.MimorePaperBackdrop
 import com.mimore.app.ui.components.MimoreTab
@@ -110,7 +113,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MimoreMainViewModel = hiltViewModel()
             val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+            val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
+            val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
 
+            CompositionLocalProvider(LocalAvatarImageCache provides viewModel.avatarImageCache) {
             MimoreTheme(themeMode = preferences.themeMode) {
                 val permissions by viewModel.permissions.collectAsStateWithLifecycle()
                 val showDisclosure by viewModel.showAccessibilityDisclosure.collectAsStateWithLifecycle()
@@ -124,8 +130,10 @@ class MainActivity : ComponentActivity() {
                 val memoryStorage by viewModel.memoryStorage.collectAsStateWithLifecycle()
                 val taskSessions by viewModel.taskSessions.collectAsStateWithLifecycle()
                 val usageSnapshot by viewModel.usageSnapshot.collectAsStateWithLifecycle()
+                val usageLoading by viewModel.usageLoading.collectAsStateWithLifecycle()
                 val usageLimitNotice by viewModel.usageLimitNotice.collectAsStateWithLifecycle()
                 val authState by viewModel.authUiState.collectAsStateWithLifecycle()
+                val isSessionSignedIn = sessionState is AuthState.SignedIn
                 val voiceEnrollment by viewModel.voiceEnrollment.collectAsStateWithLifecycle()
                 val voicePacksStatus by viewModel.voicePacksStatus.collectAsStateWithLifecycle()
                 val wakeGuardStatus by viewModel.wakeGuardStatus.collectAsStateWithLifecycle()
@@ -154,6 +162,16 @@ class MainActivity : ComponentActivity() {
                 fun popSubpage() {
                     if (subpageStack.isNotEmpty()) {
                         subpageStack.removeAt(subpageStack.lastIndex)
+                    }
+                }
+
+                // Clear navigation back-stack and close drawers atomically whenever session signs out.
+                LaunchedEffect(sessionState) {
+                    if (sessionState is AuthState.SignedOut) {
+                        subpageStack.clear()
+                        selectedTaskDetail = null
+                        activeTab = MimoreTab.COMMANDS
+                        if (drawerState.isOpen) drawerState.close()
                     }
                 }
 
@@ -390,8 +408,10 @@ class MainActivity : ComponentActivity() {
                                             goalInput = goalInput,
                                             agentState = agentState,
                                             preferences = preferences,
+                                            currentUser = currentUser,
                                             recentSessions = taskSessions,
                                             usageSnapshot = usageSnapshot,
+                                            usageLoading = usageLoading,
                                             usageLimitNotice = usageLimitNotice,
                                             onGoalChange = viewModel::updateGoalInput,
                                             onToggleMemory = viewModel::toggleLibraryCapture,
@@ -456,7 +476,7 @@ class MainActivity : ComponentActivity() {
                                             onClearLibrary = viewModel::clearLibrary,
                                             onDeleteVoiceprint = viewModel::deleteVoiceprint,
                                             onOpenAccount = {
-                                                if (preferences.isSignedIn) {
+                                                if (isSessionSignedIn) {
                                                     pushSubpage(MimoreSubpage.PROFILE)
                                                 } else {
                                                     viewModel.clearAuthMessages()
@@ -515,8 +535,10 @@ class MainActivity : ComponentActivity() {
                         when (topSubpage) {
                             MimoreSubpage.PROFILE -> ProfileScreen(
                                 preferences = preferences,
+                                currentUser = currentUser,
                                 authState = authState,
                                 usageSnapshot = usageSnapshot,
+                                usageLoading = usageLoading,
                                 onBack = ::popSubpage,
                                 onOpenAuth = {
                                     viewModel.clearAuthMessages()
@@ -539,9 +561,11 @@ class MainActivity : ComponentActivity() {
                             )
                             MimoreSubpage.SETTINGS -> SettingsScreen(
                                 preferences = preferences,
+                                currentUser = currentUser,
                                 backendHealth = backendHealth,
                                 permissions = permissions,
                                 usageSnapshot = usageSnapshot,
+                                usageLoading = usageLoading,
                                 memoryStorage = memoryStorage,
                                 onBack = ::popSubpage,
                                 onSelectTheme = viewModel::setThemeMode,
@@ -580,6 +604,7 @@ class MainActivity : ComponentActivity() {
                             )
                             MimoreSubpage.USAGE -> UsageDashboardScreen(
                                 usageSnapshot = usageSnapshot,
+                                usageLoading = usageLoading,
                                 currentTaskStepsUsed = currentStepCount,
                                 onRefresh = viewModel::refreshUsage,
                                 onOpenPro = {
@@ -661,12 +686,13 @@ class MainActivity : ComponentActivity() {
 
                     // 6-Screen Account Onboarding Flow
                     AnimatedVisibility(
-                        visible = !preferences.appOnboardingCompleted,
+                        visible = sessionState !is AuthState.Initializing && !preferences.appOnboardingCompleted,
                         enter = fadeIn(tween(200)),
                         exit = fadeOut(tween(300)) + slideOutVertically(tween(280)) { -it / 18 },
                     ) {
                         AppOnboardingScreen(
                             preferences = preferences,
+                            currentUser = currentUser,
                             authState = authState,
                             permissions = permissions,
                             oemHint = viewModel.oemRestrictedHint,
@@ -691,8 +717,10 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    // A completed onboarding never grants local access: signing out returns to this gate.
-                    if (preferences.appOnboardingCompleted && !preferences.isSignedIn) {
+                    // Cold-start session restoration gate prevents flashing the Login screen to signed-in users.
+                    if (sessionState is AuthState.Initializing) {
+                        MimorePaperBackdrop(animated = false)
+                    } else if (preferences.appOnboardingCompleted && sessionState is AuthState.SignedOut) {
                         AuthScreen(
                             preferences = preferences,
                             authState = authState,
@@ -707,6 +735,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+            }
             }
         }
     }

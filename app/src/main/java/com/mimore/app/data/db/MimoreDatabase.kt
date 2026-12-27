@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         LocalUsageEventEntity::class,
         MacroRecordEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class MimoreDatabase : RoomDatabase() {

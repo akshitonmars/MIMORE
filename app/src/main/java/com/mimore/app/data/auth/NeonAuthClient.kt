@@ -5,6 +5,8 @@ import android.net.Uri
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.UserProfileChangeRequest
+import com.mimore.app.brain.BackendAuthInterceptorDelegate
+import com.mimore.app.brain.OkHttpTransport
 import com.mimore.app.data.prefs.SecurePreferences
 import com.mimore.app.data.usage.LimitReason
 import com.mimore.app.data.usage.UsageDailyBucket
@@ -16,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -23,13 +26,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Base64
-import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -58,6 +59,7 @@ sealed interface ServerReservationResult {
         val duplicate: Boolean,
         val maxSteps: Int,
         val enforcement: String,
+        val usage: UsageSnapshot? = null,
     ) : ServerReservationResult
 
     data class Blocked(
@@ -65,6 +67,7 @@ sealed interface ServerReservationResult {
         val message: String,
         val nextEligibleAtMs: Long?,
         val resetAtMs: Long,
+        val usage: UsageSnapshot? = null,
     ) : ServerReservationResult
 
     data class Unavailable(val reason: String) : ServerReservationResult
@@ -78,6 +81,7 @@ sealed interface ServerReservationResult {
 class NeonAuthClient @Inject constructor(
     @ApplicationContext private val context: Context,
     private val securePreferences: SecurePreferences,
+    private val sessionManager: SessionManager,
 ) {
     private val firebaseAuth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
     private val json = Json {
@@ -85,7 +89,7 @@ class NeonAuthClient @Inject constructor(
         encodeDefaults = true
         explicitNulls = false
     }
-    private val client = com.mimore.app.brain.OkHttpTransport.sharedClient
+    private val client = OkHttpTransport.sharedClient
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     init {
@@ -93,6 +97,20 @@ class NeonAuthClient @Inject constructor(
         val stored = securePreferences.currentConfig()
         if (stored.authUserId.isNotBlank() && !stored.authProvider.startsWith("firebase")) {
             securePreferences.clearAuthSession()
+        }
+        // Attach global 401 refresh-once & retry delegate strictly for Mimore backend host.
+        OkHttpTransport.authDelegate = object : BackendAuthInterceptorDelegate {
+            override fun backendHost(): String? =
+                OkHttpTransport.extractHost(securePreferences.currentConfig().backendBaseUrl)
+
+            override suspend fun getAccessToken(forceRefresh: Boolean): String? =
+                ensureFreshAccessToken(forceRefresh = forceRefresh)
+
+            override suspend fun onSessionExpired() {
+                if (sessionManager.isSignedIn) {
+                    sessionManager.signOut(reason = "Your session expired. Please sign in again.")
+                }
+            }
         }
     }
 
@@ -104,72 +122,70 @@ class NeonAuthClient @Inject constructor(
         get() = isFirebaseAuthConfigured
 
     val isSignedIn: Boolean
-        get() = firebaseAuth.currentUser != null ||
-            (securePreferences.currentConfig().isSignedIn &&
-                securePreferences.currentConfig().authProvider.startsWith("firebase"))
+        get() = sessionManager.isSignedIn || firebaseAuth.currentUser != null
 
     suspend fun signUpWithEmail(
         email: String,
         password: String,
         displayName: String = "",
-    ): Result<AuthUserProfile?> = withContext(Dispatchers.IO) {
-        val cleanEmail = email.trim()
-        if (cleanEmail.isBlank() || password.length < 8) {
-            return@withContext Result.failure(
-                IllegalArgumentException("Enter a valid email and a password of at least 8 characters.")
-            )
-        }
-        try {
-            val user = firebaseAuth.createUserWithEmailAndPassword(cleanEmail, password)
-                .await().user ?: throw IllegalStateException("Firebase did not return the new account.")
-            if (displayName.isNotBlank()) {
-                user.updateProfile(
-                    UserProfileChangeRequest.Builder().setDisplayName(displayName.trim()).build()
-                ).await()
+    ): Result<AuthUserProfile?> = sessionManager.runSingleFlightAuth {
+        withContext(Dispatchers.IO) {
+            val cleanEmail = email.trim()
+            if (cleanEmail.isBlank() || password.length < 8) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Enter a valid email and a password of at least 8 characters."),
+                )
             }
-            user.sendEmailVerification().await()
-            firebaseAuth.signOut()
-            securePreferences.clearAuthSession()
-            Result.success(null)
-        } catch (error: Exception) {
-            firebaseAuth.signOut()
-            securePreferences.clearAuthSession()
-            Result.failure(IllegalStateException(firebaseError(error, "Account creation failed."), error))
+            try {
+                val user = firebaseAuth.createUserWithEmailAndPassword(cleanEmail, password)
+                    .await().user ?: throw IllegalStateException("Firebase did not return the new account.")
+                if (displayName.isNotBlank()) {
+                    user.updateProfile(
+                        UserProfileChangeRequest.Builder().setDisplayName(displayName.trim()).build(),
+                    ).await()
+                }
+                user.sendEmailVerification().await()
+                firebaseAuth.signOut()
+                securePreferences.clearAuthSession()
+                Result.success(null)
+            } catch (error: Exception) {
+                firebaseAuth.signOut()
+                securePreferences.clearAuthSession()
+                Result.failure(IllegalStateException(firebaseError(error, "Account creation failed."), error))
+            }
         }
     }
 
     suspend fun signInWithEmail(email: String, password: String): Result<AuthUserProfile> =
-        withContext(Dispatchers.IO) {
-            if (email.isBlank() || password.isBlank()) {
-                return@withContext Result.failure(IllegalArgumentException("Enter your email and password."))
-            }
-            try {
-                val user = firebaseAuth.signInWithEmailAndPassword(email.trim(), password)
-                    .await().user ?: throw IllegalStateException("Firebase did not return a signed-in account.")
-                user.reload().await()
-                if (!user.isEmailVerified) {
-                    firebaseAuth.signOut()
-                    securePreferences.clearAuthSession()
-                    return@withContext Result.failure(
-                        IllegalStateException("Verify your email address using the link we sent, then sign in again.")
-                    )
+        sessionManager.runSingleFlightAuth {
+            withContext(Dispatchers.IO) {
+                if (email.isBlank() || password.isBlank()) {
+                    return@withContext Result.failure(IllegalArgumentException("Enter your email and password."))
                 }
-                Result.success(persistFirebaseUser(user, "firebase_email"))
-            } catch (error: Exception) {
-                val deletedUserId = securePreferences.currentConfig().authUserId
-                firebaseAuth.signOut()
-                securePreferences.clearAuthSession()
-                securePreferences.clearUserLocalProfile(deletedUserId)
-                Result.failure(IllegalStateException(firebaseError(error, "Sign in failed."), error))
+                try {
+                    val user = firebaseAuth.signInWithEmailAndPassword(email.trim(), password)
+                        .await().user ?: throw IllegalStateException("Firebase did not return a signed-in account.")
+                    user.reload().await()
+                    if (!user.isEmailVerified) {
+                        firebaseAuth.signOut()
+                        securePreferences.clearAuthSession()
+                        return@withContext Result.failure(
+                            IllegalStateException("Verify your email address using the link we sent, then sign in again."),
+                        )
+                    }
+                    Result.success(persistFirebaseUser(user, "firebase_email"))
+                } catch (error: Exception) {
+                    // Never wipe a previously stored user's local profile on a failed sign-in attempt.
+                    Result.failure(IllegalStateException(firebaseError(error, "Sign in failed."), error))
+                }
             }
         }
 
     suspend fun handleOAuthCallback(callbackUri: Uri): Result<AuthUserProfile> =
-        Result.failure(IllegalStateException("This sign-in link is no longer supported. Open Mimore and use Continue with Google."))
+        Result.failure(IllegalStateException("This sign-in link is no longer supported. Open Mimore and use email sign-in."))
 
-    suspend fun signOut() = withContext(Dispatchers.IO) {
-        firebaseAuth.signOut()
-        securePreferences.clearAuthSession()
+    suspend fun signOut(reason: String? = null) {
+        sessionManager.signOut(reason)
     }
 
     suspend fun sendPasswordRecovery(email: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -184,11 +200,12 @@ class NeonAuthClient @Inject constructor(
             )
     }
 
-    suspend fun ensureFreshAccessToken(): String? = withContext(Dispatchers.IO) {
+    suspend fun ensureFreshAccessToken(forceRefresh: Boolean = false): String? = withContext(Dispatchers.IO) {
         val user = firebaseAuth.currentUser ?: return@withContext null
         runCatching {
-            val tokenResult = user.getIdToken(false).await()
+            val tokenResult = user.getIdToken(forceRefresh).await()
             val token = tokenResult.token?.takeIf { it.isNotBlank() } ?: return@runCatching null
+            val avatar = AvatarUtils.normalizePhotoUrl(user.photoUrl?.toString())
             securePreferences.saveAuthSession(
                 accessToken = token,
                 refreshToken = "",
@@ -199,7 +216,7 @@ class NeonAuthClient @Inject constructor(
                 createdAt = user.metadata?.creationTimestamp?.takeIf { it > 0L }
                     ?.let { Instant.ofEpochMilli(it).toString() }.orEmpty(),
                 displayName = user.displayName,
-                avatarUrl = user.photoUrl?.toString(),
+                avatarUrl = avatar,
             )
             token
         }.getOrNull()
@@ -211,8 +228,8 @@ class NeonAuthClient @Inject constructor(
             ?: throw IllegalStateException("Firebase did not issue an ID token.")
         val createdAt = user.metadata?.creationTimestamp?.takeIf { it > 0L }
             ?.let { Instant.ofEpochMilli(it).toString() }.orEmpty()
-        val displayName = user.displayName.orEmpty()
-        val avatarUrl = user.photoUrl?.toString().orEmpty()
+        val displayName = user.displayName?.trim().orEmpty()
+        val avatarUrl = AvatarUtils.normalizePhotoUrl(user.photoUrl?.toString()).orEmpty()
         securePreferences.saveAuthSession(
             accessToken = token,
             refreshToken = "",
@@ -224,14 +241,35 @@ class NeonAuthClient @Inject constructor(
             displayName = displayName,
             avatarUrl = avatarUrl,
         )
+        val localName = securePreferences.getUserLocalDisplayName(user.uid)
+        val localUsername = securePreferences.getUserLocalUsername(user.uid)
+        val localPhoto = AvatarUtils.normalizePhotoUrl(securePreferences.getUserLocalPhotoUri(user.uid))
+        val resolvedPhoto = when {
+            AvatarUtils.isLocalDeviceUri(localPhoto) -> localPhoto
+            avatarUrl.isNotBlank() -> avatarUrl
+            else -> localPhoto
+        }
+        val resolvedName = displayName.ifBlank { localName }
+        sessionManager.applySignedInSession(
+            UserSession(
+                uid = user.uid,
+                email = user.email.orEmpty().trim(),
+                displayName = resolvedName,
+                username = localUsername,
+                photoUrl = resolvedPhoto,
+                tier = securePreferences.getCachedUsageTier(user.uid) ?: "free",
+                authProvider = provider,
+                createdAt = createdAt,
+            ),
+        )
         return AuthUserProfile(
             id = user.uid,
             email = user.email.orEmpty(),
-            displayName = displayName,
-            username = "",
-            avatarUrl = avatarUrl,
+            displayName = resolvedName,
+            username = localUsername,
+            avatarUrl = resolvedPhoto.orEmpty(),
             authProvider = provider,
-            plan = "free",
+            plan = securePreferences.getCachedUsageTier(user.uid) ?: "free",
             createdAt = createdAt,
         )
     }
@@ -243,13 +281,21 @@ class NeonAuthClient @Inject constructor(
                 "Firebase Authentication is not enabled for this project. Enable Email/Password and Google in Firebase Console."
             raw.contains("OPERATION_NOT_ALLOWED", true) ->
                 "This sign-in method is disabled in Firebase Authentication settings."
-            raw.contains("INVALID_LOGIN_CREDENTIALS", true) || raw.contains("INVALID_PASSWORD", true) ->
+            raw.contains("INVALID_LOGIN_CREDENTIALS", true) ||
+                raw.contains("INVALID_PASSWORD", true) ||
+                raw.contains("WRONG_PASSWORD", true) ->
                 "Incorrect email or password."
+            raw.contains("USER_NOT_FOUND", true) ->
+                "No account found with this email address."
+            raw.contains("TOO_MANY_REQUESTS", true) ->
+                "Too many attempts. Please wait a moment and try again."
             raw.contains("EMAIL_EXISTS", true) || raw.contains("email address is already in use", true) ->
                 "An account already exists with this email address. Sign in instead."
             raw.contains("WEAK_PASSWORD", true) ->
                 "Choose a stronger password with at least 8 characters."
-            raw.contains("network", true) || raw.contains("timeout", true) ->
+            raw.contains("USER_DISABLED", true) ->
+                "This account has been disabled."
+            raw.contains("network", true) || raw.contains("timeout", true) || raw.contains("unable to resolve host", true) ->
                 "Network connection unavailable. Check your internet connection and try again."
             raw.isNotBlank() -> raw
             else -> fallback
@@ -263,98 +309,141 @@ class NeonAuthClient @Inject constructor(
         (payload["exp"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L) * 1000L
     }.getOrDefault(0L)
 
-    suspend fun fetchAccountProfile(): Result<AuthUserProfile> = withContext(Dispatchers.IO) {
-        val token = ensureFreshAccessToken()
-            ?: return@withContext Result.failure(IllegalStateException("Not signed in."))
-        val baseUrl = securePreferences.currentConfig().backendBaseUrl.trim().trimEnd('/')
-        runCatching {
-            val req = Request.Builder()
-                .url("$baseUrl/v1/account/me")
-                .applyBackendHeaders(token)
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException(parseAuthError(body, "Profile sync failed (${resp.code})"))
-                }
-                val parsed = json.decodeFromString<AccountMeResponse>(body)
-                val profile = parsed.profile
-                val user = AuthUserProfile(
-                    id = profile?.id ?: parsed.user?.id.orEmpty(),
-                    email = profile?.email ?: parsed.user?.email.orEmpty(),
-                    displayName = profile?.displayName.orEmpty(),
-                    username = profile?.username.orEmpty(),
-                    avatarUrl = profile?.avatarUrl.orEmpty(),
-                    authProvider = profile?.authProvider ?: parsed.user?.authProvider.orEmpty(),
-                    plan = profile?.plan ?: "free",
-                    createdAt = profile?.createdAt ?: parsed.user?.createdAt.orEmpty(),
-                )
-                securePreferences.updateConfig { cur ->
-                    val targetUserId = user.id.ifBlank { cur.authUserId }
-                    val localPhoto = securePreferences.getUserLocalPhotoUri(targetUserId)
-                    val localName = securePreferences.getUserLocalDisplayName(targetUserId)
-                    val localUsername = securePreferences.getUserLocalUsername(targetUserId)
+    suspend fun fetchAccountProfile(requestUid: String = sessionManager.currentUid.orEmpty()): Result<AuthUserProfile> =
+        withContext(Dispatchers.IO) {
+            val activeUid = requestUid.trim().ifBlank { firebaseAuth.currentUser?.uid.orEmpty() }
+            if (activeUid.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Not signed in."))
+            }
+            val token = ensureFreshAccessToken()
+                ?: return@withContext Result.failure(IllegalStateException("Not signed in."))
+            val baseUrl = securePreferences.currentConfig().backendBaseUrl.trim().trimEnd('/')
+            runCatching {
+                val req = Request.Builder()
+                    .url("$baseUrl/v1/account/me")
+                    .applyBackendHeaders(token)
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException(parseAuthError(body, "Profile sync failed (${resp.code})"))
+                    }
+                    // Race guard: discard stale profile responses if the user switched accounts or signed out.
+                    if (!sessionManager.isCurrentRequestUid(activeUid)) {
+                        throw IllegalStateException("Session changed while syncing profile.")
+                    }
+                    val parsed = json.decodeFromString<AccountMeResponse>(body)
+                    val profile = parsed.profile
+                    val backendPhoto = AvatarUtils.normalizePhotoUrl(profile?.avatarUrl)
+                        ?: AvatarUtils.normalizePhotoUrl(parsed.user?.avatarUrl)
+                        ?: AvatarUtils.normalizePhotoUrl(firebaseAuth.currentUser?.photoUrl?.toString())
+                    val backendName = profile?.displayName?.trim().orEmpty()
+                        .ifBlank { parsed.user?.displayName?.trim().orEmpty() }
+                        .ifBlank { firebaseAuth.currentUser?.displayName?.trim().orEmpty() }
+                    val user = AuthUserProfile(
+                        // Always key identity on canonical Firebase uid (never hashed Postgres UUID).
+                        id = activeUid,
+                        email = profile?.email?.trim().orEmpty()
+                            .ifBlank { parsed.user?.email.orEmpty().trim() },
+                        displayName = backendName,
+                        username = profile?.username?.trim().orEmpty(),
+                        avatarUrl = backendPhoto.orEmpty(),
+                        authProvider = profile?.authProvider ?: parsed.user?.authProvider.orEmpty(),
+                        plan = profile?.plan?.takeIf { it == "pro" } ?: "free",
+                        createdAt = profile?.createdAt ?: parsed.user?.createdAt.orEmpty(),
+                    )
+                    // Key local profile storage strictly on canonical Firebase uid.
+                    val localPhoto = AvatarUtils.normalizePhotoUrl(securePreferences.getUserLocalPhotoUri(activeUid))
+                    val localName = securePreferences.getUserLocalDisplayName(activeUid)
+                    val localUsername = securePreferences.getUserLocalUsername(activeUid)
                     val resolvedName = user.displayName.ifBlank { localName }
                     val resolvedUsername = user.username.ifBlank { localUsername }
-                    val resolvedPhoto = localPhoto.ifBlank { user.avatarUrl }
-                    if (user.displayName.isNotBlank() && localName.isBlank()) {
-                        securePreferences.saveUserLocalProfile(targetUserId, displayName = user.displayName)
+                    val resolvedPhoto = when {
+                        AvatarUtils.isLocalDeviceUri(localPhoto) -> localPhoto
+                        backendPhoto != null -> backendPhoto
+                        else -> localPhoto
                     }
-                    if (user.username.isNotBlank() && localUsername.isBlank()) {
-                        securePreferences.saveUserLocalProfile(targetUserId, username = user.username)
+                    if (resolvedName.isNotBlank()) {
+                        securePreferences.saveUserLocalProfile(activeUid, displayName = resolvedName)
                     }
-                    if (user.avatarUrl.isNotBlank() && localPhoto.isBlank()) {
-                        securePreferences.saveUserLocalProfile(targetUserId, photoUri = user.avatarUrl)
+                    if (resolvedUsername.isNotBlank()) {
+                        securePreferences.saveUserLocalProfile(activeUid, username = resolvedUsername)
                     }
-                    cur.copy(
-                        profileDisplayName = resolvedName,
-                        profileUsername = resolvedUsername,
-                        profileEmail = user.email.ifBlank { cur.profileEmail },
-                        profilePhotoUri = resolvedPhoto,
-                        authProvider = user.authProvider.ifBlank { cur.authProvider },
-                        authCreatedAt = user.createdAt.ifBlank { cur.authCreatedAt },
+                    if (resolvedPhoto != null && !AvatarUtils.isLocalDeviceUri(localPhoto)) {
+                        securePreferences.saveUserLocalProfile(activeUid, photoUri = resolvedPhoto)
+                    }
+                    securePreferences.saveCachedUsageTier(activeUid, user.plan)
+                    securePreferences.updateConfig { cur ->
+                        if (cur.authUserId != activeUid) cur
+                        else cur.copy(
+                            profileDisplayName = resolvedName,
+                            profileUsername = resolvedUsername,
+                            profileEmail = user.email.ifBlank { cur.profileEmail },
+                            profilePhotoUri = resolvedPhoto.orEmpty(),
+                            authProvider = user.authProvider.ifBlank { cur.authProvider },
+                            authCreatedAt = user.createdAt.ifBlank { cur.authCreatedAt },
+                        )
+                    }
+                    sessionManager.updateSessionProfile(
+                        requestUid = activeUid,
+                        displayName = resolvedName,
+                        username = resolvedUsername,
+                        photoUrl = resolvedPhoto,
+                        hasPhotoUpdate = true,
+                        tier = user.plan,
+                        email = user.email,
+                        createdAt = user.createdAt,
                     )
+                    user.copy(displayName = resolvedName, username = resolvedUsername, avatarUrl = resolvedPhoto.orEmpty())
                 }
-                user
             }
         }
-    }
 
     suspend fun updateProfile(
         displayName: String? = null,
         username: String? = null,
         avatarUrl: String? = null,
+        hasAvatarUpdate: Boolean = avatarUrl != null,
         themePreference: String? = null,
         notificationsEnabled: Boolean? = null,
         onboardingCompleted: Boolean? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        // Always persist locally immediately (scoped to the active account userId)
-        val activeUserId = securePreferences.currentConfig().authUserId
-        if (activeUserId.isNotBlank()) {
-            securePreferences.saveUserLocalProfile(
-                userId = activeUserId,
-                displayName = displayName,
-                username = username,
-                photoUri = avatarUrl,
-            )
+        val activeUserId = sessionManager.currentUid.orEmpty()
+        if (activeUserId.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Not signed in."))
         }
+        val cleanPhoto = if (hasAvatarUpdate) AvatarUtils.normalizePhotoUrl(avatarUrl).orEmpty() else null
+        securePreferences.saveUserLocalProfile(
+            userId = activeUserId,
+            displayName = displayName?.trim(),
+            username = username?.trim(),
+            photoUri = cleanPhoto,
+        )
         securePreferences.updateConfig { cur ->
-            cur.copy(
+            if (cur.authUserId != activeUserId) cur
+            else cur.copy(
                 profileDisplayName = displayName?.trim() ?: cur.profileDisplayName,
                 profileUsername = username?.trim() ?: cur.profileUsername,
-                profilePhotoUri = avatarUrl?.trim() ?: cur.profilePhotoUri,
+                profilePhotoUri = cleanPhoto ?: cur.profilePhotoUri,
                 notificationsEnabled = notificationsEnabled ?: cur.notificationsEnabled,
                 appOnboardingCompleted = onboardingCompleted ?: cur.appOnboardingCompleted,
             )
         }
+        sessionManager.updateSessionProfile(
+            requestUid = activeUserId,
+            displayName = displayName,
+            username = username,
+            photoUrl = cleanPhoto,
+            hasPhotoUpdate = hasAvatarUpdate,
+        )
         val token = ensureFreshAccessToken() ?: return@withContext Result.success(Unit)
         val baseUrl = securePreferences.currentConfig().backendBaseUrl.trim().trimEnd('/')
         val payload = buildJsonObject {
             if (displayName != null) put("displayName", displayName.trim())
             if (username != null) put("username", username.trim())
-            if (avatarUrl != null && (avatarUrl.startsWith("http://") || avatarUrl.startsWith("https://"))) {
-                put("avatarUrl", avatarUrl.trim())
+            if (cleanPhoto != null && (cleanPhoto.startsWith("http://") || cleanPhoto.startsWith("https://"))) {
+                put("avatarUrl", cleanPhoto)
             }
             if (themePreference != null) put("themePreference", themePreference)
             if (notificationsEnabled != null) put("notificationsEnabled", notificationsEnabled)
@@ -377,11 +466,12 @@ class NeonAuthClient @Inject constructor(
     }
 
     suspend fun uploadAvatar(imageUri: Uri): Result<String> = withContext(Dispatchers.IO) {
-        // Avatar files remain local until a dedicated object-storage provider is provisioned.
+        if (imageUri == Uri.EMPTY) return@withContext Result.success("")
         Result.success(imageUri.toString())
     }
 
     suspend fun deleteAccount(): Result<Unit> = withContext(Dispatchers.IO) {
+        val deletedUserId = sessionManager.currentUid.orEmpty()
         val token = ensureFreshAccessToken()
             ?: return@withContext Result.failure(IllegalStateException("Not signed in."))
         val baseUrl = securePreferences.currentConfig().backendBaseUrl.trim().trimEnd('/')
@@ -396,50 +486,57 @@ class NeonAuthClient @Inject constructor(
                 if (!resp.isSuccessful) {
                     throw IllegalStateException(parseAuthError(body, "Account deletion failed (${resp.code})"))
                 }
-                val deletedUserId = securePreferences.currentConfig().authUserId
-                firebaseAuth.signOut()
-                securePreferences.clearAuthSession()
+            }
+            if (deletedUserId.isNotBlank()) {
                 securePreferences.clearUserLocalProfile(deletedUserId)
             }
+            sessionManager.signOut(reason = "Account deleted.")
         }
     }
 
-    suspend fun fetchProWaitlistStatus(): Result<WaitlistResult> = withContext(Dispatchers.IO) {
-        val token = ensureFreshAccessToken()
-            ?: return@withContext Result.failure(IllegalStateException("Sign in to check waitlist status."))
-        val baseUrl = securePreferences.currentConfig().backendBaseUrl.trim().trimEnd('/')
-        runCatching {
-            val req = Request.Builder()
-                .url("$baseUrl/v1/waitlist/pro")
-                .applyBackendHeaders(token)
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException(parseAuthError(body, "Waitlist unavailable (${resp.code})"))
-                }
-                val parsed = json.decodeFromString<WaitlistResponse>(body)
-                val result = WaitlistResult(
-                    joined = parsed.joined,
-                    status = parsed.status.orEmpty(),
-                    joinedAt = parsed.joinedAt.orEmpty(),
-                    duplicate = parsed.duplicate,
-                    message = parsed.message.orEmpty(),
-                )
-                securePreferences.updateConfig {
-                    it.copy(
-                        proWaitlistJoined = result.joined,
-                        proWaitlistStatus = result.status,
-                        proWaitlistJoinedAt = result.joinedAt,
+    suspend fun fetchProWaitlistStatus(requestUid: String = sessionManager.currentUid.orEmpty()): Result<WaitlistResult> =
+        withContext(Dispatchers.IO) {
+            val activeUid = requestUid.trim()
+            val token = ensureFreshAccessToken()
+                ?: return@withContext Result.failure(IllegalStateException("Sign in to check waitlist status."))
+            val baseUrl = securePreferences.currentConfig().backendBaseUrl.trim().trimEnd('/')
+            runCatching {
+                val req = Request.Builder()
+                    .url("$baseUrl/v1/waitlist/pro")
+                    .applyBackendHeaders(token)
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException(parseAuthError(body, "Waitlist unavailable (${resp.code})"))
+                    }
+                    if (activeUid.isNotEmpty() && !sessionManager.isCurrentRequestUid(activeUid)) {
+                        throw IllegalStateException("Session changed.")
+                    }
+                    val parsed = json.decodeFromString<WaitlistResponse>(body)
+                    val result = WaitlistResult(
+                        joined = parsed.joined,
+                        status = parsed.status.orEmpty(),
+                        joinedAt = parsed.joinedAt.orEmpty(),
+                        duplicate = parsed.duplicate,
+                        message = parsed.message.orEmpty(),
                     )
+                    securePreferences.updateConfig {
+                        if (activeUid.isNotEmpty() && it.authUserId != activeUid) it
+                        else it.copy(
+                            proWaitlistJoined = result.joined,
+                            proWaitlistStatus = result.status,
+                            proWaitlistJoinedAt = result.joinedAt,
+                        )
+                    }
+                    result
                 }
-                result
             }
         }
-    }
 
     suspend fun joinProWaitlist(displayName: String): Result<WaitlistResult> = withContext(Dispatchers.IO) {
+        val activeUid = sessionManager.currentUid.orEmpty()
         val token = ensureFreshAccessToken()
             ?: return@withContext Result.failure(IllegalStateException("Please sign in with your Mimore account to join the Pro waitlist."))
         val baseUrl = securePreferences.currentConfig().backendBaseUrl.trim().trimEnd('/')
@@ -469,7 +566,8 @@ class NeonAuthClient @Inject constructor(
                     message = parsed.message.orEmpty().ifBlank { "You're on the Mimore Pro Early Access waitlist." },
                 )
                 securePreferences.updateConfig {
-                    it.copy(
+                    if (activeUid.isNotEmpty() && it.authUserId != activeUid) it
+                    else it.copy(
                         proWaitlistJoined = true,
                         proWaitlistStatus = result.status,
                         proWaitlistJoinedAt = result.joinedAt,
@@ -480,7 +578,10 @@ class NeonAuthClient @Inject constructor(
         }
     }
 
-    suspend fun fetchServerUsageSnapshot(): Result<UsageSnapshot> = withContext(Dispatchers.IO) {
+    suspend fun fetchServerUsageSnapshot(
+        requestUid: String = sessionManager.currentUid.orEmpty(),
+    ): Result<UsageSnapshot> = withContext(Dispatchers.IO) {
+        val activeUid = requestUid.trim()
         val token = ensureFreshAccessToken()
             ?: return@withContext Result.failure(IllegalStateException("Not signed in."))
         val baseUrl = securePreferences.currentConfig().backendBaseUrl.trim().trimEnd('/')
@@ -497,7 +598,24 @@ class NeonAuthClient @Inject constructor(
                     throw IllegalStateException(parseAuthError(body, "Usage sync unavailable (${resp.code})"))
                 }
                 val parsed = json.decodeFromString<ServerUsageResponse>(body)
+                val responseUid = parsed.uid.ifBlank { parsed.usage?.uid.orEmpty() }
+                if (activeUid.isNotEmpty() && responseUid.isNotEmpty() && responseUid != activeUid) {
+                    throw IllegalStateException("Usage response UID mismatch.")
+                }
                 val snap = parsed.snapshot
+                    ?: parsed.usage?.let { flat ->
+                        ServerUsageSnapshotDto(
+                            plan = flat.tier,
+                            dailyUsed = flat.used,
+                            dailyLimit = flat.limit,
+                            hourlyUsed = flat.hourlyUsed,
+                            hourlyLimit = flat.hourlyLimit,
+                            maxStepsPerTask = flat.maxStepsPerTask,
+                            dailyResetAt = flat.resetsAt,
+                            nextEligibleAt = flat.nextEligibleAt,
+                            limitReason = flat.limitReason,
+                        )
+                    }
                     ?: throw IllegalStateException("Server usage sync is awaiting Neon setup.")
                 UsageSnapshot(
                     plan = snap.plan,
@@ -550,19 +668,22 @@ class NeonAuthClient @Inject constructor(
                 when (resp.code) {
                     in 200..299 -> {
                         val parsed = json.decodeFromString<ServerReserveResponse>(body)
+                        val snap = parsed.usage?.toUsageSnapshot()
                         if (parsed.allowed) {
                             ServerReservationResult.Allowed(
                                 clientRequestId = clientRequestId,
                                 duplicate = parsed.duplicate,
                                 maxSteps = parsed.maxSteps.coerceIn(1, 30),
                                 enforcement = parsed.enforcement.ifBlank { "server" },
+                                usage = snap,
                             )
                         } else {
                             ServerReservationResult.Blocked(
                                 reason = if (parsed.reason == "daily_limit") LimitReason.DAILY_LIMIT else LimitReason.HOURLY_LIMIT,
                                 message = parsed.message.ifBlank { "Task limit reached." },
                                 nextEligibleAtMs = parseIsoMs(parsed.nextEligibleAt),
-                                resetAtMs = parseIsoMs(parsed.resetAt) ?: UsagePolicy.nextLocalMidnightMs(System.currentTimeMillis()),
+                                resetAtMs = parseIsoMs(parsed.resetsAt ?: parsed.resetAt) ?: UsagePolicy.nextLocalMidnightMs(System.currentTimeMillis()),
+                                usage = snap,
                             )
                         }
                     }
@@ -570,9 +691,10 @@ class NeonAuthClient @Inject constructor(
                         val parsed = json.decodeFromString<ServerReserveResponse>(body)
                         ServerReservationResult.Blocked(
                             reason = if (parsed.reason == "daily_limit") LimitReason.DAILY_LIMIT else LimitReason.HOURLY_LIMIT,
-                            message = parsed.message.ifBlank { "You've reached your current Free plan limit." },
+                            message = parsed.message.ifBlank { "You've reached your current plan limit." },
                             nextEligibleAtMs = parseIsoMs(parsed.nextEligibleAt),
-                            resetAtMs = parseIsoMs(parsed.resetAt) ?: UsagePolicy.nextLocalMidnightMs(System.currentTimeMillis()),
+                            resetAtMs = parseIsoMs(parsed.resetsAt ?: parsed.resetAt) ?: UsagePolicy.nextLocalMidnightMs(System.currentTimeMillis()),
+                            usage = parsed.usage?.toUsageSnapshot(),
                         )
                     }
                     else -> ServerReservationResult.Unavailable(parseAuthError(body, "HTTP ${resp.code}"))
@@ -585,13 +707,14 @@ class NeonAuthClient @Inject constructor(
         clientRequestId: String,
         status: String,
         stepsUsed: Int,
-    ) = withContext(Dispatchers.IO) {
-        val token = ensureFreshAccessToken() ?: return@withContext
+    ): UsageSnapshot? = withContext(Dispatchers.IO) {
+        val token = ensureFreshAccessToken() ?: return@withContext null
         val baseUrl = securePreferences.currentConfig().backendBaseUrl.trim().trimEnd('/')
         val payload = buildJsonObject {
             put("clientRequestId", clientRequestId)
             put("status", status)
             put("stepsUsed", stepsUsed.coerceIn(0, 30))
+            put("timezone", ZoneId.systemDefault().id)
         }
         runCatching {
             val req = Request.Builder()
@@ -599,8 +722,13 @@ class NeonAuthClient @Inject constructor(
                 .applyBackendHeaders(token)
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
-            client.newCall(req).execute().close()
-        }
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val parsed = runCatching { json.decodeFromString<ServerCompleteResponse>(body) }.getOrNull()
+                parsed?.usage?.toUsageSnapshot()
+            }
+        }.getOrNull()
     }
 
     private fun Request.Builder.applyBackendHeaders(accessToken: String): Request.Builder {
@@ -636,10 +764,30 @@ class NeonAuthClient @Inject constructor(
         val profile: AccountProfileDto? = null,
     )
 
+    private fun FlatUsageDto.toUsageSnapshot(): UsageSnapshot = UsageSnapshot(
+        plan = tier,
+        dailyUsed = used,
+        dailyLimit = limit,
+        hourlyUsed = hourlyUsed,
+        hourlyLimit = hourlyLimit,
+        maxStepsPerTask = maxStepsPerTask,
+        dailyResetAtMs = parseIsoMs(resetsAt) ?: UsagePolicy.nextLocalMidnightMs(System.currentTimeMillis()),
+        nextEligibleAtMs = parseIsoMs(nextEligibleAt),
+        limitReason = when (limitReason) {
+            "daily_limit" -> LimitReason.DAILY_LIMIT
+            "hourly_limit" -> LimitReason.HOURLY_LIMIT
+            else -> null
+        },
+        syncedWithServer = true,
+    )
+
     @Serializable
     private data class AccountUserDto(
         val id: String = "",
+        val firebaseUid: String? = null,
         val email: String = "",
+        val displayName: String? = null,
+        val avatarUrl: String? = null,
         val createdAt: String? = null,
         val authProvider: String? = null,
     )
@@ -668,10 +816,33 @@ class NeonAuthClient @Inject constructor(
     )
 
     @Serializable
+    private data class FlatUsageDto(
+        val uid: String = "",
+        val used: Int = 0,
+        val limit: Int = 10,
+        val remaining: Int = 10,
+        val hourlyUsed: Int = 0,
+        val hourlyLimit: Int = 3,
+        val maxStepsPerTask: Int = 15,
+        val tier: String = "free",
+        @SerialName("resets_at") val resetsAt: String? = null,
+        @SerialName("next_eligible_at") val nextEligibleAt: String? = null,
+        @SerialName("limit_reason") val limitReason: String? = null,
+    )
+
+    @Serializable
     private data class ServerUsageResponse(
         val ok: Boolean = false,
+        val uid: String = "",
+        val usage: FlatUsageDto? = null,
         val snapshot: ServerUsageSnapshotDto? = null,
         val dailyHistory: List<ServerDailyBucketDto> = emptyList(),
+    )
+
+    @Serializable
+    private data class ServerCompleteResponse(
+        val ok: Boolean = false,
+        val usage: FlatUsageDto? = null,
     )
 
     @Serializable
@@ -704,12 +875,15 @@ class NeonAuthClient @Inject constructor(
         val ok: Boolean = false,
         val allowed: Boolean = false,
         val duplicate: Boolean = false,
+        val code: String? = null,
         val reason: String? = null,
         val message: String = "",
         val enforcement: String = "",
+        val usage: FlatUsageDto? = null,
         @SerialName("max_steps") val maxSteps: Int = 15,
         @SerialName("next_eligible_at") val nextEligibleAt: String? = null,
         @SerialName("reset_at") val resetAt: String? = null,
+        @SerialName("resets_at") val resetsAt: String? = null,
     )
 
     companion object {

@@ -3,6 +3,7 @@ package com.mimore.app.data.db
 import com.mimore.app.brain.CapturedMemoryCandidate
 import com.mimore.app.brain.LibrarySink
 import com.mimore.app.brain.SummaryCard
+import com.mimore.app.data.auth.SessionManager
 import com.mimore.app.data.prefs.BackendConfigSource
 import com.mimore.app.perception.PiiRedactor
 import javax.inject.Inject
@@ -13,6 +14,7 @@ class RoomLibrarySink @Inject constructor(
     private val libraryDao: LibraryDao,
     private val configSource: BackendConfigSource,
     private val piiRedactor: PiiRedactor,
+    private val sessionManager: SessionManager,
 ) : LibrarySink {
 
     override suspend fun saveCapturedItems(
@@ -22,6 +24,7 @@ class RoomLibrarySink @Inject constructor(
     ): Int {
         val prefs = configSource.currentConfig()
         if (!prefs.allowLibraryCapture) return 0
+        val ownerUid = sessionManager.currentOwnerUidOrGuest()
 
         val entities = mutableListOf<LibraryItemEntity>()
 
@@ -33,6 +36,7 @@ class RoomLibrarySink @Inject constructor(
                 if (isMundaneChatter(title, content) || containsRedactedSecretMarker(content)) continue
                 val cleanCategory = normalizeCategory(item.category, goal, "$title $content")
                 entities += LibraryItemEntity(
+                    ownerUid = ownerUid,
                     title = title,
                     content = content,
                     category = cleanCategory,
@@ -50,6 +54,7 @@ class RoomLibrarySink @Inject constructor(
             }.let(piiRedactor::redactText)
             if (formatted.length >= 16 && !isMundaneChatter(goal, formatted)) {
                 entities += LibraryItemEntity(
+                    ownerUid = ownerUid,
                     title = piiRedactor.redactText(goal).take(60),
                     content = formatted,
                     category = inferCategory(goal, formatted),

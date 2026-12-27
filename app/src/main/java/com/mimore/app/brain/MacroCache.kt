@@ -1,5 +1,6 @@
 package com.mimore.app.brain
 
+import com.mimore.app.data.auth.SessionManager
 import com.mimore.app.data.db.MacroDao
 import com.mimore.app.data.db.MacroRecordEntity
 import com.mimore.app.intelligence.learning.RecordedExecutionTrace
@@ -42,6 +43,7 @@ data class LoadedMacro(
 @Singleton
 class MacroCache @Inject constructor(
     private val macroDao: MacroDao,
+    private val sessionManager: SessionManager,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -86,8 +88,9 @@ class MacroCache @Inject constructor(
 
     suspend fun findMatchingMacro(goal: String, appPackage: String): LoadedMacro? {
         if (appPackage.isBlank()) return null
+        val ownerUid = sessionManager.currentUid ?: return null
         val template = extractTemplate(goal) ?: return null
-        val record = macroDao.find(template.intentSignature, appPackage) ?: return null
+        val record = macroDao.find(ownerUid, template.intentSignature, appPackage) ?: return null
         val steps = runCatching {
             json.decodeFromString<List<MacroStepSkeleton>>(record.stepsJson)
         }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
@@ -136,9 +139,11 @@ class MacroCache @Inject constructor(
             return
         }
 
+        val ownerUid = sessionManager.currentUid ?: return
         val now = System.currentTimeMillis()
         macroDao.upsert(
             MacroRecordEntity(
+                ownerUid = ownerUid,
                 intentSignature = template.intentSignature,
                 appPackage = appPackage,
                 stepsJson = json.encodeToString(skeletons),
@@ -150,14 +155,19 @@ class MacroCache @Inject constructor(
     }
 
     suspend fun markHit(macroId: Long) {
-        macroDao.recordHit(macroId)
+        val ownerUid = sessionManager.currentUid ?: return
+        macroDao.recordHit(ownerUid, macroId)
     }
 
     suspend fun clearAll() {
-        macroDao.clearAll()
+        val ownerUid = sessionManager.currentUid ?: return
+        macroDao.clearAll(ownerUid)
     }
 
-    suspend fun count(): Int = macroDao.count()
+    suspend fun count(): Int {
+        val ownerUid = sessionManager.currentUid ?: return 0
+        return macroDao.count(ownerUid)
+    }
 
     fun resolveActionForScreen(
         step: MacroStepSkeleton,

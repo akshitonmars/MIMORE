@@ -32,8 +32,8 @@ android {
         applicationId = "com.mimore.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 42
-        versionName = "0.5.4"
+        versionCode = 43
+        versionName = "0.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -107,6 +107,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.service)
     implementation(libs.androidx.savedstate.ktx)
+    implementation(libs.androidx.credentials)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)

@@ -43,6 +43,7 @@ import com.mimore.app.ui.theme.MimoreTheme
 @Composable
 fun UsageDashboardScreen(
     usageSnapshot: UsageSnapshot,
+    usageLoading: Boolean = false,
     currentTaskStepsUsed: Int,
     onRefresh: () -> Unit,
     onOpenPro: () -> Unit,
@@ -98,10 +99,10 @@ fun UsageDashboardScreen(
                         color = if (isPro) p.success else p.primaryText,
                     )
                     Text(
-                        text = if (usageSnapshot.syncedWithServer) {
-                            "Synced with server"
-                        } else {
-                            "Tracked on this device"
+                        text = when {
+                            usageLoading && !usageSnapshot.syncedWithServer -> "Syncing with server…"
+                            usageSnapshot.syncedWithServer -> "Synced with server"
+                            else -> "Tap Refresh to sync"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = p.secondaryText,

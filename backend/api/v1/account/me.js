@@ -1,13 +1,15 @@
 import { verifyClientAuth } from '../_lib/auth.js';
 import { getNeonSql, verifyNeonUser } from '../_lib/neon.js';
+import { sanitizeAvatarUrl } from '../_lib/usagePolicy.js';
 
 function profileFallback(user) {
   return {
     id: user.id,
+    firebase_uid: user.firebaseUid || null,
     email: user.email || '',
     display_name: user.user_metadata?.full_name || user.user_metadata?.name || '',
     username: null,
-    avatar_url: user.user_metadata?.avatar_url || user.user_metadata?.picture || null,
+    avatar_url: sanitizeAvatarUrl(user.user_metadata?.avatar_url || user.user_metadata?.picture),
     plan: 'free',
     timezone: 'UTC',
     theme_preference: 'warm_dark',
@@ -15,6 +17,16 @@ function profileFallback(user) {
     onboarding_completed: false,
     created_at: user.created_at || null,
     auth_provider: 'firebase',
+  };
+}
+
+function normalizeProfileRow(row, user) {
+  if (!row) return profileFallback(user);
+  return {
+    ...row,
+    firebase_uid: row.firebase_uid || user.firebaseUid || null,
+    avatar_url: sanitizeAvatarUrl(row.avatar_url),
+    display_name: typeof row.display_name === 'string' ? row.display_name.trim() : '',
   };
 }
 
@@ -32,19 +44,40 @@ export default async function handler(req, res) {
   try {
     const sql = getNeonSql();
     const user = auth.user;
+    const tokenName = String(user.user_metadata?.full_name || user.user_metadata?.name || '').trim().slice(0, 80);
+    const tokenAvatar = sanitizeAvatarUrl(user.user_metadata?.avatar_url || user.user_metadata?.picture);
     const [profile] = await sql`
       INSERT INTO public.profiles (id, email, display_name, avatar_url, auth_provider)
       VALUES (
         ${user.id}::uuid,
         ${user.email || null},
-        ${user.user_metadata?.full_name || user.user_metadata?.name || ''},
-        ${user.user_metadata?.avatar_url || user.user_metadata?.picture || null},
+        ${tokenName},
+        ${tokenAvatar},
         'firebase'
       )
       ON CONFLICT (id) DO UPDATE
-      SET email = COALESCE(EXCLUDED.email, public.profiles.email)
+      SET email = COALESCE(NULLIF(EXCLUDED.email, ''), public.profiles.email),
+          display_name = CASE
+            WHEN COALESCE(NULLIF(trim(public.profiles.display_name), ''), '') = '' AND EXCLUDED.display_name <> ''
+            THEN EXCLUDED.display_name
+            ELSE public.profiles.display_name
+          END,
+          avatar_url = CASE
+            WHEN COALESCE(NULLIF(trim(public.profiles.avatar_url), ''), '') = '' AND EXCLUDED.avatar_url IS NOT NULL
+            THEN EXCLUDED.avatar_url
+            ELSE public.profiles.avatar_url
+          END
       RETURNING *
     `;
+
+    // Best-effort sync of firebase_uid column once migration 002 is applied.
+    if (user.firebaseUid) {
+      await sql`
+        UPDATE public.profiles
+        SET firebase_uid = ${user.firebaseUid}
+        WHERE id = ${user.id}::uuid AND (firebase_uid IS NULL OR firebase_uid = '')
+      `.catch(() => {});
+    }
 
     if (req.method === 'GET') {
       return res.status(200).json({
@@ -52,11 +85,14 @@ export default async function handler(req, res) {
         configured: true,
         user: {
           id: user.id,
+          firebaseUid: user.firebaseUid || '',
           email: user.email || '',
+          displayName: tokenName,
+          avatarUrl: tokenAvatar,
           createdAt: user.created_at || null,
           authProvider: 'firebase',
         },
-        profile: profile || profileFallback(user),
+        profile: normalizeProfileRow(profile, user),
       });
     }
 
@@ -72,11 +108,12 @@ export default async function handler(req, res) {
       const username = hasUsername
         ? body.username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 32) || null
         : null;
+      const sanitizedAvatar = hasAvatar ? sanitizeAvatarUrl(body.avatarUrl) : null;
       const [updated] = await sql`
         UPDATE public.profiles SET
           display_name = CASE WHEN ${hasDisplayName} THEN ${hasDisplayName ? body.displayName.trim().slice(0, 80) : ''} ELSE display_name END,
           username = CASE WHEN ${hasUsername} THEN ${username} ELSE username END,
-          avatar_url = CASE WHEN ${hasAvatar} THEN ${hasAvatar ? body.avatarUrl.trim() || null : null} ELSE avatar_url END,
+          avatar_url = CASE WHEN ${hasAvatar} THEN ${sanitizedAvatar} ELSE avatar_url END,
           timezone = CASE WHEN ${hasTimezone} THEN ${hasTimezone ? body.timezone.trim().slice(0, 64) || 'UTC' : 'UTC'} ELSE timezone END,
           theme_preference = CASE WHEN ${hasTheme} THEN ${hasTheme ? body.themePreference : 'warm_dark'} ELSE theme_preference END,
           notifications_enabled = CASE WHEN ${hasNotifications} THEN ${hasNotifications ? body.notificationsEnabled : true} ELSE notifications_enabled END,
@@ -84,7 +121,7 @@ export default async function handler(req, res) {
         WHERE id = ${user.id}::uuid
         RETURNING *
       `;
-      return res.status(200).json({ ok: true, profile: updated });
+      return res.status(200).json({ ok: true, profile: normalizeProfileRow(updated, user) });
     }
 
     const apiKey = String(process.env.FIREBASE_WEB_API_KEY || '').trim();
@@ -113,6 +150,7 @@ export default async function handler(req, res) {
       });
     }
 
+    await sql`DELETE FROM public.user_usage WHERE user_id = ${user.id}::uuid`.catch(() => {});
     await sql`DELETE FROM public.task_usage_events WHERE user_id = ${user.id}::uuid`;
     await sql`DELETE FROM public.pro_waitlist WHERE user_id = ${user.id}::uuid`;
     await sql`DELETE FROM public.profiles WHERE id = ${user.id}::uuid`;

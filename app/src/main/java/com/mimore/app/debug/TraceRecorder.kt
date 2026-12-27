@@ -6,6 +6,8 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import com.mimore.app.data.auth.AvatarUtils
+import com.mimore.app.data.auth.SessionManager
 import com.mimore.app.perception.PiiRedactor
 import com.mimore.app.perception.ScreenDiffGuard
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -42,22 +44,24 @@ data class VisualTraceStep(
 )
 
 /**
- * Self-contained Visual HTML Flight Recorder.
+ * Self-contained Visual HTML Flight Recorder isolated strictly per account uid.
  * When toggled ON in Settings -> Server & Engine ("Save visual trace (HTML)"),
- * dumps each completed/failed run to `/Download/mimore_traces/trace_<id>.html`
- * with embedded 720px password-redacted SoM JPEGs, red tap crosshairs, dHash diffs,
- * counts, redacted model JSON, and per-stage millisecond breakdown.
+ * dumps each completed/failed run to a user-scoped folder (`/Download/mimore_traces/<uid>/`
+ * or `filesDir/users/<uid>/mimore_traces/`).
  */
 @Singleton
 class TraceRecorder @Inject constructor(
     @ApplicationContext private val context: Context,
     private val piiRedactor: PiiRedactor,
+    private val sessionManager: SessionManager,
 ) {
     private val stepsByTask = LinkedHashMap<Long, MutableList<VisualTraceStep>>()
+    private val ownerByTask = LinkedHashMap<Long, String>()
 
     @Synchronized
     fun startTask(taskId: Long) {
         stepsByTask[taskId] = mutableListOf()
+        ownerByTask[taskId] = sessionManager.currentOwnerUidOrGuest()
     }
 
     @Synchronized
@@ -76,8 +80,10 @@ class TraceRecorder @Inject constructor(
         totalTimeMs: Long = 0L,
         failoverChain: String = "",
     ): String? = withContext(Dispatchers.IO) {
-        val steps = synchronized(this@TraceRecorder) {
-            stepsByTask.remove(taskId)?.toList().orEmpty()
+        val (steps, ownerUid) = synchronized(this@TraceRecorder) {
+            val captured = stepsByTask.remove(taskId)?.toList().orEmpty()
+            val owner = ownerByTask.remove(taskId) ?: sessionManager.currentOwnerUidOrGuest()
+            captured to owner
         }
         if (steps.isEmpty()) return@withContext null
         val html = renderHtml(
@@ -89,12 +95,20 @@ class TraceRecorder @Inject constructor(
             failoverChain = piiRedactor.redactText(failoverChain),
             steps = steps,
         )
-        writeTraceFile(taskId, html)
+        writeTraceFile(taskId, ownerUid, html)
     }
 
     fun discard(taskId: Long) {
         synchronized(this) {
             stepsByTask.remove(taskId)
+            ownerByTask.remove(taskId)
+        }
+    }
+
+    fun clearInMemoryBuffers() {
+        synchronized(this) {
+            stepsByTask.clear()
+            ownerByTask.clear()
         }
     }
 
@@ -178,7 +192,8 @@ class TraceRecorder @Inject constructor(
         }
     }
 
-    private fun writeTraceFile(taskId: Long, html: String): String? {
+    private fun writeTraceFile(taskId: Long, ownerUid: String, html: String): String? {
+        val userFolder = AvatarUtils.sanitizePathSegment(ownerUid)
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val fileName = "trace_${stamp}_${taskId}.html"
         val bytes = html.toByteArray(Charsets.UTF_8)
@@ -187,17 +202,20 @@ class TraceRecorder @Inject constructor(
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                     put(MediaStore.Downloads.MIME_TYPE, "text/html")
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/mimore_traces")
+                    put(
+                        MediaStore.Downloads.RELATIVE_PATH,
+                        "${Environment.DIRECTORY_DOWNLOADS}/mimore_traces/$userFolder",
+                    )
                 }
                 val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: return@runCatching null
                 context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                "Download/mimore_traces/$fileName"
+                "Download/mimore_traces/$userFolder/$fileName"
             }.getOrNull()
             if (savedViaMediaStore != null) return savedViaMediaStore
         }
         return runCatching {
-            val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "mimore_traces")
+            val dir = File(context.filesDir, "users/$userFolder/mimore_traces")
             if (!dir.exists()) dir.mkdirs()
             val out = File(dir, fileName)
             out.writeBytes(bytes)

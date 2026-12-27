@@ -178,3 +178,58 @@ export function checkReservationAllowed({
     snapshot,
   };
 }
+
+export function toFlatUsageSummary({ uid = '', serverUserId = '', snapshot }) {
+  const safe = snapshot || evaluateUsageSnapshot({ events: [] });
+  return {
+    uid: String(uid || ''),
+    serverUserId: String(serverUserId || ''),
+    used: safe.dailyUsed,
+    limit: safe.dailyLimit,
+    remaining: safe.dailyRemaining,
+    hourlyUsed: safe.hourlyUsed,
+    hourlyLimit: safe.hourlyLimit,
+    hourlyRemaining: safe.hourlyRemaining,
+    maxStepsPerTask: safe.maxStepsPerTask,
+    tier: safe.plan,
+    resets_at: safe.dailyResetAt,
+    next_eligible_at: safe.nextEligibleAt || null,
+    limit_reason: safe.limitReason || null,
+  };
+}
+
+export function buildDailyHistory(events = [], timeZone = 'UTC') {
+  const tz = normalizeTimezone(timeZone);
+  const dailyMap = new Map();
+  for (const ev of events) {
+    const key = ev.local_date
+      ? String(ev.local_date).slice(0, 10)
+      : (Number.isFinite(Date.parse(ev.started_at || '')) ? formatLocalDate(Date.parse(ev.started_at), tz) : '');
+    if (!key) continue;
+    const prev = dailyMap.get(key) || { date: key, tasks: 0, completed: 0, failed: 0, steps: 0 };
+    prev.tasks += 1;
+    if (ev.status === 'completed') prev.completed += 1;
+    if (ev.status === 'failed' || ev.status === 'cancelled') prev.failed += 1;
+    prev.steps += Number(ev.steps_used || 0);
+    dailyMap.set(key, prev);
+  }
+  return Array.from(dailyMap.values())
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 14);
+}
+
+export function sanitizeAvatarUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'null' || trimmed.toLowerCase() === 'undefined') {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (!parsed.hostname) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}

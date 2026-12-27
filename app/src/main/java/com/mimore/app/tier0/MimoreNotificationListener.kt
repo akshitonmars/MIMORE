@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.mimore.app.brain.MimoreAgentForegroundService
+import com.mimore.app.data.auth.SessionManager
 import com.mimore.app.data.db.TaskLogEntity
 import com.mimore.app.data.db.TaskLogDao
 import com.mimore.app.data.db.VipRuleDao
@@ -50,6 +51,9 @@ class MimoreNotificationListener : NotificationListenerService() {
 
     @Inject
     lateinit var tier0Router: Tier0Router
+
+    @Inject
+    lateinit var sessionManager: SessionManager
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val recentHandled = ConcurrentHashMap<String, Long>()
@@ -107,7 +111,9 @@ class MimoreNotificationListener : NotificationListenerService() {
         message: String,
         notification: Notification,
     ) {
-        val rules = vipRuleDao.getAllEnabled()
+        // Refuse background VIP execution when no user is signed in.
+        val ownerUid = sessionManager.currentUid ?: return
+        val rules = vipRuleDao.getAllEnabled(ownerUid)
         val match = vipRuleMatcher.findMatch(rules, pkg, sender, message) ?: return
         tier0Router.registerVipReplyAction(sender, pkg, notification)
 
@@ -116,6 +122,7 @@ class MimoreNotificationListener : NotificationListenerService() {
 
         taskLogDao.insert(
             TaskLogEntity(
+                ownerUid = ownerUid,
                 taskId = taskId,
                 goal = "VIP Notification from $sender",
                 step = 1,
@@ -132,6 +139,7 @@ class MimoreNotificationListener : NotificationListenerService() {
         if (pdf == null) {
             taskLogDao.insert(
                 TaskLogEntity(
+                    ownerUid = ownerUid,
                     taskId = taskId,
                     goal = "VIP Notification from $sender",
                     step = 2,
@@ -148,6 +156,7 @@ class MimoreNotificationListener : NotificationListenerService() {
 
         taskLogDao.insert(
             TaskLogEntity(
+                ownerUid = ownerUid,
                 taskId = taskId,
                 goal = "VIP Notification from $sender",
                 step = 2,
@@ -177,6 +186,7 @@ class MimoreNotificationListener : NotificationListenerService() {
             )
             taskLogDao.insert(
                 TaskLogEntity(
+                    ownerUid = ownerUid,
                     taskId = taskId,
                     goal = "VIP Notification from $sender",
                     step = 3,
@@ -202,6 +212,7 @@ class MimoreNotificationListener : NotificationListenerService() {
             }
             taskLogDao.insert(
                 TaskLogEntity(
+                    ownerUid = ownerUid,
                     taskId = taskId,
                     goal = "VIP Notification from $sender",
                     step = 3,

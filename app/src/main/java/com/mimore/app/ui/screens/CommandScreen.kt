@@ -81,12 +81,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.brain.AgentRuntimeState
 import com.mimore.app.brain.SummaryCard
+import com.mimore.app.data.auth.UserSession
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.data.usage.UsageSnapshot
 import com.mimore.app.ui.components.ArrowUpwardIcon
 import com.mimore.app.ui.components.MicOutlineIcon
-import com.mimore.app.ui.components.MimoreAvatar
+import com.mimore.app.ui.components.UserAvatar
 import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreBreathingDot
 import com.mimore.app.ui.components.MimoreClockIcon
@@ -154,8 +155,10 @@ fun CommandScreen(
     goalInput: String,
     agentState: AgentRuntimeState,
     preferences: AppPreferencesState,
+    currentUser: UserSession? = null,
     recentSessions: List<TaskSessionUi>,
     usageSnapshot: UsageSnapshot,
+    usageLoading: Boolean = false,
     usageLimitNotice: UsageLimitNotice?,
     onGoalChange: (String) -> Unit,
     onToggleMemory: (Boolean) -> Unit,
@@ -314,9 +317,8 @@ fun CommandScreen(
                         .semantics { contentDescription = "Open profile" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    MimoreAvatar(
-                        displayName = preferences.effectiveDisplayName,
-                        photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
+                    UserAvatar(
+                        user = currentUser,
                         size = 33.dp,
                         onClick = onOpenProfile,
                     )
@@ -542,7 +544,13 @@ fun CommandScreen(
                             color = p.secondaryText,
                         )
                         Text(
-                            text = "${usageSnapshot.dailyRemaining} of ${usageSnapshot.dailyLimit} left today",
+                            text = if (usageLoading && !usageSnapshot.syncedWithServer) {
+                                "Syncing usage…"
+                            } else if (usageSnapshot.syncedWithServer) {
+                                "${usageSnapshot.dailyRemaining} of ${usageSnapshot.dailyLimit} left today"
+                            } else {
+                                "Usage unavailable"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = p.mutedText,
                             modifier = Modifier

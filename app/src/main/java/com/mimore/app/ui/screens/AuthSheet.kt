@@ -261,7 +261,7 @@ fun AuthFormContent(
             AuthMode.RECOVER -> "Send reset link"
         },
         loading = authState.loading,
-        enabled = email.isNotBlank() && (mode == AuthMode.RECOVER || password.length >= 8),
+        enabled = !authState.loading && email.isNotBlank() && (mode == AuthMode.RECOVER || password.length >= 8),
         onClick = {
             when (mode) {
                 AuthMode.SIGN_IN -> onSignIn()

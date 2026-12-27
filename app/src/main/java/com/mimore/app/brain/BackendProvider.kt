@@ -148,6 +148,9 @@ class BackendProvider @Inject constructor(
     override val providerName: String = "Mimore Backend"
     override val supportsVision: Boolean = true
 
+    @Volatile
+    var onServerUsageReceived: ((uid: String, snapshot: com.mimore.app.data.usage.UsageSnapshot) -> Unit)? = null
+
     suspend fun checkHealth(): Result<BackendHealthResponse> {
         val cfg = configSource.currentConfig()
         val baseUrl = cfg.backendBaseUrl.trim().trimEnd('/')
@@ -219,6 +222,31 @@ class BackendProvider @Inject constructor(
             when (response.statusCode) {
                 in 200..299 -> {
                     val parsed = AgentPromptBuilder.json.decodeFromString<BackendStepResponse>(response.body)
+                    parsed.usage?.let { flat ->
+                        val parsedSnapshot = com.mimore.app.data.usage.UsageSnapshot(
+                            plan = flat.tier,
+                            dailyUsed = flat.used,
+                            dailyLimit = flat.limit,
+                            hourlyUsed = flat.hourlyUsed,
+                            hourlyLimit = flat.hourlyLimit,
+                            maxStepsPerTask = flat.maxStepsPerTask,
+                            dailyResetAtMs = runCatching {
+                                java.time.Instant.parse(flat.resetsAt).toEpochMilli()
+                            }.getOrElse {
+                                com.mimore.app.data.usage.UsagePolicy.nextLocalMidnightMs(System.currentTimeMillis())
+                            },
+                            nextEligibleAtMs = flat.nextEligibleAt?.let {
+                                runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull()
+                            },
+                            limitReason = when (flat.limitReason) {
+                                "daily_limit" -> com.mimore.app.data.usage.LimitReason.DAILY_LIMIT
+                                "hourly_limit" -> com.mimore.app.data.usage.LimitReason.HOURLY_LIMIT
+                                else -> null
+                            },
+                            syncedWithServer = true,
+                        )
+                        onServerUsageReceived?.invoke(flat.uid, parsedSnapshot)
+                    }
                     val mergedDecision = parsed.decision.copy(
                         spokenAck = parsed.decision.spokenAck.ifBlank { parsed.spokenAck },
                         spokenResult = parsed.decision.spokenResult.ifBlank { parsed.spokenResult },
@@ -231,7 +259,12 @@ class BackendProvider @Inject constructor(
                         stepTelemetry = parsed.telemetry,
                     )
                 }
-                429 -> throw ProviderException.RateLimited(providerName, 429, "Backend rate limited (429)")
+                429 -> {
+                    val detail = runCatching {
+                        AgentPromptBuilder.json.decodeFromString<BackendErrorBody>(response.body).error
+                    }.getOrNull()
+                    throw ProviderException.RateLimited(providerName, 429, detail?.ifBlank { null } ?: "Backend rate limited (429)")
+                }
                 401, 403 -> throw ProviderException.Unauthorized(providerName, response.statusCode, "Backend auth rejected (${response.statusCode})")
                 408, 504 -> throw ProviderException.Timeout(providerName, "Backend timeout (${response.statusCode})")
                 else -> {
@@ -292,7 +325,12 @@ class BackendProvider @Inject constructor(
                         providerUsed = parsed.providerUsed.ifBlank { providerName },
                     )
                 }
-                429 -> throw ProviderException.RateLimited(providerName, 429, "Backend rate limited (429)")
+                429 -> {
+                    val detail = runCatching {
+                        AgentPromptBuilder.json.decodeFromString<BackendErrorBody>(response.body).error
+                    }.getOrNull()
+                    throw ProviderException.RateLimited(providerName, 429, detail?.ifBlank { null } ?: "Backend rate limited (429)")
+                }
                 401, 403 -> throw ProviderException.Unauthorized(providerName, response.statusCode, "Backend auth rejected (${response.statusCode})")
                 else -> {
                     val detail = runCatching {
@@ -484,6 +522,7 @@ class BackendProvider @Inject constructor(
             headers["X-Mimore-Client-Token"] = trimmed
             headers["X-Mimore-Client-Key"] = trimmed
         }
+        headers["X-Mimore-Timezone"] = java.time.ZoneId.systemDefault().id
         val bearer = configSource.getFreshBearerAuthToken().trim()
         if (bearer.isNotEmpty()) {
             headers["Authorization"] = "Bearer $bearer"
@@ -527,6 +566,21 @@ class BackendProvider @Inject constructor(
     )
 
     @Serializable
+    private data class InlineUsageDto(
+        val uid: String = "",
+        val used: Int = 0,
+        val limit: Int = 10,
+        val remaining: Int = 10,
+        val hourlyUsed: Int = 0,
+        val hourlyLimit: Int = 3,
+        val maxStepsPerTask: Int = 15,
+        val tier: String = "free",
+        @SerialName("resets_at") val resetsAt: String = "",
+        @SerialName("next_eligible_at") val nextEligibleAt: String? = null,
+        @SerialName("limit_reason") val limitReason: String? = null,
+    )
+
+    @Serializable
     private data class BackendStepResponse(
         val decision: AgentDecision,
         val providerUsed: String = "",
@@ -537,6 +591,7 @@ class BackendProvider @Inject constructor(
         @SerialName("spoken_result")
         val spokenResult: String = "",
         val telemetry: BackendStepTelemetry? = null,
+        val usage: InlineUsageDto? = null,
     )
 
     @Serializable

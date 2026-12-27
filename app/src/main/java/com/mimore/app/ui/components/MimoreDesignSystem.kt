@@ -351,80 +351,18 @@ fun MimoreAvatar(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val p = MimoreTheme.palette
-    val context = LocalContext.current
-    var bitmap by remember(photoUriOrUrl) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(photoUriOrUrl) {
-        if (photoUriOrUrl.isNullOrBlank()) {
-            bitmap = null
-            return@LaunchedEffect
-        }
-        bitmap = withContext(Dispatchers.IO) {
-            runCatching {
-                when {
-                    photoUriOrUrl.startsWith("content://") || photoUriOrUrl.startsWith("file://") -> {
-                        context.contentResolver.openInputStream(Uri.parse(photoUriOrUrl))?.use {
-                            BitmapFactory.decodeStream(it)
-                        }
-                    }
-                    photoUriOrUrl.startsWith("http://") || photoUriOrUrl.startsWith("https://") -> {
-                        URL(photoUriOrUrl).openStream().use {
-                            BitmapFactory.decodeStream(it)
-                        }
-                    }
-                    else -> null
-                }
-            }.getOrNull()
-        }
-    }
-
-    val initials = remember(displayName) {
-        val parts = displayName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-        when {
-            parts.size >= 2 -> "${parts[0].first().uppercaseChar()}${parts[1].first().uppercaseChar()}"
-            parts.size == 1 -> parts[0].take(2).uppercase()
-            else -> "M"
-        }
-    }
-
-    val interaction = remember { MutableInteractionSource() }
-    val clickableMod = if (onClick != null) {
-        Modifier
-            .springyPressScale(interaction, pressedScale = 0.92f)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-    } else {
-        Modifier
-    }
-
-    Box(
-        modifier = modifier
-            .size(size)
-            .then(clickableMod)
-            .clip(CircleShape)
-            .background(p.accentSubtle)
-            .border(0.8.dp, p.accent.copy(alpha = 0.22f), CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        val loaded = bitmap
-        if (loaded != null) {
-            Image(
-                bitmap = loaded.asImageBitmap(),
-                contentDescription = "Profile photo",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize(),
-            )
-        } else {
-            Text(
-                text = initials,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = (size.value * 0.36f).sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = p.accent,
-            )
-        }
-    }
+    // Delegate to the single unified UserAvatar component (no raw URL().openStream()).
+    UserAvatar(
+        user = com.mimore.app.data.auth.UserSession(
+            uid = "",
+            displayName = displayName,
+            photoUrl = photoUriOrUrl,
+        ),
+        size = size,
+        displayNameOverride = displayName,
+        onClick = onClick,
+        modifier = modifier,
+    )
 }
 
 @Composable

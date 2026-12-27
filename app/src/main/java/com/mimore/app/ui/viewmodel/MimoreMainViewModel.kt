@@ -14,7 +14,11 @@ import com.mimore.app.brain.MimoreAgentForegroundService
 import com.mimore.app.brain.RunTelemetryCollector
 import com.mimore.app.brain.RunTelemetrySummary
 import com.mimore.app.brain.SummaryCard
+import com.mimore.app.data.auth.AuthState
+import com.mimore.app.data.auth.AvatarImageCache
 import com.mimore.app.data.auth.NeonAuthClient
+import com.mimore.app.data.auth.SessionManager
+import com.mimore.app.data.auth.UserSession
 import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.db.LibraryItemEntity
 import com.mimore.app.data.db.MemoryCategory
@@ -58,11 +62,15 @@ import com.mimore.app.voice.wake.WakeGuardSnapshot
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -104,6 +112,7 @@ sealed interface BackendHealthUi {
     data class Error(val message: String) : BackendHealthUi
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class MimoreMainViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -125,19 +134,28 @@ class MimoreMainViewModel @Inject constructor(
     private val voiceTelemetryTracker: VoiceTelemetryTracker,
     private val memoryStore: MemoryStore,
     private val authClient: NeonAuthClient,
+    private val sessionManager: SessionManager,
+    val avatarImageCache: AvatarImageCache,
     private val usageManager: UsageManager,
     private val macroCache: MacroCache,
     private val runTelemetryCollector: RunTelemetryCollector,
 ) : ViewModel() {
 
+    val sessionState: StateFlow<AuthState> = sessionManager.authState
+    val currentUser: StateFlow<UserSession?> = sessionManager.authState
+        .map { (it as? AuthState.SignedIn)?.user }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, sessionManager.currentUser)
+
     val agentState: StateFlow<AgentRuntimeState> = orchestrator.state
     val preferences: StateFlow<AppPreferencesState> = securePreferences.configFlow
     val activePackage: StateFlow<String> = accessibilityBridge.activePackage
 
-    val vipRules: StateFlow<List<VipRuleEntity>> = vipRuleDao.observeAll()
+    val vipRules: StateFlow<List<VipRuleEntity>> = sessionManager.activeUidFlow
+        .flatMapLatest { uid -> if (uid.isBlank()) flowOf(emptyList()) else vipRuleDao.observeAll(uid) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val libraryItems: StateFlow<List<LibraryItemEntity>> = libraryDao.observeAll()
+    val libraryItems: StateFlow<List<LibraryItemEntity>> = sessionManager.activeUidFlow
+        .flatMapLatest { uid -> if (uid.isBlank()) flowOf(emptyList()) else libraryDao.observeAll(uid) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val memories: StateFlow<List<MemoryRecordEntity>> = memoryStore.observeManageable()
@@ -146,7 +164,8 @@ class MimoreMainViewModel @Inject constructor(
     val pendingMemoryApprovals: StateFlow<List<MemoryRecordEntity>> = memoryStore.observePendingApprovals()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val taskSessions: StateFlow<List<TaskSessionUi>> = taskLogDao.observeRecentLogs()
+    val taskSessions: StateFlow<List<TaskSessionUi>> = sessionManager.activeUidFlow
+        .flatMapLatest { uid -> if (uid.isBlank()) flowOf(emptyList()) else taskLogDao.observeRecentLogs(uid) }
         .map { logs -> groupLogsIntoSessions(logs) }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -162,12 +181,11 @@ class MimoreMainViewModel @Inject constructor(
     val voiceTelemetry: StateFlow<VoiceTelemetrySnapshot> = voiceTelemetryTracker.snapshot
     val previewingVoiceProfile: StateFlow<VoiceProfile?> = voiceOutputEngine.previewingProfile
 
-    val usageSnapshot: StateFlow<UsageSnapshot> = combine(
-        usageManager.localSnapshot,
-        usageManager.serverSnapshot,
-    ) { local, server ->
-        server ?: local
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UsageSnapshot())
+    val usageLoading: StateFlow<Boolean> = usageManager.usageLoading
+
+    val usageSnapshot: StateFlow<UsageSnapshot> = usageManager.serverSnapshot
+        .map { snap -> snap ?: UsageSnapshot(syncedWithServer = false) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UsageSnapshot(syncedWithServer = false))
 
     val memoryStorage: StateFlow<MemoryStorageStats> = combine(
         memories,
@@ -210,29 +228,56 @@ class MimoreMainViewModel @Inject constructor(
     val forcedPerceptionMode: StateFlow<String?> = _forcedPerceptionMode.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            if (vipRuleDao.count() == 0) {
-                vipRuleDao.insert(
-                    VipRuleEntity(
-                        senderPattern = "Mom",
-                        packageFilter = "com.whatsapp",
-                        triggerKeyword = "ticket",
-                        quickReplyTemplate = "Okay, finding it",
-                        fileKeyword = "ticket",
-                        autoSendWhenUnlocked = false,
-                        enabled = true,
-                    ),
-                )
-            }
+        sessionManager.registerClearStateHook {
+            _goalInput.value = ""
+            _usageLimitNotice.value = null
+            lastGoalSubmitKey = ""
+            lastGoalSubmitMs = 0L
+            _authUiState.value = AuthUiState()
         }
         if (securePreferences.currentConfig().hasBackendUrl) {
             checkBackendHealth()
         }
-        if (authClient.isSignedIn) {
-            viewModelScope.launch {
-                authClient.fetchAccountProfile()
-                usageManager.refreshFromServer()
-                authClient.fetchProWaitlistStatus()
+        viewModelScope.launch {
+            sessionManager.lastSignOutReason.collectLatest { reason ->
+                if (!reason.isNullOrBlank()) {
+                    _authUiState.value = AuthUiState(infoMessage = reason)
+                }
+            }
+        }
+        viewModelScope.launch {
+            sessionManager.activeUidFlow.collectLatest { uid ->
+                if (uid.isBlank()) {
+                    usageManager.resetInMemory()
+                    return@collectLatest
+                }
+                usageManager.onActiveAccountChanged(uid)
+                val userScope = sessionManager.userScope
+                userScope.launch {
+                    if (vipRuleDao.count(uid) == 0) {
+                        vipRuleDao.insert(
+                            VipRuleEntity(
+                                ownerUid = uid,
+                                senderPattern = "Mom",
+                                packageFilter = "com.whatsapp",
+                                triggerKeyword = "ticket",
+                                quickReplyTemplate = "Okay, finding it",
+                                fileKeyword = "ticket",
+                                autoSendWhenUnlocked = false,
+                                enabled = true,
+                            ),
+                        )
+                    }
+                }
+                userScope.launch {
+                    authClient.fetchAccountProfile(requestUid = uid)
+                }
+                userScope.launch {
+                    usageManager.refreshFromServer()
+                }
+                userScope.launch {
+                    authClient.fetchProWaitlistStatus(requestUid = uid)
+                }
             }
         }
         observeTaskOutcomesForUsage()
@@ -288,6 +333,10 @@ class MimoreMainViewModel @Inject constructor(
     private var lastGoalSubmitMs: Long = 0L
 
     fun runGoal(customGoal: String? = null) {
+        if (!sessionManager.isSignedIn) {
+            _authUiState.value = AuthUiState(errorMessage = "Please sign in to run tasks.")
+            return
+        }
         val goal = (customGoal ?: _goalInput.value).trim()
         if (goal.isEmpty()) return
         val now = System.currentTimeMillis()
@@ -303,11 +352,13 @@ class MimoreMainViewModel @Inject constructor(
             _goalInput.value = customGoal
         }
 
-        viewModelScope.launch {
+        val requestUid = sessionManager.currentUid ?: return
+        sessionManager.userScope.launch {
             val maxSteps = securePreferences.currentConfig().maxStepsCap.coerceIn(5, usageSnapshot.value.maxStepsPerTask)
-            // Fast local quota gate so Execute reacts immediately without blocking on cold HTTPS calls.
-            when (val outcome = usageManager.reserveTaskSlotLocal(goal = goal, maxSteps = maxSteps)) {
+            // Strictly server-authoritative atomic reservation before executing any task.
+            when (val outcome = usageManager.reserveTaskSlot(goal = goal, maxSteps = maxSteps)) {
                 is ReservationOutcome.Blocked -> {
+                    if (!sessionManager.isCurrentRequestUid(requestUid)) return@launch
                     _usageLimitNotice.value = UsageLimitNotice(
                         reason = outcome.reason,
                         message = outcome.message,
@@ -317,26 +368,9 @@ class MimoreMainViewModel @Inject constructor(
                     lastGoalSubmitKey = ""
                 }
                 is ReservationOutcome.Allowed -> {
+                    if (!sessionManager.isCurrentRequestUid(requestUid)) return@launch
                     _usageLimitNotice.value = null
                     MimoreAgentForegroundService.startGoal(context, goal, maxSteps = outcome.maxSteps)
-                    // Verify server-side quota in parallel without stalling initial execution.
-                    viewModelScope.launch {
-                        val blocked = usageManager.verifyReservationWithServer(
-                            requestId = outcome.clientRequestId,
-                            goal = goal,
-                            maxSteps = outcome.maxSteps,
-                        )
-                        if (blocked != null) {
-                            orchestrator.killSwitch()
-                            _usageLimitNotice.value = UsageLimitNotice(
-                                reason = blocked.reason,
-                                message = blocked.message,
-                                nextEligibleAtMs = blocked.nextEligibleAtMs,
-                                resetAtMs = blocked.resetAtMs,
-                            )
-                            lastGoalSubmitKey = ""
-                        }
-                    }
                 }
             }
         }
@@ -347,14 +381,14 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun refreshUsage() {
-        viewModelScope.launch { usageManager.refreshFromServer() }
-    }
-
-    fun clearUsageHistory() {
-        viewModelScope.launch { usageManager.clearLocalUsage() }
+        val uid = sessionManager.currentUid ?: return
+        sessionManager.userScope.launch {
+            if (sessionManager.isCurrentRequestUid(uid)) usageManager.refreshFromServer()
+        }
     }
 
     fun clearAuthMessages() {
+        sessionManager.clearLastSignOutReason()
         _authUiState.value = _authUiState.value.copy(
             errorMessage = null,
             infoMessage = null,
@@ -366,6 +400,7 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun signInWithEmail(email: String, password: String, onSuccess: () -> Unit = {}) {
+        if (_authUiState.value.loading || sessionManager.authInProgress.value) return
         viewModelScope.launch {
             _authUiState.value = _authUiState.value.copy(loading = true, errorMessage = null, infoMessage = null)
             val res = authClient.signInWithEmail(email, password)
@@ -374,11 +409,8 @@ class MimoreMainViewModel @Inject constructor(
                     _usageLimitNotice.value = null
                     lastGoalSubmitKey = ""
                     lastGoalSubmitMs = 0L
-                    usageManager.resetForAccountChange(profile.id)
+                    usageManager.onActiveAccountChanged(profile.id)
                     _authUiState.value = _authUiState.value.copy(loading = false, infoMessage = "Signed in.")
-                    authClient.fetchAccountProfile()
-                    usageManager.refreshFromServer()
-                    authClient.fetchProWaitlistStatus()
                     onSuccess()
                 },
                 onFailure = { err ->
@@ -392,6 +424,7 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun signUpWithEmail(email: String, password: String, displayName: String, onSuccess: () -> Unit = {}) {
+        if (_authUiState.value.loading || sessionManager.authInProgress.value) return
         viewModelScope.launch {
             _authUiState.value = _authUiState.value.copy(loading = true, errorMessage = null, infoMessage = null)
             val res = authClient.signUpWithEmail(email, password, displayName)
@@ -401,10 +434,8 @@ class MimoreMainViewModel @Inject constructor(
                         _usageLimitNotice.value = null
                         lastGoalSubmitKey = ""
                         lastGoalSubmitMs = 0L
-                        usageManager.resetForAccountChange(user.id)
+                        usageManager.onActiveAccountChanged(user.id)
                         _authUiState.value = _authUiState.value.copy(loading = false, infoMessage = "Account created.")
-                        authClient.fetchAccountProfile()
-                        usageManager.refreshFromServer()
                         onSuccess()
                     } else {
                         _authUiState.value = _authUiState.value.copy(
@@ -471,19 +502,22 @@ class MimoreMainViewModel @Inject constructor(
         username: String,
         onDone: () -> Unit = {},
     ) {
-        viewModelScope.launch {
+        val requestUid = sessionManager.currentUid ?: return
+        sessionManager.userScope.launch {
             _authUiState.value = _authUiState.value.copy(profileSaving = true, profileError = null, profileMessage = null)
             val res = authClient.updateProfile(
                 displayName = displayName,
                 username = username,
+                hasAvatarUpdate = false,
                 themePreference = securePreferences.currentConfig().themeMode.wireValue,
                 notificationsEnabled = securePreferences.currentConfig().notificationsEnabled,
             )
+            if (!sessionManager.isCurrentRequestUid(requestUid)) return@launch
             res.fold(
                 onSuccess = {
                     _authUiState.value = _authUiState.value.copy(
                         profileSaving = false,
-                        profileMessage = if (authClient.isSignedIn) "Profile saved and synced." else "Profile saved on this device.",
+                        profileMessage = "Profile saved and synced.",
                     )
                     onDone()
                 },
@@ -498,53 +532,51 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun updateProfilePhoto(uri: Uri) {
-        viewModelScope.launch {
+        val requestUid = sessionManager.currentUid ?: return
+        sessionManager.userScope.launch {
             _authUiState.value = _authUiState.value.copy(profileSaving = true, profileError = null, profileMessage = null)
             val uploadedRes = authClient.uploadAvatar(uri)
-            val finalUri = uploadedRes.getOrElse { uri.toString() }
-            val activeUserId = securePreferences.currentConfig().authUserId
-            if (activeUserId.isNotBlank()) {
-                securePreferences.saveUserLocalProfile(activeUserId, photoUri = finalUri)
-            }
-            securePreferences.updateConfig { it.copy(profilePhotoUri = finalUri) }
-            if (authClient.isSignedIn && (finalUri.startsWith("http://") || finalUri.startsWith("https://"))) {
-                authClient.updateProfile(avatarUrl = finalUri)
-            }
+            if (!sessionManager.isCurrentRequestUid(requestUid)) return@launch
+            val finalUri = uploadedRes.getOrElse { if (uri == Uri.EMPTY) "" else uri.toString() }
+            authClient.updateProfile(
+                avatarUrl = finalUri,
+                hasAvatarUpdate = true,
+            )
+            if (!sessionManager.isCurrentRequestUid(requestUid)) return@launch
             _authUiState.value = _authUiState.value.copy(
                 profileSaving = false,
-                profileMessage = "Profile photo updated.",
+                profileMessage = if (finalUri.isBlank()) "Profile photo removed." else "Profile photo updated.",
             )
         }
     }
 
     fun setThemeMode(mode: ThemeMode) {
         securePreferences.updateConfig { it.copy(themeMode = mode) }
-        if (authClient.isSignedIn) {
-            viewModelScope.launch { authClient.updateProfile(themePreference = mode.wireValue) }
+        if (sessionManager.isSignedIn) {
+            sessionManager.userScope.launch {
+                authClient.updateProfile(themePreference = mode.wireValue, hasAvatarUpdate = false)
+            }
         }
     }
 
     fun signOut(onDone: () -> Unit = {}) {
         viewModelScope.launch {
-            _usageLimitNotice.value = null
-            lastGoalSubmitKey = ""
-            lastGoalSubmitMs = 0L
-            authClient.signOut()
-            usageManager.resetForAccountChange("")
+            sessionManager.signOut()
             _authUiState.value = AuthUiState(infoMessage = "Signed out.")
             onDone()
         }
     }
 
     fun deleteAccount(onDone: () -> Unit = {}) {
+        val deletedUid = sessionManager.currentUid ?: return
         viewModelScope.launch {
             _authUiState.value = _authUiState.value.copy(loading = true, errorMessage = null)
             val res = authClient.deleteAccount()
             res.fold(
                 onSuccess = {
-                    taskLogDao.clearAll()
-                    libraryDao.clearAll()
-                    usageManager.clearLocalUsage()
+                    taskLogDao.clearAll(deletedUid)
+                    libraryDao.clearAll(deletedUid)
+                    vipRuleDao.getAllEnabled(deletedUid).forEach { vipRuleDao.deleteById(deletedUid, it.id) }
                     _authUiState.value = AuthUiState(infoMessage = "Account deleted.")
                     onDone()
                 },
@@ -559,18 +591,21 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun refreshProWaitlistStatus() {
-        if (!authClient.isSignedIn) return
-        viewModelScope.launch { authClient.fetchProWaitlistStatus() }
+        val uid = sessionManager.currentUid ?: return
+        sessionManager.userScope.launch { authClient.fetchProWaitlistStatus(requestUid = uid) }
     }
 
     fun joinProWaitlist() {
-        viewModelScope.launch {
+        val uid = sessionManager.currentUid ?: return
+        val name = sessionManager.currentUser?.effectiveDisplayName.orEmpty()
+        sessionManager.userScope.launch {
             _authUiState.value = _authUiState.value.copy(
                 waitlistLoading = true,
                 waitlistError = null,
                 waitlistMessage = null,
             )
-            val res = authClient.joinProWaitlist(securePreferences.currentConfig().effectiveDisplayName)
+            val res = authClient.joinProWaitlist(name)
+            if (!sessionManager.isCurrentRequestUid(uid)) return@launch
             res.fold(
                 onSuccess = { result ->
                     _authUiState.value = _authUiState.value.copy(
@@ -629,6 +664,7 @@ class MimoreMainViewModel @Inject constructor(
 
     fun saveSummaryToLibrary(goal: String, cards: List<SummaryCard>) {
         if (cards.isEmpty() || !preferences.value.allowLibraryCapture) return
+        val ownerUid = sessionManager.currentUid ?: return
         viewModelScope.launch {
             val content = cards.joinToString("\n") { card ->
                 listOf(card.title, card.subtitle, card.meta)
@@ -637,6 +673,7 @@ class MimoreMainViewModel @Inject constructor(
             }
             libraryDao.insert(
                 LibraryItemEntity(
+                    ownerUid = ownerUid,
                     title = goal.take(60).ifBlank { cards.first().title },
                     content = content,
                     category = com.mimore.app.data.db.RoomLibrarySink.inferCategory(goal, content),
@@ -660,6 +697,8 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun toggleLibraryPin(item: LibraryItemEntity) {
+        val ownerUid = sessionManager.currentUid ?: return
+        if (item.ownerUid != ownerUid) return
         viewModelScope.launch {
             libraryDao.update(item.copy(pinned = !item.pinned))
         }
@@ -667,9 +706,11 @@ class MimoreMainViewModel @Inject constructor(
 
     fun addManualLibraryNote(title: String, content: String) {
         if (title.isBlank() || content.isBlank()) return
+        val ownerUid = sessionManager.currentUid ?: return
         viewModelScope.launch {
             libraryDao.insert(
                 LibraryItemEntity(
+                    ownerUid = ownerUid,
                     title = title.trim(),
                     content = content.trim(),
                     category = "note",
@@ -681,11 +722,13 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun deleteLibraryItem(id: Long) {
-        viewModelScope.launch { libraryDao.deleteById(id) }
+        val ownerUid = sessionManager.currentUid ?: return
+        viewModelScope.launch { libraryDao.deleteById(ownerUid, id) }
     }
 
     fun clearLibrary() {
-        viewModelScope.launch { libraryDao.clearAll() }
+        val ownerUid = sessionManager.currentUid ?: return
+        viewModelScope.launch { libraryDao.clearAll(ownerUid) }
     }
 
     fun approveMemory(id: Long) {
@@ -729,9 +772,11 @@ class MimoreMainViewModel @Inject constructor(
         autoSendWhenUnlocked: Boolean,
     ) {
         if (senderPattern.isBlank() || triggerKeyword.isBlank()) return
+        val ownerUid = sessionManager.currentUid ?: return
         viewModelScope.launch {
             vipRuleDao.insert(
                 VipRuleEntity(
+                    ownerUid = ownerUid,
                     senderPattern = senderPattern.trim(),
                     packageFilter = "com.whatsapp",
                     triggerKeyword = triggerKeyword.trim(),
@@ -745,23 +790,29 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun toggleVipRuleEnabled(rule: VipRuleEntity) {
+        val ownerUid = sessionManager.currentUid ?: return
+        if (rule.ownerUid != ownerUid) return
         viewModelScope.launch {
             vipRuleDao.update(rule.copy(enabled = !rule.enabled))
         }
     }
 
     fun toggleVipAutoSend(rule: VipRuleEntity) {
+        val ownerUid = sessionManager.currentUid ?: return
+        if (rule.ownerUid != ownerUid) return
         viewModelScope.launch {
             vipRuleDao.update(rule.copy(autoSendWhenUnlocked = !rule.autoSendWhenUnlocked))
         }
     }
 
     fun deleteVipRule(id: Long) {
-        viewModelScope.launch { vipRuleDao.deleteById(id) }
+        val ownerUid = sessionManager.currentUid ?: return
+        viewModelScope.launch { vipRuleDao.deleteById(ownerUid, id) }
     }
 
     fun clearLogs() {
-        viewModelScope.launch { taskLogDao.clearAll() }
+        val ownerUid = sessionManager.currentUid ?: return
+        viewModelScope.launch { taskLogDao.clearAll(ownerUid) }
     }
 
     fun updatePreferences(transform: (AppPreferencesState) -> AppPreferencesState) {

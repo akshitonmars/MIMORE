@@ -11,6 +11,7 @@ import com.mimore.app.brain.IntentExecutionTier
 import com.mimore.app.brain.LibraryHintPayload
 import com.mimore.app.brain.MimoreAgentForegroundService
 import com.mimore.app.brain.TaskLogSink
+import com.mimore.app.data.auth.SessionManager
 import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.prefs.BackendConfigSource
 import com.mimore.app.data.prefs.VoicePersona
@@ -66,6 +67,7 @@ class LockScreenHandoffController @Inject constructor(
     private val backendProvider: BackendProvider,
     private val deviceContextCollector: DeviceContextCollector,
     private val libraryDao: LibraryDao,
+    private val sessionManager: SessionManager,
     private val taskLogSink: TaskLogSink,
     private val orchestrator: AgentOrchestrator,
     private val notificationHelper: NotificationHelper,
@@ -1025,8 +1027,9 @@ class LockScreenHandoffController @Inject constructor(
     }
 
     private suspend fun loadLibraryHints(): List<LibraryHintPayload> {
+        val ownerUid = sessionManager.currentUid ?: return emptyList()
         return runCatching {
-            libraryDao.observeAll().first().take(6).map {
+            libraryDao.observeAll(ownerUid).first().take(6).map {
                 LibraryHintPayload(
                     title = it.title,
                     content = it.content.take(240),

@@ -13,6 +13,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.mimore.app.MainActivity
+import com.mimore.app.data.auth.AuthState
+import com.mimore.app.data.auth.SessionManager
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -24,8 +26,12 @@ class MimoreAgentForegroundService : LifecycleService() {
     @Inject
     lateinit var orchestrator: AgentOrchestrator
 
+    @Inject
+    lateinit var sessionManager: SessionManager
+
     override fun onCreate() {
         super.onCreate()
+        sessionManager.initializeOnce()
         ensureChannel()
         startForegroundCompat(buildNotification("Mimore ready"))
         observeRuntimeState()
@@ -39,6 +45,12 @@ class MimoreAgentForegroundService : LifecycleService() {
                 stopSelf()
             }
             ACTION_RUN_GOAL -> {
+                // Refuse task execution outside an authenticated session.
+                if (sessionManager.authState.value !is AuthState.SignedIn) {
+                    orchestrator.killSwitch()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val goal = intent.getStringExtra(EXTRA_GOAL).orEmpty()
                 val vipAuto = intent.getBooleanExtra(EXTRA_VIP_AUTO, false)
                 val inputMode = intent.getStringExtra(EXTRA_INPUT_MODE) ?: "text"

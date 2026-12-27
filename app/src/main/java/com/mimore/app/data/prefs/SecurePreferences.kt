@@ -235,7 +235,7 @@ interface BackendConfigSource {
     fun currentConfig(): AppPreferencesState
     fun updateConfig(transform: (AppPreferencesState) -> AppPreferencesState)
     fun getBearerAuthToken(): String = ""
-    suspend fun getFreshBearerAuthToken(): String = getBearerAuthToken()
+    suspend fun getFreshBearerAuthToken(forceRefresh: Boolean = false): String = getBearerAuthToken()
 }
 
 @Singleton
@@ -243,6 +243,12 @@ class SecurePreferences @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : BackendConfigSource {
 
+    // Device-scoped store: NEVER wiped on sign-out or account switch.
+    private val devicePrefs: SharedPreferences by lazy {
+        context.getSharedPreferences(DEVICE_PREFS_FILE_NAME, Context.MODE_PRIVATE)
+    }
+
+    // Account-scoped encrypted store: session tokens, active profile, and per-uid usage cache.
     private val prefs: SharedPreferences by lazy {
         val masterKey = MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -257,7 +263,13 @@ class SecurePreferences @Inject constructor(
         )
     }
 
-    private val _configFlow = MutableStateFlow(readConfig())
+    private val _configFlow: MutableStateFlow<AppPreferencesState>
+
+    init {
+        migrateLegacyDeviceKeysIfNeeded()
+        _configFlow = MutableStateFlow(readConfig())
+    }
+
     override val configFlow: StateFlow<AppPreferencesState> = _configFlow.asStateFlow()
 
     override fun currentConfig(): AppPreferencesState = _configFlow.value
@@ -268,14 +280,14 @@ class SecurePreferences @Inject constructor(
         _configFlow.value = updated
     }
 
-    fun getSafTreeUri(): String? = prefs.getString(KEY_SAF_TREE_URI, null)
+    fun getSafTreeUri(): String? = devicePrefs.getString(KEY_SAF_TREE_URI, null)
 
     fun setSafTreeUri(uriString: String?) {
-        prefs.edit().putString(KEY_SAF_TREE_URI, uriString).apply()
+        devicePrefs.edit().putString(KEY_SAF_TREE_URI, uriString).apply()
     }
 
     fun getVoiceprintEmbedding(): FloatArray? {
-        val raw = prefs.getString(KEY_VOICEPRINT_VECTOR, null)?.trim().orEmpty()
+        val raw = devicePrefs.getString(KEY_VOICEPRINT_VECTOR, null)?.trim().orEmpty()
         if (raw.isEmpty()) return null
         return runCatching {
             val arr = raw.split(',').mapNotNull { it.trim().toFloatOrNull() }.toFloatArray()
@@ -285,22 +297,22 @@ class SecurePreferences @Inject constructor(
 
     fun saveVoiceprintEmbedding(embedding: FloatArray) {
         val serialized = embedding.joinToString(",")
-        prefs.edit().putString(KEY_VOICEPRINT_VECTOR, serialized).apply()
+        devicePrefs.edit().putString(KEY_VOICEPRINT_VECTOR, serialized).apply()
         updateConfig { it.copy(hasVoiceprint = embedding.isNotEmpty()) }
     }
 
     fun clearVoiceprintEmbedding() {
-        prefs.edit().remove(KEY_VOICEPRINT_VECTOR).apply()
+        devicePrefs.edit().remove(KEY_VOICEPRINT_VECTOR).apply()
         updateConfig { it.copy(hasVoiceprint = false) }
     }
 
     override fun getBearerAuthToken(): String = getAuthAccessToken()
 
-    override suspend fun getFreshBearerAuthToken(): String {
-        val user = FirebaseAuth.getInstance().currentUser ?: return getAuthAccessToken()
+    override suspend fun getFreshBearerAuthToken(forceRefresh: Boolean): String {
+        val user = FirebaseAuth.getInstance().currentUser ?: return ""
         return runCatching {
-            val tokenResult = user.getIdToken(false).await()
-            val token = tokenResult.token?.takeIf { it.isNotBlank() } ?: return@runCatching getAuthAccessToken()
+            val tokenResult = user.getIdToken(forceRefresh).await()
+            val token = tokenResult.token?.takeIf { it.isNotBlank() } ?: return@runCatching ""
             val config = currentConfig()
             saveAuthSession(
                 accessToken = token,
@@ -311,10 +323,38 @@ class SecurePreferences @Inject constructor(
                 provider = config.authProvider.ifBlank { "firebase_email" },
                 createdAt = config.authCreatedAt,
                 displayName = user.displayName ?: config.profileDisplayName,
-                avatarUrl = user.photoUrl?.toString() ?: config.profilePhotoUri,
+                avatarUrl = user.photoUrl?.toString(),
             )
             token
-        }.getOrDefault(getAuthAccessToken())
+        }.getOrElse { if (forceRefresh) "" else getAuthAccessToken() }
+    }
+
+    /**
+     * Read-only display cache for server-authoritative usage, strictly keyed by Firebase uid.
+     */
+    fun saveCachedUsageJson(uid: String, jsonPayload: String) {
+        val id = uid.trim()
+        if (id.isEmpty()) return
+        prefs.edit().putString(KEY_USAGE_CACHE_PREFIX + id, jsonPayload).apply()
+    }
+
+    fun getCachedUsageJson(uid: String): String? {
+        val id = uid.trim()
+        if (id.isEmpty()) return null
+        return prefs.getString(KEY_USAGE_CACHE_PREFIX + id, null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun saveCachedUsageTier(uid: String, tier: String) {
+        val id = uid.trim()
+        if (id.isEmpty()) return
+        val cleanTier = if (tier.equals("pro", ignoreCase = true)) "pro" else "free"
+        prefs.edit().putString(KEY_USAGE_TIER_PREFIX + id, cleanTier).apply()
+    }
+
+    fun getCachedUsageTier(uid: String): String? {
+        val id = uid.trim()
+        if (id.isEmpty()) return null
+        return prefs.getString(KEY_USAGE_TIER_PREFIX + id, null)?.takeIf { it.isNotBlank() }
     }
 
     fun getAuthAccessToken(): String = prefs.getString(KEY_AUTH_ACCESS_TOKEN, "") ?: ""
@@ -386,6 +426,8 @@ class SecurePreferences @Inject constructor(
         displayName: String? = null,
         avatarUrl: String? = null,
     ) {
+        val cleanUserId = userId.trim()
+        if (cleanUserId.isEmpty()) return
         prefs.edit()
             .putString(KEY_AUTH_ACCESS_TOKEN, accessToken)
             .putString(KEY_AUTH_REFRESH_TOKEN, refreshToken)
@@ -393,35 +435,43 @@ class SecurePreferences @Inject constructor(
             .remove(KEY_AUTH_PKCE_VERIFIER)
             .apply()
         updateConfig { current ->
-            val switchedAccount = current.authUserId != userId
-            val userLocalName = getUserLocalDisplayName(userId)
-            val userLocalUsername = getUserLocalUsername(userId)
-            val userLocalPhoto = getUserLocalPhotoUri(userId)
-            val resolvedName = displayName?.takeIf { it.isNotBlank() }
+            val switchedAccount = current.authUserId != cleanUserId
+            val userLocalName = getUserLocalDisplayName(cleanUserId)
+            val userLocalUsername = getUserLocalUsername(cleanUserId)
+            val userLocalPhoto = com.mimore.app.data.auth.AvatarUtils.normalizePhotoUrl(
+                getUserLocalPhotoUri(cleanUserId),
+            ).orEmpty()
+            val normalizedIncomingAvatar = com.mimore.app.data.auth.AvatarUtils.normalizePhotoUrl(avatarUrl).orEmpty()
+            val resolvedName = displayName?.trim()?.takeIf { it.isNotBlank() }
                 ?: userLocalName.ifBlank { if (switchedAccount) "" else current.profileDisplayName }
             val resolvedUsername = if (switchedAccount) userLocalUsername else current.profileUsername.ifBlank { userLocalUsername }
+            // Prefer explicit local gallery photo override; otherwise accept latest remote photo from auth/backend.
             // Never leak a previous account's avatar when switching accounts.
-            val resolvedPhoto = userLocalPhoto.ifBlank {
-                avatarUrl?.takeIf { it.isNotBlank() }
-                    ?: if (switchedAccount) "" else current.profilePhotoUri
+            val resolvedPhoto = when {
+                com.mimore.app.data.auth.AvatarUtils.isLocalDeviceUri(userLocalPhoto) -> userLocalPhoto
+                normalizedIncomingAvatar.isNotBlank() -> normalizedIncomingAvatar
+                userLocalPhoto.isNotBlank() -> userLocalPhoto
+                switchedAccount -> ""
+                else -> com.mimore.app.data.auth.AvatarUtils.normalizePhotoUrl(current.profilePhotoUri).orEmpty()
             }
             if (resolvedName.isNotBlank() && userLocalName.isBlank()) {
-                saveUserLocalProfile(userId, displayName = resolvedName)
+                saveUserLocalProfile(cleanUserId, displayName = resolvedName)
             }
-            if (resolvedPhoto.isNotBlank() && userLocalPhoto.isBlank()) {
-                saveUserLocalProfile(userId, photoUri = resolvedPhoto)
+            if (resolvedPhoto.isNotBlank() && !com.mimore.app.data.auth.AvatarUtils.isLocalDeviceUri(userLocalPhoto)) {
+                saveUserLocalProfile(cleanUserId, photoUri = resolvedPhoto)
             }
             current.copy(
-                authUserId = userId,
-                profileEmail = if (switchedAccount) email else email.ifBlank { current.profileEmail },
-                authProvider = if (switchedAccount) provider else provider.ifBlank { current.authProvider },
-                authCreatedAt = if (switchedAccount) createdAt else createdAt.ifBlank { current.authCreatedAt },
+                authUserId = cleanUserId,
+                profileEmail = if (switchedAccount) email.trim() else email.trim().ifBlank { current.profileEmail },
+                authProvider = if (switchedAccount) provider.trim() else provider.trim().ifBlank { current.authProvider },
+                authCreatedAt = if (switchedAccount) createdAt.trim() else createdAt.trim().ifBlank { current.authCreatedAt },
                 profileDisplayName = resolvedName,
                 profileUsername = resolvedUsername,
                 profilePhotoUri = resolvedPhoto,
                 proWaitlistJoined = if (switchedAccount) false else current.proWaitlistJoined,
                 proWaitlistStatus = if (switchedAccount) "" else current.proWaitlistStatus,
                 proWaitlistJoinedAt = if (switchedAccount) "" else current.proWaitlistJoinedAt,
+                proBannerDismissed = if (switchedAccount) false else current.proBannerDismissed,
             )
         }
     }
@@ -429,14 +479,13 @@ class SecurePreferences @Inject constructor(
     fun clearAuthSession() {
         val previousUserId = currentConfig().authUserId
         if (previousUserId.isNotBlank()) {
-            // Preserve the departing user's own local photo/info under their userId
-            // so switching back later restores it cleanly without leaking to other accounts.
+            // Preserve the departing user's own local profile overrides strictly under their uid.
             val cur = currentConfig()
             saveUserLocalProfile(
                 userId = previousUserId,
                 displayName = cur.profileDisplayName,
                 username = cur.profileUsername,
-                photoUri = cur.profilePhotoUri,
+                photoUri = com.mimore.app.data.auth.AvatarUtils.normalizePhotoUrl(cur.profilePhotoUri).orEmpty(),
             )
         }
         prefs.edit()
@@ -444,6 +493,21 @@ class SecurePreferences @Inject constructor(
             .remove(KEY_AUTH_REFRESH_TOKEN)
             .remove(KEY_AUTH_EXPIRES_AT_MS)
             .remove(KEY_AUTH_PKCE_VERIFIER)
+            .remove(KEY_AUTH_USER_ID)
+            .remove(KEY_AUTH_PROVIDER)
+            .remove(KEY_AUTH_CREATED_AT)
+            .remove(KEY_PROFILE_DISPLAY_NAME)
+            .remove(KEY_PROFILE_USERNAME)
+            .remove(KEY_PROFILE_EMAIL)
+            .remove(KEY_PROFILE_PHOTO_URI)
+            .remove(KEY_PRO_WAITLIST_JOINED)
+            .remove(KEY_PRO_WAITLIST_STATUS)
+            .remove(KEY_PRO_WAITLIST_JOINED_AT)
+            .remove(KEY_PRO_BANNER_DISMISSED)
+            .remove(KEY_ALLOW_LIBRARY_CAPTURE)
+            .remove(KEY_ALLOW_CAPTURE_COMPARISONS)
+            .remove(KEY_ALLOW_CAPTURE_FACTS)
+            .remove(KEY_ASK_BEFORE_LIBRARY_SAVE)
             .apply()
         updateConfig {
             it.copy(
@@ -457,78 +521,111 @@ class SecurePreferences @Inject constructor(
                 proWaitlistJoined = false,
                 proWaitlistStatus = "",
                 proWaitlistJoinedAt = "",
+                proBannerDismissed = false,
+                allowLibraryCapture = true,
+                allowCaptureComparisons = true,
+                allowCaptureFacts = true,
+                askBeforeSavingToLibrary = false,
             )
         }
     }
 
+    private fun migrateLegacyDeviceKeysIfNeeded() {
+        if (devicePrefs.getBoolean(KEY_DEVICE_MIGRATED_V1, false)) return
+        val editor = devicePrefs.edit()
+        for (key in DEVICE_STRING_KEYS) {
+            if (!devicePrefs.contains(key) && prefs.contains(key)) {
+                editor.putString(key, prefs.getString(key, null))
+            }
+        }
+        for (key in DEVICE_BOOL_KEYS) {
+            if (!devicePrefs.contains(key) && prefs.contains(key)) {
+                editor.putBoolean(key, prefs.getBoolean(key, false))
+            }
+        }
+        for (key in DEVICE_INT_KEYS) {
+            if (!devicePrefs.contains(key) && prefs.contains(key)) {
+                editor.putInt(key, prefs.getInt(key, 0))
+            }
+        }
+        for (key in DEVICE_FLOAT_KEYS) {
+            if (!devicePrefs.contains(key) && prefs.contains(key)) {
+                editor.putFloat(key, prefs.getFloat(key, 0f))
+            }
+        }
+        editor.putBoolean(KEY_DEVICE_MIGRATED_V1, true).apply()
+    }
+
     private fun readConfig(): AppPreferencesState {
-        val storedUrl = prefs.getString(KEY_BACKEND_URL, "")?.trim().orEmpty()
+        val storedUrl = devicePrefs.getString(KEY_BACKEND_URL, "")?.trim().orEmpty()
         val effectiveUrl = storedUrl.ifEmpty { BuildConfig.MIMORE_BACKEND_URL.trim() }
-        val hasVoiceprint = !prefs.getString(KEY_VOICEPRINT_VECTOR, null).isNullOrBlank()
-        val migratedV2 = prefs.getBoolean(KEY_VOICE_V2_DEFAULT_APPLIED, false)
+        val hasVoiceprint = !devicePrefs.getString(KEY_VOICEPRINT_VECTOR, null).isNullOrBlank()
+        val migratedV2 = devicePrefs.getBoolean(KEY_VOICE_V2_DEFAULT_APPLIED, false)
         val cloudTts = if (!migratedV2) {
-            prefs.edit()
+            devicePrefs.edit()
                 .putBoolean(KEY_CLOUD_TTS_ENABLED, true)
                 .putBoolean(KEY_LIVE_VOICE_ENABLED, true)
                 .putBoolean(KEY_VOICE_V2_DEFAULT_APPLIED, true)
                 .apply()
             true
         } else {
-            prefs.getBoolean(KEY_CLOUD_TTS_ENABLED, true)
+            devicePrefs.getBoolean(KEY_CLOUD_TTS_ENABLED, true)
         }
         return AppPreferencesState(
             backendBaseUrl = effectiveUrl,
-            clientAccessToken = prefs.getString(KEY_CLIENT_TOKEN, "") ?: "",
-            useLocalEdgeStub = prefs.getBoolean(KEY_USE_LOCAL_STUB, false),
+            clientAccessToken = devicePrefs.getString(KEY_CLIENT_TOKEN, "") ?: "",
+            useLocalEdgeStub = devicePrefs.getBoolean(KEY_USE_LOCAL_STUB, false),
             allowLibraryCapture = prefs.getBoolean(KEY_ALLOW_LIBRARY_CAPTURE, true),
-            saveVisualTraceHtml = prefs.getBoolean(KEY_SAVE_VISUAL_TRACE_HTML, false),
+            saveVisualTraceHtml = devicePrefs.getBoolean(KEY_SAVE_VISUAL_TRACE_HTML, false),
             allowCaptureComparisons = prefs.getBoolean(KEY_ALLOW_CAPTURE_COMPARISONS, true),
             allowCaptureFacts = prefs.getBoolean(KEY_ALLOW_CAPTURE_FACTS, true),
             askBeforeSavingToLibrary = prefs.getBoolean(KEY_ASK_BEFORE_LIBRARY_SAVE, false),
-            maxStepsCap = prefs.getInt(KEY_MAX_STEPS_CAP, 15).coerceIn(5, 30),
-            strictLevel3Confirm = prefs.getBoolean(KEY_STRICT_LEVEL3_CONFIRM, true),
+            maxStepsCap = devicePrefs.getInt(KEY_MAX_STEPS_CAP, 15).coerceIn(5, 30),
+            strictLevel3Confirm = devicePrefs.getBoolean(KEY_STRICT_LEVEL3_CONFIRM, true),
             sensitiveTapLevel = SensitiveTapLevel.fromWire(
-                prefs.getString(
+                devicePrefs.getString(
                     KEY_SENSITIVE_TAP_LEVEL,
-                    if (prefs.getBoolean(KEY_STRICT_LEVEL3_CONFIRM, true)) SensitiveTapLevel.STANDARD.wireValue else SensitiveTapLevel.OFF.wireValue,
+                    if (devicePrefs.getBoolean(KEY_STRICT_LEVEL3_CONFIRM, true)) SensitiveTapLevel.STANDARD.wireValue else SensitiveTapLevel.OFF.wireValue,
                 ),
             ),
-            confirmPaymentsAndOrders = prefs.getBoolean(KEY_CONFIRM_PAYMENTS, true),
-            confirmMessagesAndPosts = prefs.getBoolean(KEY_CONFIRM_MESSAGES, true),
-            confirmDeleteAndRemove = prefs.getBoolean(KEY_CONFIRM_DELETES, true),
-            confirmPermissionsAndSettings = prefs.getBoolean(KEY_CONFIRM_PERMISSIONS, false),
-            confirmLoginsAndAccounts = prefs.getBoolean(KEY_CONFIRM_LOGINS, false),
-            confirmFileShares = prefs.getBoolean(KEY_CONFIRM_FILE_SHARES, true),
-            protectedAppPackages = prefs.getString(KEY_PROTECTED_APP_PACKAGES, "")
+            confirmPaymentsAndOrders = devicePrefs.getBoolean(KEY_CONFIRM_PAYMENTS, true),
+            confirmMessagesAndPosts = devicePrefs.getBoolean(KEY_CONFIRM_MESSAGES, true),
+            confirmDeleteAndRemove = devicePrefs.getBoolean(KEY_CONFIRM_DELETES, true),
+            confirmPermissionsAndSettings = devicePrefs.getBoolean(KEY_CONFIRM_PERMISSIONS, false),
+            confirmLoginsAndAccounts = devicePrefs.getBoolean(KEY_CONFIRM_LOGINS, false),
+            confirmFileShares = devicePrefs.getBoolean(KEY_CONFIRM_FILE_SHARES, true),
+            protectedAppPackages = devicePrefs.getString(KEY_PROTECTED_APP_PACKAGES, "")
                 .orEmpty()
                 .split('\n', ',')
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .toSet(),
-            voicePersona = VoicePersona.fromWire(prefs.getString(KEY_VOICE_PERSONA, null)),
-            voiceLanguageStyle = VoiceLanguageStyle.fromWire(prefs.getString(KEY_VOICE_LANG_STYLE, null)),
-            voiceProfile = VoiceProfile.fromWire(prefs.getString(KEY_VOICE_PROFILE, null)),
-            speechRate = prefs.getFloat(KEY_SPEECH_RATE, 1.0f).coerceIn(0.85f, 1.35f),
-            earconsEnabled = prefs.getBoolean(KEY_EARCONS_ENABLED, true),
+            voicePersona = VoicePersona.fromWire(devicePrefs.getString(KEY_VOICE_PERSONA, null)),
+            voiceLanguageStyle = VoiceLanguageStyle.fromWire(devicePrefs.getString(KEY_VOICE_LANG_STYLE, null)),
+            voiceProfile = VoiceProfile.fromWire(devicePrefs.getString(KEY_VOICE_PROFILE, null)),
+            speechRate = devicePrefs.getFloat(KEY_SPEECH_RATE, 1.0f).coerceIn(0.85f, 1.35f),
+            earconsEnabled = devicePrefs.getBoolean(KEY_EARCONS_ENABLED, true),
             cloudTtsEnabled = cloudTts,
-            liveVoiceEnabled = prefs.getBoolean(KEY_LIVE_VOICE_ENABLED, true),
-            continuousConversationEnabled = prefs.getBoolean(KEY_CONTINUOUS_CONVERSATION, true),
-            voiceProvider = VoiceProviderPreference.fromWire(prefs.getString(KEY_VOICE_PROVIDER, null)),
-            wakeWordMode = WakeWordMode.fromWire(prefs.getString(KEY_WAKE_WORD_MODE, WakeWordMode.OFF.wireValue)),
-            wakeSensitivity = prefs.getFloat(KEY_WAKE_SENSITIVITY, 0.62f).coerceIn(0.30f, 0.90f),
-            voiceMatchEnabled = prefs.getBoolean(KEY_VOICE_MATCH_ENABLED, true),
-            voiceMatchStrictness = VoiceMatchStrictness.fromWire(prefs.getString(KEY_VOICE_MATCH_STRICTNESS, null)),
-            proximityPocketGuard = prefs.getBoolean(KEY_PROXIMITY_POCKET_GUARD, true),
+            liveVoiceEnabled = devicePrefs.getBoolean(KEY_LIVE_VOICE_ENABLED, true),
+            continuousConversationEnabled = devicePrefs.getBoolean(KEY_CONTINUOUS_CONVERSATION, true),
+            voiceProvider = VoiceProviderPreference.fromWire(devicePrefs.getString(KEY_VOICE_PROVIDER, null)),
+            wakeWordMode = WakeWordMode.fromWire(devicePrefs.getString(KEY_WAKE_WORD_MODE, WakeWordMode.OFF.wireValue)),
+            wakeSensitivity = devicePrefs.getFloat(KEY_WAKE_SENSITIVITY, 0.62f).coerceIn(0.30f, 0.90f),
+            voiceMatchEnabled = devicePrefs.getBoolean(KEY_VOICE_MATCH_ENABLED, true),
+            voiceMatchStrictness = VoiceMatchStrictness.fromWire(devicePrefs.getString(KEY_VOICE_MATCH_STRICTNESS, null)),
+            proximityPocketGuard = devicePrefs.getBoolean(KEY_PROXIMITY_POCKET_GUARD, true),
             hasVoiceprint = hasVoiceprint,
-            voiceOnboardingCompleted = prefs.getBoolean(KEY_VOICE_ONBOARDING_DONE, false),
-            appOnboardingCompleted = prefs.getBoolean(KEY_APP_ONBOARDING_DONE, false),
-            themeMode = ThemeMode.fromWire(prefs.getString(KEY_THEME_MODE, ThemeMode.WARM_DARK.wireValue)),
-            notificationsEnabled = prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true),
+            voiceOnboardingCompleted = devicePrefs.getBoolean(KEY_VOICE_ONBOARDING_DONE, false),
+            appOnboardingCompleted = devicePrefs.getBoolean(KEY_APP_ONBOARDING_DONE, false),
+            themeMode = ThemeMode.fromWire(devicePrefs.getString(KEY_THEME_MODE, ThemeMode.WARM_DARK.wireValue)),
+            notificationsEnabled = devicePrefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true),
             proBannerDismissed = prefs.getBoolean(KEY_PRO_BANNER_DISMISSED, false),
             profileDisplayName = prefs.getString(KEY_PROFILE_DISPLAY_NAME, "") ?: "",
             profileUsername = prefs.getString(KEY_PROFILE_USERNAME, "") ?: "",
             profileEmail = prefs.getString(KEY_PROFILE_EMAIL, "") ?: "",
-            profilePhotoUri = prefs.getString(KEY_PROFILE_PHOTO_URI, "") ?: "",
+            profilePhotoUri = com.mimore.app.data.auth.AvatarUtils.normalizePhotoUrl(
+                prefs.getString(KEY_PROFILE_PHOTO_URI, ""),
+            ).orEmpty(),
             authUserId = prefs.getString(KEY_AUTH_USER_ID, "") ?: "",
             authProvider = prefs.getString(KEY_AUTH_PROVIDER, "") ?: "",
             authCreatedAt = prefs.getString(KEY_AUTH_CREATED_AT, "") ?: "",
@@ -540,15 +637,11 @@ class SecurePreferences @Inject constructor(
     }
 
     private fun writeConfig(config: AppPreferencesState) {
-        prefs.edit()
+        devicePrefs.edit()
             .putString(KEY_BACKEND_URL, config.backendBaseUrl.trim().trimEnd('/'))
             .putString(KEY_CLIENT_TOKEN, config.clientAccessToken.trim())
             .putBoolean(KEY_USE_LOCAL_STUB, config.useLocalEdgeStub)
-            .putBoolean(KEY_ALLOW_LIBRARY_CAPTURE, config.allowLibraryCapture)
             .putBoolean(KEY_SAVE_VISUAL_TRACE_HTML, config.saveVisualTraceHtml)
-            .putBoolean(KEY_ALLOW_CAPTURE_COMPARISONS, config.allowCaptureComparisons)
-            .putBoolean(KEY_ALLOW_CAPTURE_FACTS, config.allowCaptureFacts)
-            .putBoolean(KEY_ASK_BEFORE_LIBRARY_SAVE, config.askBeforeSavingToLibrary)
             .putInt(KEY_MAX_STEPS_CAP, config.maxStepsCap.coerceIn(5, 30))
             .putBoolean(KEY_STRICT_LEVEL3_CONFIRM, config.strictLevel3Confirm)
             .putString(KEY_SENSITIVE_TAP_LEVEL, config.sensitiveTapLevel.wireValue)
@@ -578,15 +671,21 @@ class SecurePreferences @Inject constructor(
             .putBoolean(KEY_APP_ONBOARDING_DONE, config.appOnboardingCompleted)
             .putString(KEY_THEME_MODE, config.themeMode.wireValue)
             .putBoolean(KEY_NOTIFICATIONS_ENABLED, config.notificationsEnabled)
+            .apply()
+
+        prefs.edit()
+            .putBoolean(KEY_ALLOW_LIBRARY_CAPTURE, config.allowLibraryCapture)
+            .putBoolean(KEY_ALLOW_CAPTURE_COMPARISONS, config.allowCaptureComparisons)
+            .putBoolean(KEY_ALLOW_CAPTURE_FACTS, config.allowCaptureFacts)
+            .putBoolean(KEY_ASK_BEFORE_LIBRARY_SAVE, config.askBeforeSavingToLibrary)
             .putBoolean(KEY_PRO_BANNER_DISMISSED, config.proBannerDismissed)
             .putString(KEY_PROFILE_DISPLAY_NAME, config.profileDisplayName.trim())
             .putString(KEY_PROFILE_USERNAME, config.profileUsername.trim())
             .putString(KEY_PROFILE_EMAIL, config.profileEmail.trim())
-            .putString(KEY_PROFILE_PHOTO_URI, config.profilePhotoUri.trim())
+            .putString(KEY_PROFILE_PHOTO_URI, com.mimore.app.data.auth.AvatarUtils.normalizePhotoUrl(config.profilePhotoUri).orEmpty())
             .putString(KEY_AUTH_USER_ID, config.authUserId.trim())
             .putString(KEY_AUTH_PROVIDER, config.authProvider.trim())
             .putString(KEY_AUTH_CREATED_AT, config.authCreatedAt.trim())
-            
             .putBoolean(KEY_PRO_WAITLIST_JOINED, config.proWaitlistJoined)
             .putString(KEY_PRO_WAITLIST_STATUS, config.proWaitlistStatus.trim())
             .putString(KEY_PRO_WAITLIST_JOINED_AT, config.proWaitlistJoinedAt.trim())
@@ -594,7 +693,9 @@ class SecurePreferences @Inject constructor(
     }
 
     companion object {
+        private const val DEVICE_PREFS_FILE_NAME = "device_prefs"
         private const val PREFS_FILE_NAME = "mimore_secure_prefs"
+        private const val KEY_DEVICE_MIGRATED_V1 = "device_prefs_migrated_v1"
         private const val KEY_BACKEND_URL = "backend_base_url"
         private const val KEY_CLIENT_TOKEN = "client_access_token"
         private const val KEY_USE_LOCAL_STUB = "use_local_edge_stub"
@@ -650,8 +751,27 @@ class SecurePreferences @Inject constructor(
         private const val KEY_PRO_WAITLIST_STATUS = "pro_waitlist_status"
         private const val KEY_PRO_WAITLIST_JOINED_AT = "pro_waitlist_joined_at"
         private const val KEY_USAGE_OWNER_USER_ID = "usage_owner_user_id"
+        private const val KEY_USAGE_CACHE_PREFIX = "usage_"
+        private const val KEY_USAGE_TIER_PREFIX = "usage_tier_"
         private const val KEY_PROFILE_NAME_PREFIX = "profile_name_uid_"
         private const val KEY_PROFILE_USERNAME_PREFIX = "profile_username_uid_"
         private const val KEY_PROFILE_PHOTO_PREFIX = "profile_photo_uid_"
+
+        private val DEVICE_STRING_KEYS = listOf(
+            KEY_BACKEND_URL, KEY_CLIENT_TOKEN, KEY_SENSITIVE_TAP_LEVEL, KEY_PROTECTED_APP_PACKAGES,
+            KEY_SAF_TREE_URI, KEY_VOICE_PERSONA, KEY_VOICE_LANG_STYLE, KEY_VOICE_PROFILE,
+            KEY_VOICE_PROVIDER, KEY_WAKE_WORD_MODE, KEY_VOICE_MATCH_STRICTNESS, KEY_VOICEPRINT_VECTOR,
+            KEY_THEME_MODE,
+        )
+        private val DEVICE_BOOL_KEYS = listOf(
+            KEY_USE_LOCAL_STUB, KEY_SAVE_VISUAL_TRACE_HTML, KEY_STRICT_LEVEL3_CONFIRM,
+            KEY_CONFIRM_PAYMENTS, KEY_CONFIRM_MESSAGES, KEY_CONFIRM_DELETES, KEY_CONFIRM_PERMISSIONS,
+            KEY_CONFIRM_LOGINS, KEY_CONFIRM_FILE_SHARES, KEY_EARCONS_ENABLED, KEY_CLOUD_TTS_ENABLED,
+            KEY_LIVE_VOICE_ENABLED, KEY_CONTINUOUS_CONVERSATION, KEY_VOICE_V2_DEFAULT_APPLIED,
+            KEY_VOICE_MATCH_ENABLED, KEY_PROXIMITY_POCKET_GUARD, KEY_VOICE_ONBOARDING_DONE,
+            KEY_APP_ONBOARDING_DONE, KEY_NOTIFICATIONS_ENABLED,
+        )
+        private val DEVICE_INT_KEYS = listOf(KEY_MAX_STEPS_CAP)
+        private val DEVICE_FLOAT_KEYS = listOf(KEY_SPEECH_RATE, KEY_WAKE_SENSITIVITY)
     }
 }

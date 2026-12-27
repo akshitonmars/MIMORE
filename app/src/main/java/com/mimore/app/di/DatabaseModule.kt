@@ -96,6 +96,80 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            // Legacy/unowned rows are strictly quarantined under 'local_guest' and never merged into signed-in accounts.
+            db.execSQL("ALTER TABLE `task_logs` ADD COLUMN `owner_uid` TEXT NOT NULL DEFAULT 'local_guest'")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_task_logs_owner_uid_timestampMs` ON `task_logs` (`owner_uid`, `timestampMs`)")
+
+            db.execSQL("ALTER TABLE `library_items` ADD COLUMN `owner_uid` TEXT NOT NULL DEFAULT 'local_guest'")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_library_items_owner_uid_createdAtMs` ON `library_items` (`owner_uid`, `createdAtMs`)")
+
+            db.execSQL("ALTER TABLE `memory_records` ADD COLUMN `owner_uid` TEXT NOT NULL DEFAULT 'local_guest'")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_records_owner_uid_category_scopePackage` ON `memory_records` (`owner_uid`, `category`, `scopePackage`)")
+
+            db.execSQL("ALTER TABLE `vip_rules` ADD COLUMN `owner_uid` TEXT NOT NULL DEFAULT 'local_guest'")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_vip_rules_owner_uid_createdAtMs` ON `vip_rules` (`owner_uid`, `createdAtMs`)")
+
+            // Rebuild macro_records so uniqueness is scoped per (owner_uid, intentSignature, appPackage).
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `macro_records_new` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `owner_uid` TEXT NOT NULL DEFAULT 'local_guest',
+                    `intentSignature` TEXT NOT NULL,
+                    `appPackage` TEXT NOT NULL,
+                    `stepsJson` TEXT NOT NULL,
+                    `successCount` INTEGER NOT NULL,
+                    `lastUsedAtMs` INTEGER NOT NULL,
+                    `createdAtMs` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT INTO `macro_records_new` (`id`, `owner_uid`, `intentSignature`, `appPackage`, `stepsJson`, `successCount`, `lastUsedAtMs`, `createdAtMs`)
+                SELECT `id`, 'local_guest', `intentSignature`, `appPackage`, `stepsJson`, `successCount`, `lastUsedAtMs`, `createdAtMs` FROM `macro_records`
+                """.trimIndent(),
+            )
+            db.execSQL("DROP TABLE `macro_records`")
+            db.execSQL("ALTER TABLE `macro_records_new` RENAME TO `macro_records`")
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_macro_records_owner_uid_intentSignature_appPackage` ON `macro_records` (`owner_uid`, `intentSignature`, `appPackage`)",
+            )
+
+            // Rebuild local_usage_events so uniqueness is scoped per (owner_uid, clientRequestId).
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `local_usage_events_new` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `owner_uid` TEXT NOT NULL DEFAULT 'local_guest',
+                    `clientRequestId` TEXT NOT NULL,
+                    `goalPreview` TEXT NOT NULL,
+                    `localDate` TEXT NOT NULL,
+                    `timezoneId` TEXT NOT NULL,
+                    `status` TEXT NOT NULL,
+                    `stepsUsed` INTEGER NOT NULL,
+                    `maxSteps` INTEGER NOT NULL,
+                    `startedAtMs` INTEGER NOT NULL,
+                    `finishedAtMs` INTEGER
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT INTO `local_usage_events_new` (`id`, `owner_uid`, `clientRequestId`, `goalPreview`, `localDate`, `timezoneId`, `status`, `stepsUsed`, `maxSteps`, `startedAtMs`, `finishedAtMs`)
+                SELECT `id`, 'local_guest', `clientRequestId`, `goalPreview`, `localDate`, `timezoneId`, `status`, `stepsUsed`, `maxSteps`, `startedAtMs`, `finishedAtMs` FROM `local_usage_events`
+                """.trimIndent(),
+            )
+            db.execSQL("DROP TABLE `local_usage_events`")
+            db.execSQL("ALTER TABLE `local_usage_events_new` RENAME TO `local_usage_events`")
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_local_usage_events_owner_uid_clientRequestId` ON `local_usage_events` (`owner_uid`, `clientRequestId`)",
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideMimoreDatabase(
@@ -106,7 +180,7 @@ object DatabaseModule {
             MimoreDatabase::class.java,
             "mimore_database.db",
         )
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
     }

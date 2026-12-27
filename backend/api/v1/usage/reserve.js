@@ -43,13 +43,47 @@ export default async function handler(req, res) {
       return res.status(500).json({ ok: false, error: 'Neon returned an invalid reservation result.' });
     }
 
+    const dailyUsed = Number(result.daily_used ?? result.used ?? 0);
+    const dailyLimit = Number(result.daily_limit ?? result.limit ?? limits.dailyLimit);
+    const hourlyUsed = Number(result.hourly_used ?? 0);
+    const hourlyLimit = Number(result.hourly_limit ?? limits.hourlyLimit);
+    const resetsAt = result.resets_at || result.reset_at || null;
+    const usage = {
+      uid: auth.user.firebaseUid || auth.user.id,
+      serverUserId: auth.user.id,
+      used: dailyUsed,
+      limit: dailyLimit,
+      remaining: Math.max(0, dailyLimit - dailyUsed),
+      hourlyUsed,
+      hourlyLimit,
+      hourlyRemaining: Math.max(0, hourlyLimit - hourlyUsed),
+      maxStepsPerTask: limits.maxStepsPerTask,
+      tier: limits.plan,
+      resets_at: resetsAt,
+      next_eligible_at: result.next_eligible_at || null,
+      limit_reason: result.allowed ? null : (result.reason || 'daily_limit'),
+    };
+
     if (result.allowed === false) {
       const message = result.reason === 'daily_limit'
         ? `You've used all ${limits.dailyLimit} tasks for today. Your allowance resets at midnight.`
         : `${limits.plan === 'pro' ? 'Pro' : 'Free'} plan allows ${limits.hourlyLimit} tasks per rolling hour.`;
-      return res.status(429).json({ ok: false, ...result, message });
+      return res.status(429).json({
+        ok: false,
+        code: 'QUOTA_EXCEEDED',
+        resets_at: resetsAt,
+        ...result,
+        usage,
+        message,
+      });
     }
-    return res.status(200).json({ ok: true, enforcement: 'server_atomic', ...result });
+    return res.status(200).json({
+      ok: true,
+      enforcement: 'server_atomic',
+      resets_at: resetsAt,
+      ...result,
+      usage,
+    });
   } catch {
     return res.status(503).json({ ok: false, error: 'Neon task reservation is temporarily unavailable.' });
   }

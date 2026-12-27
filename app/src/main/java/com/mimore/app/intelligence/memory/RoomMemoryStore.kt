@@ -1,5 +1,6 @@
 package com.mimore.app.intelligence.memory
 
+import com.mimore.app.data.auth.SessionManager
 import com.mimore.app.data.db.MemoryApprovalStatus
 import com.mimore.app.data.db.MemoryCategory
 import com.mimore.app.data.db.MemoryDao
@@ -8,35 +9,51 @@ import com.mimore.app.data.db.MemorySource
 import com.mimore.app.data.db.estimatedSizeBytes
 import com.mimore.app.data.usage.UsageManager
 import com.mimore.app.perception.PiiRedactor
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Selective Room-backed memory repository enforcing PII redaction,
+ * Selective Room-backed memory repository enforcing owner_uid isolation, PII redaction,
  * sensitive-data approval gates, deduplication/reinforcement, and confidence decay.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class RoomMemoryStore @Inject constructor(
     private val memoryDao: MemoryDao,
     private val piiRedactor: PiiRedactor,
     private val usageManager: UsageManager,
+    private val sessionManager: SessionManager,
 ) : MemoryStore {
 
-    override fun observeManageable(): Flow<List<MemoryRecordEntity>> = memoryDao.observeAllManageable()
+    override fun observeManageable(): Flow<List<MemoryRecordEntity>> =
+        sessionManager.activeUidFlow.flatMapLatest { uid ->
+            if (uid.isBlank()) flowOf(emptyList()) else memoryDao.observeAllManageable(uid)
+        }
 
-    override fun observePendingApprovals(): Flow<List<MemoryRecordEntity>> = memoryDao.observePendingApprovals()
+    override fun observePendingApprovals(): Flow<List<MemoryRecordEntity>> =
+        sessionManager.activeUidFlow.flatMapLatest { uid ->
+            if (uid.isBlank()) flowOf(emptyList()) else memoryDao.observePendingApprovals(uid)
+        }
 
-    override suspend fun getActiveApproved(nowMs: Long): List<MemoryRecordEntity> =
-        memoryDao.getActiveApproved(nowMs)
+    override suspend fun getActiveApproved(nowMs: Long): List<MemoryRecordEntity> {
+        val ownerUid = sessionManager.currentUid ?: return emptyList()
+        return memoryDao.getActiveApproved(ownerUid, nowMs)
+    }
 
-    override suspend fun findByCategoryAndScope(category: MemoryCategory, scopePackage: String): List<MemoryRecordEntity> =
-        memoryDao.findByCategoryAndScope(category.wireValue, scopePackage)
+    override suspend fun findByCategoryAndScope(category: MemoryCategory, scopePackage: String): List<MemoryRecordEntity> {
+        val ownerUid = sessionManager.currentUid ?: return emptyList()
+        return memoryDao.findByCategoryAndScope(ownerUid, category.wireValue, scopePackage)
+    }
 
     override suspend fun proposeOrReinforce(proposal: MemoryProposal, nowMs: Long): Long? {
+        val ownerUid = sessionManager.currentUid ?: return null
         val cleanTitle = piiRedactor.redactText(proposal.title.trim())
         val cleanContent = piiRedactor.redactText(proposal.content.trim())
         val cleanJson = piiRedactor.redactText(proposal.structuredPayloadJson.trim())
@@ -50,7 +67,7 @@ class RoomMemoryStore @Inject constructor(
         val needsApproval = proposal.requiresUserApproval || sensitive
         val scope = proposal.scopePackage.trim().ifEmpty { "*" }
 
-        val existing = memoryDao.findByCategoryAndScope(proposal.category.wireValue, scope)
+        val existing = memoryDao.findByCategoryAndScope(ownerUid, proposal.category.wireValue, scope)
             .firstOrNull {
                 it.title.equals(cleanTitle, ignoreCase = true) ||
                     (proposal.category == MemoryCategory.WORKFLOW && tokenOverlap(it.title, cleanTitle) >= 0.72f)
@@ -75,6 +92,7 @@ class RoomMemoryStore @Inject constructor(
 
         val approval = if (needsApproval) MemoryApprovalStatus.PENDING_APPROVAL else MemoryApprovalStatus.APPROVED
         val entity = MemoryRecordEntity(
+            ownerUid = ownerUid,
             category = proposal.category.wireValue,
             scopePackage = scope,
             title = cleanTitle.take(80),
@@ -93,7 +111,7 @@ class RoomMemoryStore @Inject constructor(
             approvalStatus = approval.wireValue,
             isSensitive = sensitive,
         )
-        val currentUsedBytes = memoryDao.observeAllManageable().first().sumOf { it.estimatedSizeBytes() }
+        val currentUsedBytes = memoryDao.observeAllManageable(ownerUid).first().sumOf { it.estimatedSizeBytes() }
         val limitBytes = usageManager.currentMemoryLimitBytes()
         if (currentUsedBytes + entity.estimatedSizeBytes() > limitBytes) {
             return null
@@ -102,7 +120,8 @@ class RoomMemoryStore @Inject constructor(
     }
 
     override suspend fun approveMemory(id: Long, nowMs: Long) {
-        val current = memoryDao.getById(id) ?: return
+        val ownerUid = sessionManager.currentUid ?: return
+        val current = memoryDao.getById(ownerUid, id) ?: return
         memoryDao.update(
             current.copy(
                 userApproved = true,
@@ -114,7 +133,8 @@ class RoomMemoryStore @Inject constructor(
     }
 
     override suspend fun rejectMemory(id: Long) {
-        val current = memoryDao.getById(id) ?: return
+        val ownerUid = sessionManager.currentUid ?: return
+        val current = memoryDao.getById(ownerUid, id) ?: return
         memoryDao.update(
             current.copy(
                 userApproved = false,
@@ -124,7 +144,8 @@ class RoomMemoryStore @Inject constructor(
     }
 
     override suspend fun updateMemoryContent(id: Long, newTitle: String, newContent: String, nowMs: Long) {
-        val current = memoryDao.getById(id) ?: return
+        val ownerUid = sessionManager.currentUid ?: return
+        val current = memoryDao.getById(ownerUid, id) ?: return
         val cleanTitle = piiRedactor.redactText(newTitle.trim())
         val cleanContent = piiRedactor.redactText(newContent.trim())
         if (cleanTitle.isBlank() || cleanContent.isBlank()) return
@@ -143,12 +164,14 @@ class RoomMemoryStore @Inject constructor(
     }
 
     override suspend fun deleteMemory(id: Long) {
-        memoryDao.deleteById(id)
+        val ownerUid = sessionManager.currentUid ?: return
+        memoryDao.deleteById(ownerUid, id)
     }
 
     override suspend fun markUsedAndVerified(ids: List<Long>, verified: Boolean, nowMs: Long) {
+        val ownerUid = sessionManager.currentUid ?: return
         for (id in ids) {
-            val current = memoryDao.getById(id) ?: continue
+            val current = memoryDao.getById(ownerUid, id) ?: continue
             val updated = if (verified) {
                 current.copy(
                     usageCount = current.usageCount + 1,
@@ -175,7 +198,10 @@ class RoomMemoryStore @Inject constructor(
         }
     }
 
-    override suspend fun purgeExpired(nowMs: Long): Int = memoryDao.purgeExpiredAndRejected(nowMs)
+    override suspend fun purgeExpired(nowMs: Long): Int {
+        val ownerUid = sessionManager.currentUid ?: return 0
+        return memoryDao.purgeExpiredAndRejected(ownerUid, nowMs)
+    }
 
     companion object {
         private const val THREE_DAYS_MS = 3L * 24 * 60 * 60 * 1000L

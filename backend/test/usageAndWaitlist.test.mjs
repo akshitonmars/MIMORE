@@ -4,10 +4,13 @@ import {
   FREE_PLAN_LIMITS,
   PRO_PLAN_LIMITS,
   ROLLING_HOUR_MS,
+  buildDailyHistory,
   checkReservationAllowed,
   computeNextLocalMidnightMs,
   evaluateUsageSnapshot,
   formatLocalDate,
+  sanitizeAvatarUrl,
+  toFlatUsageSummary,
 } from '../api/v1/_lib/usagePolicy.js';
 import { extractBearerToken, firebaseUidToUuid, getNeonConfig, verifyNeonUser } from '../api/v1/_lib/neon.js';
 
@@ -97,4 +100,41 @@ test('Firebase UIDs map to stable UUID database identities', () => {
   assert.equal(first, firebaseUidToUuid('firebase-user-123'));
   assert.notEqual(first, firebaseUidToUuid('firebase-user-456'));
   assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test('toFlatUsageSummary exposes canonical server-authoritative fields', () => {
+  const nowMs = Date.parse('2026-12-19T12:00:00.000Z');
+  const snapshot = evaluateUsageSnapshot({
+    events: [{ startedMs: nowMs - 60_000, local_date: '2026-12-19', status: 'completed', steps_used: 4 }],
+    nowMs,
+    timeZone: 'UTC',
+  });
+  const flat = toFlatUsageSummary({ uid: 'fb-uid-1', serverUserId: 'uuid-1', snapshot });
+  assert.equal(flat.uid, 'fb-uid-1');
+  assert.equal(flat.used, 1);
+  assert.equal(flat.limit, 10);
+  assert.equal(flat.remaining, 9);
+  assert.equal(flat.tier, 'free');
+  assert.ok(flat.resets_at);
+  const hist = buildDailyHistory([
+    { local_date: '2026-12-19', status: 'completed', steps_used: 4 },
+    { local_date: '2026-12-19', status: 'failed', steps_used: 2 },
+  ], 'UTC');
+  assert.equal(hist[0].tasks, 2);
+  assert.equal(hist[0].completed, 1);
+  assert.equal(hist[0].failed, 1);
+  assert.equal(hist[0].steps, 6);
+});
+
+test('sanitizeAvatarUrl rejects blanks, literal null, and non-http schemes', () => {
+  assert.equal(sanitizeAvatarUrl(''), null);
+  assert.equal(sanitizeAvatarUrl('   '), null);
+  assert.equal(sanitizeAvatarUrl('null'), null);
+  assert.equal(sanitizeAvatarUrl('undefined'), null);
+  assert.equal(sanitizeAvatarUrl('javascript:alert(1)'), null);
+  assert.equal(sanitizeAvatarUrl('content://local/pic.png'), null);
+  assert.equal(
+    sanitizeAvatarUrl(' https://lh3.googleusercontent.com/a/avatar123 '),
+    'https://lh3.googleusercontent.com/a/avatar123',
+  );
 });

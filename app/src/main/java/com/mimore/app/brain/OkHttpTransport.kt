@@ -1,18 +1,96 @@
 package com.mimore.app.brain
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.net.URI
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/**
+ * Provides Bearer token resolution, one-shot refresh on HTTP 401, and terminal session-expired callback.
+ * Attached strictly to requests matching the configured Mimore backend host.
+ */
+interface BackendAuthInterceptorDelegate {
+    fun backendHost(): String?
+    suspend fun getAccessToken(forceRefresh: Boolean): String?
+    suspend fun onSessionExpired()
+}
+
+private class BackendAuthRefreshInterceptor : Interceptor {
+    private val refreshMutex = Mutex()
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val original = chain.request()
+        val delegate = OkHttpTransport.authDelegate ?: return chain.proceed(original)
+        val targetHost = delegate.backendHost()?.trim()?.lowercase().orEmpty()
+        if (targetHost.isEmpty() || !original.url.host.equals(targetHost, ignoreCase = true)) {
+            return chain.proceed(original)
+        }
+        if (original.header(HEADER_SKIP_AUTH) == "1") {
+            val cleaned = original.newBuilder().removeHeader(HEADER_SKIP_AUTH).build()
+            return chain.proceed(cleaned)
+        }
+
+        val currentAuthHeader = original.header("Authorization")
+        val initialToken = if (currentAuthHeader.isNullOrBlank()) {
+            runBlocking { delegate.getAccessToken(forceRefresh = false) }
+        } else {
+            currentAuthHeader.removePrefix("Bearer ").removePrefix("bearer ").trim()
+        }
+
+        val requestToSend = if (!initialToken.isNullOrBlank() && currentAuthHeader.isNullOrBlank()) {
+            original.newBuilder().header("Authorization", "Bearer $initialToken").build()
+        } else {
+            original
+        }
+
+        val response = chain.proceed(requestToSend)
+        if (response.code != 401 || initialToken.isNullOrBlank() || original.header(HEADER_AUTH_RETRIED) == "1") {
+            return response
+        }
+
+        // Only retry once on 401 after forcing a fresh token.
+        val refreshedToken = runBlocking {
+            refreshMutex.withLock {
+                delegate.getAccessToken(forceRefresh = true)
+            }
+        }
+        if (refreshedToken.isNullOrBlank()) {
+            // Do not close response here so callers can safely read the 401 body.
+            return response
+        }
+
+        response.close()
+        val retried = requestToSend.newBuilder()
+            .header("Authorization", "Bearer $refreshedToken")
+            .header(HEADER_AUTH_RETRIED, "1")
+            .build()
+        val retryResponse = chain.proceed(retried)
+        if (retryResponse.code == 401) {
+            runBlocking { delegate.onSessionExpired() }
+        }
+        return retryResponse
+    }
+
+    companion object {
+        const val HEADER_AUTH_RETRIED = "X-Mimore-Auth-Retried"
+        const val HEADER_SKIP_AUTH = "X-Mimore-Skip-Auth"
+    }
+}
 
 @Singleton
 class OkHttpTransport @Inject constructor() : HttpTransport {
@@ -193,6 +271,13 @@ class OkHttpTransport @Inject constructor() : HttpTransport {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val SHARED_POOL = ConnectionPool(5, 5, TimeUnit.MINUTES)
 
+        @Volatile
+        var authDelegate: BackendAuthInterceptorDelegate? = null
+
+        fun extractHost(baseUrl: String): String? = runCatching {
+            URI(baseUrl.trim()).host?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+
         val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectionPool(SHARED_POOL)
@@ -201,6 +286,7 @@ class OkHttpTransport @Inject constructor() : HttpTransport {
                 .writeTimeout(20, TimeUnit.SECONDS)
                 .callTimeout(35, TimeUnit.SECONDS)
                 .pingInterval(15, TimeUnit.SECONDS)
+                .addInterceptor(BackendAuthRefreshInterceptor())
                 .build()
         }
     }

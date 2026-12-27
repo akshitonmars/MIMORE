@@ -55,11 +55,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mimore.app.data.auth.UserSession
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.prefs.VoiceProfile
 import com.mimore.app.ui.MimorePermissionsSnapshot
 import com.mimore.app.ui.OemRestrictedHint
-import com.mimore.app.ui.components.MimoreAvatar
+import com.mimore.app.ui.components.UserAvatar
 import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreGroupDivider
 import com.mimore.app.ui.components.MimorePaperBackdrop
@@ -82,6 +83,7 @@ private const val TOTAL_ONBOARDING_STEPS = 6
 @Composable
 fun AppOnboardingScreen(
     preferences: AppPreferencesState,
+    currentUser: UserSession? = null,
     authState: AuthUiState,
     permissions: MimorePermissionsSnapshot,
     oemHint: OemRestrictedHint,
@@ -292,9 +294,9 @@ fun AppOnboardingScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                MimoreAvatar(
-                                    displayName = profileName.ifBlank { preferences.effectiveDisplayName },
-                                    photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
+                                UserAvatar(
+                                    user = currentUser,
+                                    displayNameOverride = profileName.ifBlank { currentUser?.effectiveDisplayName },
                                     size = 64.dp,
                                     onClick = {
                                         photoPicker.launch(

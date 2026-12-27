@@ -1,6 +1,11 @@
 import { verifyClientAuth } from './_lib/auth.js';
 import { executeWithOrchestration } from './_lib/providerRouter.js';
-import { limitsForPlan } from './_lib/usagePolicy.js';
+import {
+  evaluateUsageSnapshot,
+  limitsForPlan,
+  normalizeTimezone,
+  toFlatUsageSummary,
+} from './_lib/usagePolicy.js';
 import { extractBearerToken, getNeonSql, verifyNeonUser } from './_lib/neon.js';
 
 export default async function handler(req, res) {
@@ -12,30 +17,64 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Missing required fields: goal and prunedScreenText' });
   }
 
-  // Resolve the account's plan for every step so a client cannot raise its own cap.
+  // Resolve the account's plan and authoritative usage strictly from verified token.
   const hasBearer = Boolean(extractBearerToken(req));
   const enforceAuth = String(process.env.MIMORE_ENFORCE_AUTH || '').toLowerCase() === 'true';
+  const tz = normalizeTimezone(req.headers['x-mimore-timezone'] || payload.timezone);
   let plan = 'free';
+  let usageSummary = null;
+  let usageSnapshot = null;
+  const requestedStep = Number(payload.step || 0);
+
   if (hasBearer || enforceAuth) {
     const auth = await verifyNeonUser(req);
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     try {
       const sql = getNeonSql();
-      const [profile] = await sql`
-        SELECT plan FROM public.profiles WHERE id = ${auth.user.id}::uuid LIMIT 1
-      `;
-      plan = profile?.plan === 'pro' ? 'pro' : 'free';
+      const since = new Date(Date.now() - 32 * 24 * 60 * 60 * 1000).toISOString();
+      const [profileRows, events] = await Promise.all([
+        sql`SELECT plan FROM public.profiles WHERE id = ${auth.user.id}::uuid LIMIT 1`,
+        sql`
+          SELECT id, client_request_id, local_date, timezone, status, steps_used, max_steps, started_at, finished_at
+          FROM public.task_usage_events
+          WHERE user_id = ${auth.user.id}::uuid
+            AND started_at >= ${since}::timestamptz
+          ORDER BY started_at DESC
+          LIMIT 500
+        `,
+      ]);
+      plan = profileRows?.[0]?.plan === 'pro' ? 'pro' : 'free';
+      const limits = limitsForPlan(plan);
+      usageSnapshot = evaluateUsageSnapshot({ events, nowMs: Date.now(), timeZone: tz, limits });
+      usageSummary = toFlatUsageSummary({
+        uid: auth.user.firebaseUid || auth.user.id,
+        serverUserId: auth.user.id,
+        snapshot: usageSnapshot,
+      });
+
+      // Enforce daily quota server-side even if a client skips /v1/usage/reserve.
+      // Allow active reserved runs (status === 'running') to complete their remaining steps.
+      const hasRunningTask = events.some((ev) => ev.status === 'running');
+      if (usageSnapshot.dailyUsed > limits.dailyLimit || (usageSnapshot.dailyUsed >= limits.dailyLimit && !hasRunningTask)) {
+        return res.status(429).json({
+          ok: false,
+          code: 'QUOTA_EXCEEDED',
+          error: `You've used all ${limits.dailyLimit} tasks for today. Your allowance resets at midnight.`,
+          resets_at: usageSnapshot.dailyResetAt,
+          usage: usageSummary,
+        });
+      }
     } catch {
-      return res.status(503).json({ error: 'Unable to verify your Mimore plan.' });
+      return res.status(503).json({ error: 'Unable to verify your Mimore plan and usage.' });
     }
   }
 
   const limits = limitsForPlan(plan);
-  const requestedStep = Number(payload.step || 0);
   if (Number.isFinite(requestedStep) && requestedStep > limits.maxStepsPerTask) {
     return res.status(403).json({
       error: `${limits.plan === 'pro' ? 'Pro' : 'Free'} plan supports up to ${limits.maxStepsPerTask} AI steps per task.`,
       code: 'step_limit_exceeded',
+      ...(usageSummary ? { usage: usageSummary } : {}),
     });
   }
   const requestedMaxSteps = Number(payload.maxSteps || limits.maxStepsPerTask);
@@ -53,9 +92,15 @@ export default async function handler(req, res) {
     loop_guard_trigger: Boolean(payload.isLoopRecovery),
     ok: outcome.ok,
   }));
-  if (outcome.ok) return res.status(outcome.statusCode).json(outcome.body);
+  if (outcome.ok) {
+    return res.status(outcome.statusCode).json({
+      ...outcome.body,
+      ...(usageSummary ? { usage: usageSummary, usageSnapshot } : {}),
+    });
+  }
   return res.status(outcome.statusCode).json({
     error: outcome.error,
     attempts: outcome.attempts,
+    ...(usageSummary ? { usage: usageSummary } : {}),
   });
 }

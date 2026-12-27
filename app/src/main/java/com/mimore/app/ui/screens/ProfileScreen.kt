@@ -51,9 +51,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mimore.app.data.auth.AvatarUtils
+import com.mimore.app.data.auth.UserSession
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.usage.UsageSnapshot
-import com.mimore.app.ui.components.MimoreAvatar
+import com.mimore.app.ui.components.UserAvatar
 import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreConfirmDialog
 import com.mimore.app.ui.components.MimoreErrorBanner
@@ -74,8 +76,10 @@ import com.mimore.app.ui.viewmodel.AuthUiState
 @Composable
 fun ProfileScreen(
     preferences: AppPreferencesState,
+    currentUser: UserSession? = null,
     authState: AuthUiState,
     usageSnapshot: UsageSnapshot,
+    usageLoading: Boolean = false,
     onBack: () -> Unit,
     onOpenAuth: () -> Unit,
     onOpenUsage: () -> Unit,
@@ -90,19 +94,24 @@ fun ProfileScreen(
     val p = MimoreTheme.palette
     val context = LocalContext.current
 
-    var draftName by remember(preferences.profileDisplayName) {
-        mutableStateOf(preferences.profileDisplayName)
+    val activeName = currentUser?.displayName.orEmpty()
+    val activeUsername = currentUser?.username.orEmpty()
+    val activeEmail = currentUser?.email.orEmpty()
+    val isSignedIn = currentUser != null
+
+    var draftName by remember(currentUser?.uid, activeName) {
+        mutableStateOf(activeName)
     }
-    var draftUsername by remember(preferences.profileUsername) {
-        mutableStateOf(preferences.profileUsername)
+    var draftUsername by remember(currentUser?.uid, activeUsername) {
+        mutableStateOf(activeUsername)
     }
     var showSavedFeedback by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val isDirty = draftName.trim() != preferences.profileDisplayName.trim() ||
-        draftUsername.trim() != preferences.profileUsername.trim()
-    val hasPhoto = preferences.profilePhotoUri.isNotBlank()
+    val isDirty = draftName.trim() != activeName.trim() ||
+        draftUsername.trim() != activeUsername.trim()
+    val hasPhoto = AvatarUtils.normalizePhotoUrl(currentUser?.photoUrl) != null
     val isPro = usageSnapshot.plan.equals("pro", ignoreCase = true)
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -125,8 +134,8 @@ fun ProfileScreen(
     }
 
     val performReset = {
-        draftName = preferences.profileDisplayName
-        draftUsername = preferences.profileUsername
+        draftName = activeName
+        draftUsername = activeUsername
         showSavedFeedback = false
     }
 
@@ -146,7 +155,7 @@ fun ProfileScreen(
     if (showDeleteConfirm) {
         MimoreConfirmDialog(
             title = "Delete account?",
-            message = if (preferences.isSignedIn) {
+            message = if (isSignedIn) {
                 "Permanently deletes your account, profile, usage history, and waitlist spot. This cannot be undone."
             } else {
                 "You're not signed into an online account. Sign in first to delete one."
@@ -155,7 +164,7 @@ fun ProfileScreen(
             dangerous = true,
             onConfirm = {
                 showDeleteConfirm = false
-                if (preferences.isSignedIn) onDeleteAccount()
+                if (isSignedIn) onDeleteAccount()
             },
             onDismiss = { showDeleteConfirm = false },
         )
@@ -277,9 +286,9 @@ fun ProfileScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    MimoreAvatar(
-                        displayName = draftName.ifBlank { preferences.effectiveDisplayName },
-                        photoUriOrUrl = preferences.profilePhotoUri.ifBlank { null },
+                    UserAvatar(
+                        user = currentUser,
+                        displayNameOverride = draftName.ifBlank { activeName },
                         size = 84.dp,
                         onClick = {
                             photoPicker.launch(
@@ -363,8 +372,8 @@ fun ProfileScreen(
                     }
 
                     MimoreStatusBadge(
-                        label = if (preferences.isSignedIn) "Signed in" else "Local profile",
-                        tone = if (preferences.isSignedIn) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.ACCENT,
+                        label = if (isSignedIn) "Signed in" else "Signed out",
+                        tone = if (isSignedIn) MimoreBadgeTone.SUCCESS else MimoreBadgeTone.ACCENT,
                     )
                 }
             }
@@ -430,7 +439,7 @@ fun ProfileScreen(
                         placeholder = "Optional handle",
                     )
 
-                    if (preferences.profileEmail.isNotBlank() || !preferences.isSignedIn) {
+                    if (activeEmail.isNotBlank() || !isSignedIn) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = p.background,
@@ -451,7 +460,7 @@ fun ProfileScreen(
                                     color = p.secondaryText,
                                 )
                                 Text(
-                                    text = preferences.profileEmail.ifBlank { "Not linked" },
+                                    text = activeEmail.ifBlank { "Not linked" },
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
                                     color = p.primaryText,
@@ -572,12 +581,16 @@ fun ProfileScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "${usageSnapshot.dailyUsed} / ${usageSnapshot.dailyLimit} tasks today",
+                                text = when {
+                                    usageLoading && !usageSnapshot.syncedWithServer -> "Loading usage…"
+                                    usageSnapshot.syncedWithServer -> "${usageSnapshot.dailyUsed} / ${usageSnapshot.dailyLimit} tasks today"
+                                    else -> "Usage unavailable"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = p.primaryText,
                             )
                             Text(
-                                text = "${usageSnapshot.dailyRemaining} left",
+                                text = if (usageSnapshot.syncedWithServer) "${usageSnapshot.dailyRemaining} left" else "—",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = p.secondaryText,
                             )

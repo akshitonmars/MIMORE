@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.BuildConfig
 import com.mimore.app.brain.RunTelemetrySummary
+import com.mimore.app.data.auth.UserSession
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.prefs.SensitiveTapLevel
 import com.mimore.app.data.prefs.VoiceLanguageStyle
@@ -78,7 +79,7 @@ import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.data.usage.UsageSnapshot
 import com.mimore.app.ui.MimorePermissionsSnapshot
 import com.mimore.app.ui.components.ChevronRightIcon
-import com.mimore.app.ui.components.MimoreAvatar
+import com.mimore.app.ui.components.UserAvatar
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimoreConfirmDialog
 import com.mimore.app.ui.components.MimorePlusIcon
@@ -97,9 +98,11 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     preferences: AppPreferencesState,
+    currentUser: UserSession? = null,
     backendHealth: BackendHealthUi,
     permissions: MimorePermissionsSnapshot,
     usageSnapshot: UsageSnapshot,
+    usageLoading: Boolean = false,
     memoryStorage: MemoryStorageStats = MemoryStorageStats(),
     onBack: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
@@ -458,13 +461,13 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        MimoreAvatar(preferences.effectiveDisplayName, preferences.profilePhotoUri, 50.dp)
+                        UserAvatar(user = currentUser, size = 50.dp)
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = preferences.effectiveDisplayName,
+                                text = currentUser?.effectiveDisplayName ?: "Signed out",
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = p.primaryText,
@@ -472,11 +475,8 @@ fun SettingsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = if (preferences.isSignedIn && preferences.profileEmail.isNotBlank()) {
-                                    preferences.profileEmail
-                                } else {
-                                    "Local profile · Tap to personalize"
-                                },
+                                text = currentUser?.email?.takeIf { it.isNotBlank() }
+                                    ?: "Tap to sign in",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = p.secondaryText,
                                 maxLines = 1,
@@ -527,7 +527,11 @@ fun SettingsScreen(
                                     color = p.secondaryText,
                                 )
                                 Text(
-                                    text = "${usageSnapshot.dailyUsed} / ${usageSnapshot.dailyLimit}",
+                                    text = when {
+                                        usageLoading && !usageSnapshot.syncedWithServer -> "…"
+                                        usageSnapshot.syncedWithServer -> "${usageSnapshot.dailyUsed} / ${usageSnapshot.dailyLimit}"
+                                        else -> "—"
+                                    },
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (dailyRatio >= 0.85f) p.warning else p.primaryText,
                                 )
