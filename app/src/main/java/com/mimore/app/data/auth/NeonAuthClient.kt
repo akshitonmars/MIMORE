@@ -2,9 +2,11 @@ package com.mimore.app.data.auth
 
 import android.content.Context
 import android.net.Uri
+import android.widget.Toast
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.UserProfileChangeRequest
+import com.mimore.app.BuildConfig
 import com.mimore.app.brain.BackendAuthInterceptorDelegate
 import com.mimore.app.brain.OkHttpTransport
 import com.mimore.app.data.prefs.SecurePreferences
@@ -144,9 +146,25 @@ class NeonAuthClient @Inject constructor(
                         UserProfileChangeRequest.Builder().setDisplayName(displayName.trim()).build(),
                     ).await()
                 }
-                user.sendEmailVerification().await()
+                val baseUrl = securePreferences.currentConfig().backendBaseUrl.trim().trimEnd('/')
+                val verifyEndpoint = if (baseUrl.isNotEmpty()) "$baseUrl/api/send-verify" else MimoreAuthMailer.DEFAULT_ENDPOINT
+                val mailResult = MimoreAuthMailer.sendVerificationEmail(
+                    user = user,
+                    fallbackToFirebase = true,
+                    endpoint = verifyEndpoint,
+                )
+                if (BuildConfig.DEBUG) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, mailResult.debugMessage, Toast.LENGTH_LONG).show()
+                    }
+                }
                 firebaseAuth.signOut()
                 securePreferences.clearAuthSession()
+                if (!mailResult.success) {
+                    return@withContext Result.failure(
+                        IllegalStateException(mailResult.debugMessage.ifBlank { "Verification email failed." }),
+                    )
+                }
                 Result.success(null)
             } catch (error: Exception) {
                 firebaseAuth.signOut()
