@@ -3,6 +3,9 @@
   "functions": {
     "api/v1/**/*.js": {
       "maxDuration": 30
+    },
+    "api/send-verify.js": {
+      "maxDuration": 30
     }
   },
   "rewrites": [
