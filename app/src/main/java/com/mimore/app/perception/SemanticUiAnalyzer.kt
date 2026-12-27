@@ -129,6 +129,8 @@ class SemanticUiAnalyzer @Inject constructor() {
         packageName: String,
         nodes: List<PrunedUiNode>,
         isLoading: Boolean,
+        keyboardOpen: Boolean = false,
+        screenHeightPx: Int = 2400,
     ): ScreenSemanticsAssessment {
         if (isLoading) {
             return ScreenSemanticsAssessment(
@@ -147,18 +149,57 @@ class SemanticUiAnalyzer @Inject constructor() {
             listOfNotNull(it.text, it.desc, it.resId).joinToString(" ")
         }.lowercase()
 
+        val clickableCount = nodes.count { it.clickable && it.enabled }
+        val hasSearchBarChrome = (allText.contains("back") || allText.contains("navigate up")) &&
+            (allText.contains("clear") || roles.contains(UiSemanticRole.SEARCH_INPUT) || roles.contains(UiSemanticRole.SEARCH_TRIGGER))
+        val hasTopEditableSearch = nodes.any { node ->
+            (node.editable || node.semanticRole == UiSemanticRole.SEARCH_INPUT.wireValue) &&
+                parseBoundsCenterY(node.bounds) < (screenHeightPx * 0.25f)
+        }
+        // When soft keyboard is open and an editable search input sits near the top (y < 25%),
+        // always classify as search_input (never cart_review due to promo cards below).
+        if (keyboardOpen && hasTopEditableSearch) {
+            return ScreenSemanticsAssessment(
+                navigationState = ScreenNavigationState.SEARCH_INPUT,
+                dialogKind = ScreenDialogKind.NONE,
+                semanticSummary = "nav=search_input,roles=[search_input]",
+            )
+        }
+        // Sparse post-search loading screen (Back + Clear + query text, <= 4 clickables, no list items yet).
+        if (clickableCount <= 4 && hasSearchBarChrome &&
+            nodes.count { it.semanticRole == UiSemanticRole.LIST_ITEM.wireValue } <= 1 &&
+            !roles.contains(UiSemanticRole.CONFIRMATION_CTA)
+        ) {
+            return ScreenSemanticsAssessment(
+                navigationState = ScreenNavigationState.LOADING,
+                dialogKind = ScreenDialogKind.NONE,
+                semanticSummary = "loading_state",
+            )
+        }
+
         val hasAllowDeny = (allText.contains("allow") && (allText.contains("deny") || allText.contains("don't allow") || allText.contains("while using"))) ||
             pkgLower.contains("permissioncontroller")
+        val hasModalButtons = MODAL_EXPLICIT_BUTTONS.any { btn ->
+            nodes.any { node ->
+                node.clickable && node.enabled &&
+                    (node.text?.trim()?.equals(btn, true) == true || node.desc?.trim()?.equals(btn, true) == true)
+            }
+        }
+        val isSystemOrDialogPkg = pkgLower.contains("permissioncontroller") || pkgLower.contains("systemui")
         val hasConfirmAction = roles.contains(UiSemanticRole.CONFIRMATION_CTA) || roles.contains(UiSemanticRole.CHECKOUT_CTA)
         val hasDismiss = roles.contains(UiSemanticRole.DIALOG_DISMISS)
-        val looksModalDialog = hasAllowDeny || (hasConfirmAction && hasDismiss) ||
-            (nodes.size <= 14 && (containsAny(allText, DIALOG_WORDS) || pkgLower.contains("systemui")))
+        val looksModalDialog = !hasSearchBarChrome && (
+            hasAllowDeny ||
+                isSystemOrDialogPkg ||
+                (hasConfirmAction && hasDismiss) ||
+                (nodes.size <= 14 && hasModalButtons)
+            )
 
         val dialogKind = when {
             hasAllowDeny -> ScreenDialogKind.PERMISSION
-            hasDismiss && containsAny(allText, PROMO_WORDS) -> ScreenDialogKind.PROMO_NUDGE
+            !hasSearchBarChrome && hasDismiss && containsAny(allText, PROMO_WORDS) -> ScreenDialogKind.PROMO_NUDGE
             looksModalDialog && hasConfirmAction -> ScreenDialogKind.CONFIRMATION
-            looksModalDialog && (containsAny(allText, DIALOG_WORDS) || hasDismiss) -> ScreenDialogKind.INFORMATIONAL
+            looksModalDialog && hasModalButtons -> ScreenDialogKind.INFORMATIONAL
             else -> ScreenDialogKind.NONE
         }
 
@@ -245,6 +286,15 @@ class SemanticUiAnalyzer @Inject constructor() {
         private val BACK_CLOSE_KEYWORDS = listOf("navigate up", "close", "go back", "ic_back", "btn_close")
         private val CONFIRM_KEYWORDS = listOf("allow", "confirm", "continue", "agree", "accept", "ok", "grant", "yes", "while using the app")
         private val DIALOG_WORDS = listOf("allow", "confirm", "are you sure", "delete", "permission", "alert", "ok", "cancel")
+        private val MODAL_EXPLICIT_BUTTONS = listOf("allow", "deny", "don't allow", "ok", "got it", "not now", "dismiss", "maybe later", "no thanks")
         private val PROMO_WORDS = listOf("offer", "discount", "subscribe", "upgrade", "rate us", "later", "skip", "not now")
+
+        private fun parseBoundsCenterY(bounds: String): Float {
+            val parts = bounds.trim('[', ']').split(',')
+            if (parts.size != 4) return 1200f
+            val top = parts[1].toFloatOrNull() ?: return 1200f
+            val bottom = parts[3].toFloatOrNull() ?: return 1200f
+            return (top + bottom) / 2f
+        }
     }
 }

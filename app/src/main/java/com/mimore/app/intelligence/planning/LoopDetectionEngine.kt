@@ -19,6 +19,7 @@ class LoopDetectionEngine {
     private val submittedSearchesByPkg = HashMap<String, MutableSet<String>>()
     private val recentHashes = ArrayDeque<String>()
     private val actionsTriedPerHash = HashMap<String, MutableSet<String>>()
+    private val forcedRecoveryTargetsByHash = HashMap<String, MutableSet<String>>()
 
     fun recordObservedScreen(screen: PrunedScreen) {
         recentHashes.addLast(screen.screenHash)
@@ -56,21 +57,31 @@ class LoopDetectionEngine {
     fun findBestResultMatch(screen: PrunedScreen, queryOrGoal: String): PrunedUiNode? {
         val tokens = meaningfulQueryTokens(queryOrGoal)
         if (tokens.isEmpty()) return null
+        val headerCutoffY = screen.screenHeightPx * HEADER_CHROME_RATIO
+        val requiredHits = if (tokens.size >= 2) 2 else 1
         return screen.nodes
             .asSequence()
             .filter { node ->
-                node.enabled &&
-                    node.clickable &&
-                    node.semanticRole != UiSemanticRole.SEARCH_INPUT.wireValue &&
-                    node.semanticRole != UiSemanticRole.SEARCH_TRIGGER.wireValue &&
-                    node.semanticRole != UiSemanticRole.FILTER_SORT_CONTROL.wireValue &&
-                    node.semanticRole != UiSemanticRole.BACK_OR_CLOSE.wireValue &&
-                    node.semanticRole != UiSemanticRole.NAV_TAB.wireValue
+                if (!node.enabled || !node.clickable) return@filter false
+                if (node.semanticRole == UiSemanticRole.SEARCH_INPUT.wireValue ||
+                    node.semanticRole == UiSemanticRole.SEARCH_TRIGGER.wireValue ||
+                    node.semanticRole == UiSemanticRole.LOCATION_SELECTOR.wireValue ||
+                    node.semanticRole == UiSemanticRole.FILTER_SORT_CONTROL.wireValue ||
+                    node.semanticRole == UiSemanticRole.BACK_OR_CLOSE.wireValue ||
+                    node.semanticRole == UiSemanticRole.NAV_TAB.wireValue
+                ) {
+                    return@filter false
+                }
+                val centerY = parseCenterY(node.bounds)
+                if (centerY != null && centerY < headerCutoffY) return@filter false
+                val meta = "${node.resId.orEmpty()} ${node.desc.orEmpty()} ${node.text.orEmpty()}".lowercase()
+                if (CHROME_NODE_REGEX.containsMatchIn(meta)) return@filter false
+                true
             }
             .mapNotNull { node ->
                 val text = "${node.text.orEmpty()} ${node.desc.orEmpty()}".lowercase()
                 val hits = tokens.count { tok -> text.contains(tok) }
-                if (hits > 0) node to hits else null
+                if (hits >= requiredHits) node to hits else null
             }
             .maxByOrNull { it.second }
             ?.first
@@ -95,8 +106,11 @@ class LoopDetectionEngine {
             (act == AgentActionType.TAP && (targetRole == UiSemanticRole.SEARCH_TRIGGER.wireValue || targetRole == UiSemanticRole.SEARCH_INPUT.wireValue))
 
         if (isSearchAction && hasSubmittedSearch(screen.packageName, decision.text)) {
-            val resultsVisible = screen.navigationState == ScreenNavigationState.SEARCH_RESULTS ||
-                screen.nodes.count { it.clickable && it.semanticRole == UiSemanticRole.LIST_ITEM.wireValue } >= 1
+            // NEVER fire "Search results already visible" on home_feed or when bottom nav tabs
+            // appear without an actual SEARCH_RESULTS state.
+            val hasNavTabs = screen.nodes.any { it.semanticRole == UiSemanticRole.NAV_TAB.wireValue }
+            val resultsVisible = screen.navigationState == ScreenNavigationState.SEARCH_RESULTS &&
+                (!hasNavTabs || screen.nodes.count { it.clickable && it.semanticRole == UiSemanticRole.LIST_ITEM.wireValue } >= 2)
 
             if (resultsVisible) {
                 if (isEmptySearchResultScreen(screen)) {
@@ -112,6 +126,13 @@ class LoopDetectionEngine {
                 }
                 val match = findBestResultMatch(screen, decision.text?.takeIf { it.isNotBlank() } ?: goal)
                 if (match != null) {
+                    val forcedKey = "tap#${match.nodeId}"
+                    val alreadyForced = forcedRecoveryTargetsByHash[screen.screenHash].orEmpty()
+                    if (forcedKey in alreadyForced) {
+                        // Already tried this forced recovery tap on this exact screen signature — allow re-search.
+                        return null
+                    }
+                    forcedRecoveryTargetsByHash.getOrPut(screen.screenHash) { linkedSetOf() } += forcedKey
                     return LoopDecision.ForceRecovery(
                         reason = "Search results already visible; selecting matching result instead of re-searching",
                         fallbackAction = AgentDecision(
@@ -167,10 +188,23 @@ class LoopDetectionEngine {
             .toSet()
     }
 
+    private fun parseCenterY(bounds: String): Float? {
+        val parts = bounds.trim('[', ']').split(',')
+        if (parts.size != 4) return null
+        val top = parts[1].toFloatOrNull() ?: return null
+        val bottom = parts[3].toFloatOrNull() ?: return null
+        return (top + bottom) / 2f
+    }
+
     companion object {
         private const val MAX_RECENT_HASHES = 10
         private const val OSCILLATION_THRESHOLD = 3
         private const val MAX_OSCILLATION_STOP = 4
+        private const val HEADER_CHROME_RATIO = 0.15f
+        private val CHROME_NODE_REGEX = Regex(
+            """\b(?:address|location|eta|account|profile|nav|tab|banner|deliver\s+to)\b""",
+            RegexOption.IGNORE_CASE,
+        )
         private val EMPTY_RESULT_CUES = listOf(
             "no results found",
             "no results for",

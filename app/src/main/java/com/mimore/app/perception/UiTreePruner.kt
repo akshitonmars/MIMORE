@@ -459,6 +459,8 @@ class UiTreePruner @Inject constructor(
             packageName = redactedRoot.packageName,
             nodes = prunedNodes,
             isLoading = isLoadingState,
+            keyboardOpen = keyboardOpen,
+            screenHeightPx = screenHeightPx,
         )
         val rawBody = lineBuilder.toString().trimEnd()
         val resolvedAppName = appName.ifBlank {

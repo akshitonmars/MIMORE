@@ -31,6 +31,7 @@ import com.mimore.app.perception.PerceptionUnavailableReason
 import com.mimore.app.perception.PiiRedactor
 import com.mimore.app.perception.PrunedScreen
 import com.mimore.app.perception.PrunedUiNode
+import com.mimore.app.perception.ScreenNavigationState
 import com.mimore.app.perception.ScrollDirection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -187,6 +188,8 @@ class AgentOrchestrator @Inject constructor(
         }
         val otpAttemptedScreens = HashSet<String>()
         var lastInstalledTargetPkg: String? = null
+        var tappedStoreInstall = false
+        var sparseSearchRetries = 0
         val runStartedMs = System.currentTimeMillis()
         val stepDurationsMs = mutableListOf<Long>()
         val debugSteps = mutableListOf<StepDebugTrace>()
@@ -599,8 +602,60 @@ class AgentOrchestrator @Inject constructor(
 
                 val activeAppLabel = shortAppLabel(screen.packageName)
 
-                // Wait briefly if screen shows pure loading state with zero clickable controls
-                if (screen.isLoading && screen.clickableCount == 0 && !tracker.isInStallOrLoop) {
+                // Universal install-in-progress detection (Pending…, Downloading, Installing, %, or Cancel + disabled Open/Uninstall).
+                // Never scroll away from an active download/install screen on an app store page.
+                if ((tappedStoreInstall || screen.packageName == DeepLinkRegistry.PKG_PLAY_STORE) &&
+                    isInstallInProgressScreen(screen)
+                ) {
+                    val installPkg = lastInstalledTargetPkg
+                        ?: tempContext.targetPackage?.takeIf { it != DeepLinkRegistry.PKG_PLAY_STORE }
+                    val appLabel = installPkg?.let(::shortAppLabel) ?: "app"
+                    val wantsOpenOrUse = OPEN_AFTER_INSTALL_REGEX.containsMatchIn(redactedGoal)
+                    if (!wantsOpenOrUse) {
+                        val summary = "Started installing $appLabel."
+                        lastInterruptedContext = null
+                        updateState(AgentRuntimeState.Completed(taskId, goal, summary, summary))
+                        taskLogSink.recordStep(
+                            taskId, step, screen.packageName, "Install in progress",
+                            "Detected active install state; completed install-only goal",
+                            "install_started", summary, "InstallGuard-Local",
+                        )
+                        taskLogSink.finishTask(taskId, "COMPLETED", summary)
+                        lastProviderUsed = "InstallGuard-Local"
+                        emitTelemetryOnce("COMPLETED")
+                        return
+                    }
+                    if (packageInstallWaiter != null) {
+                        val waitResult = packageInstallWaiter.waitAndLaunch(
+                            targetPackage = installPkg,
+                            appDisplayName = appLabel,
+                            onStatus = { status ->
+                                updateState(
+                                    AgentRuntimeState.Running(
+                                        taskId = taskId, goal = redactedGoal, step = step, maxSteps = maxSteps,
+                                        statusLabel = status, lastThought = "Waiting for active install to complete",
+                                        activeProvider = "InstallWaiter-Local", currentApp = "Play Store",
+                                    ),
+                                )
+                            },
+                        )
+                        lastActionSummary = waitResult.detail
+                        tappedStoreInstall = false
+                        if (waitResult.launched && stepSettleMs > 0L) {
+                            waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                        }
+                        continue
+                    }
+                }
+
+                // Wait briefly if screen shows pure loading state (or sparse post-search loading screen)
+                // — up to 2 x 800ms retries before spending an LLM call.
+                val isSparsePostSearchLoading = screen.navigationState == ScreenNavigationState.LOADING &&
+                    screen.clickableCount <= 4
+                if ((screen.isLoading && screen.clickableCount == 0 && !tracker.isInStallOrLoop) ||
+                    (isSparsePostSearchLoading && sparseSearchRetries < 2)
+                ) {
+                    if (isSparsePostSearchLoading) sparseSearchRetries++
                     updateState(
                         AgentRuntimeState.Running(
                             taskId = taskId,
@@ -613,9 +668,10 @@ class AgentOrchestrator @Inject constructor(
                             currentApp = activeAppLabel,
                         ),
                     )
-                    if (stepSettleMs > 0L) delay(stepSettleMs)
+                    if (stepSettleMs > 0L) delay(if (isSparsePostSearchLoading) 800L else stepSettleMs)
                     continue
                 }
+                if (!isSparsePostSearchLoading) sparseSearchRetries = 0
 
                 // Zero-LLM Dialog & Permission Controller Reflex (<50ms, 0 API calls).
                 val currentProtectedPkgs = configSource.currentConfig().protectedAppPackages
@@ -1228,47 +1284,63 @@ class AgentOrchestrator @Inject constructor(
                 // Play Store native install-and-launch waiter (0 LLM calls while downloading).
                 if (execution.succeeded &&
                     screen.packageName == DeepLinkRegistry.PKG_PLAY_STORE &&
-                    decision.actionType == AgentActionType.TAP &&
-                    packageInstallWaiter != null
+                    decision.actionType == AgentActionType.TAP
                 ) {
                     val tappedLabel = (targetNode?.text ?: targetNode?.desc).orEmpty().trim().lowercase()
                     if (tappedLabel == "install" || tappedLabel == "download") {
+                        tappedStoreInstall = true
                         val installPkg = lastInstalledTargetPkg
                             ?: tempContext.targetPackage?.takeIf { it != DeepLinkRegistry.PKG_PLAY_STORE }
                         val appLabel = installPkg?.let(::shortAppLabel) ?: "app"
-                        val waitResult = packageInstallWaiter.waitAndLaunch(
-                            targetPackage = installPkg,
-                            appDisplayName = appLabel,
-                            onStatus = { status ->
-                                updateState(
-                                    AgentRuntimeState.Running(
-                                        taskId = taskId,
-                                        goal = redactedGoal,
-                                        step = step,
-                                        maxSteps = maxSteps,
-                                        statusLabel = status,
-                                        lastThought = "Waiting for Play Store install broadcast",
-                                        activeProvider = "InstallWaiter-Local",
-                                        currentApp = "Play Store",
-                                    ),
-                                )
-                            },
-                        )
-                        lastActionSummary = waitResult.detail
-                        if (waitResult.launched && stepSettleMs > 0L) {
-                            waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                        val wantsOpenOrUse = OPEN_AFTER_INSTALL_REGEX.containsMatchIn(redactedGoal)
+                        if (!wantsOpenOrUse) {
+                            val summary = "Started installing $appLabel."
+                            lastInterruptedContext = null
+                            updateState(AgentRuntimeState.Completed(taskId, goal, summary, summary))
+                            taskLogSink.recordStep(
+                                taskId, step, installPkg ?: DeepLinkRegistry.PKG_PLAY_STORE,
+                                "Tapped Install", "Install-only goal; tapped Install on Play Store",
+                                "tap_install", summary, providerUsed,
+                            )
+                            taskLogSink.finishTask(taskId, "COMPLETED", summary)
+                            emitTelemetryOnce("COMPLETED")
+                            return
                         }
-                        taskLogSink.recordStep(
-                            taskId,
-                            step,
-                            installPkg ?: DeepLinkRegistry.PKG_PLAY_STORE,
-                            "Install watcher",
-                            "Waited natively for ACTION_PACKAGE_ADDED",
-                            "wait_install",
-                            waitResult.detail,
-                            "InstallWaiter-Local",
-                        )
-                        continue
+                        if (packageInstallWaiter != null) {
+                            val waitResult = packageInstallWaiter.waitAndLaunch(
+                                targetPackage = installPkg,
+                                appDisplayName = appLabel,
+                                onStatus = { status ->
+                                    updateState(
+                                        AgentRuntimeState.Running(
+                                            taskId = taskId,
+                                            goal = redactedGoal,
+                                            step = step,
+                                            maxSteps = maxSteps,
+                                            statusLabel = status,
+                                            lastThought = "Waiting for Play Store install broadcast",
+                                            activeProvider = "InstallWaiter-Local",
+                                            currentApp = "Play Store",
+                                        ),
+                                    )
+                                },
+                            )
+                            lastActionSummary = waitResult.detail
+                            if (waitResult.launched && stepSettleMs > 0L) {
+                                waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                            }
+                            taskLogSink.recordStep(
+                                taskId,
+                                step,
+                                installPkg ?: DeepLinkRegistry.PKG_PLAY_STORE,
+                                "Install watcher",
+                                "Waited natively for ACTION_PACKAGE_ADDED",
+                                "wait_install",
+                                waitResult.detail,
+                                "InstallWaiter-Local",
+                            )
+                            continue
+                        }
                     }
                 }
                 if (saveVisualTrace) {
@@ -1588,9 +1660,24 @@ class AgentOrchestrator @Inject constructor(
                 result.toOutcome()
             }
             AgentActionType.TYPE -> {
-                val id = decision.nodeId ?: return ExecutionOutcome(false, "Missing node_id for type")
                 val text = decision.text.orEmpty()
-                actionGateway.typeText(id, text, submit = decision.submit, expectedScreenHash = expectedScreenHash).toOutcome()
+                val explicitId = decision.nodeId
+                val fallbackEditableId = if (explicitId == null) {
+                    currentScreen?.nodes?.firstOrNull {
+                        it.nodeId > 0 && it.editable && it.enabled &&
+                            it.semanticRole == UiSemanticRole.SEARCH_INPUT.wireValue
+                    }?.nodeId ?: currentScreen?.nodes?.singleOrNull {
+                        it.nodeId > 0 && it.editable && it.enabled
+                    }?.nodeId
+                } else {
+                    explicitId
+                }
+                val res = if (fallbackEditableId != null) {
+                    actionGateway.typeText(fallbackEditableId, text, submit = decision.submit, expectedScreenHash = expectedScreenHash)
+                } else {
+                    actionGateway.typeTextFocused(text, submit = decision.submit, expectedScreenHash = expectedScreenHash)
+                }
+                res.toOutcome()
             }
             AgentActionType.SCROLL -> {
                 val dir = if (decision.direction.equals("up", ignoreCase = true)) {
@@ -1799,6 +1886,26 @@ class AgentOrchestrator @Inject constructor(
         private const val SPLASH_POLL_MAX_MS = 1500L
         private const val SPLASH_POLL_INTERVAL_MS = 300L
         private val INSTALL_GOAL_REGEX = Regex("""\b(install|download|play\s*store|get\s+app)\b""", RegexOption.IGNORE_CASE)
+        private val OPEN_AFTER_INSTALL_REGEX = Regex("""\b(open|login|log\s*in|sign\s*in|use|search|order|browse|otp|send|share|play)\b""", RegexOption.IGNORE_CASE)
+        private val INSTALL_PROGRESS_REGEX = Regex("""\b(?:pending|downloading|installing|\d{1,3}%)\b""", RegexOption.IGNORE_CASE)
+
+        fun isInstallInProgressScreen(screen: PrunedScreen): Boolean {
+            val combined = screen.nodes.joinToString(" ") {
+                listOfNotNull(it.text, it.desc).joinToString(" ")
+            }
+            if (INSTALL_PROGRESS_REGEX.containsMatchIn(combined)) return true
+            val hasCancel = screen.nodes.any {
+                it.text?.trim().equals("cancel", true) || it.desc?.trim().equals("cancel", true)
+            }
+            val hasDisabledOpenOrUninstall = screen.nodes.any {
+                !it.enabled && (
+                    it.text?.trim().equals("open", true) ||
+                        it.text?.trim().equals("uninstall", true) ||
+                        it.desc?.trim().equals("open", true)
+                    )
+            }
+            return hasCancel && hasDisabledOpenOrUninstall
+        }
         private const val TEMP_RESUME_WINDOW_MS = 20 * 60 * 1000L
         private const val PURGE_COOLDOWN_MS = 15 * 60 * 1000L
         private const val DEVICE_OBSERVE_COOLDOWN_MS = 10 * 60 * 1000L

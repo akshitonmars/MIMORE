@@ -289,6 +289,55 @@ class ActionExecutor @Inject constructor(
         )
     }
 
+    override suspend fun typeTextFocused(
+        text: String,
+        submit: Boolean,
+        expectedScreenHash: String?,
+    ): ActionResult {
+        checkBlocked()?.let { return it }
+        val editableNode = accessibilityBridge.findFirstFocusedEditableNode()
+            ?: return ActionResult.Failed("No focused or visible editable field found for type#null")
+        if (!editableNode.isVisibleToUser || !editableNode.isEnabled || !editableNode.isEditable) {
+            return ActionResult.Failed("Focused input target is not an enabled editable field")
+        }
+        val resolvedText = localSecretVault?.resolveForLocalExecution(text) ?: text
+        editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, resolvedText)
+        }
+        val setOk = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        delay(150)
+        editableNode.refresh()
+        val currentText = editableNode.text?.toString().orEmpty()
+        var usedPasteFallback = false
+        if (!setOk || (resolvedText.isNotBlank() && currentText.isBlank())) {
+            val isSensitive = editableNode.isPassword ||
+                resolvedText != text ||
+                resolvedText.matches(Regex("""^\d{4,6}$""")) ||
+                resolvedText.matches(Regex("""^[6-9]\d{9}$"""))
+            val prevClip = if (!isSensitive) accessibilityBridge.getClipboardText() else null
+            accessibilityBridge.copyToClipboard(resolvedText)
+            val pasted = editableNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            if (isSensitive) {
+                accessibilityBridge.clearClipboard()
+            } else if (prevClip != null) {
+                accessibilityBridge.copyToClipboard(prevClip)
+            }
+            if (!pasted && !setOk) {
+                return ActionResult.Failed("Failed to type or paste text into focused input")
+            }
+            usedPasteFallback = pasted
+        }
+        if (submit) {
+            delay(180)
+            editableNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
+        val suffix = if (usedPasteFallback) " (paste fallback)" else ""
+        return ActionResult.Success(
+            if (submit) "Typed into focused input and submitted$suffix" else "Typed into focused input$suffix",
+        )
+    }
+
     override suspend fun scroll(
         direction: ScrollDirection,
         nodeId: Int?,

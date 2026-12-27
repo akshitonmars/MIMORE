@@ -1334,3 +1334,39 @@ test('rejects out-of-range y_pct=2.377 from vision model and fails over cleanly,
   assert.equal(groqRes.body.telemetry.maxTokens, 640);
   assert.equal(groqRes.body.telemetry.attempts[0].maxTokens, 640);
 });
+
+test('coerces #15 node_id, allows type with node_id null, and uses 7500ms gemini_vision timeout', async () => {
+  assert.equal(getProviderConfigs({ GEMINI_API_KEY: 'g' }).gemini_vision.timeoutMs, 7500);
+
+  const hashRes = await executeWithOrchestration(
+    { goal: 'Tap add', step: 2, maxSteps: 15, prunedScreenText: '#15 Button [CLICKABLE] "ADD"' },
+    {
+      env: { GROQ_API_KEY: 'groq-key' },
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async () => jsonResponse(200, {
+        choices: [{ message: { content: JSON.stringify({ thought: 'Tap add', action: 'tap_node', node_id: '#15' }) } }],
+      }),
+    },
+  );
+  assert.equal(hashRes.ok, true);
+  assert.equal(hashRes.body.decision.node_id, 15);
+
+  const nullTypeRes = await executeWithOrchestration(
+    { goal: 'Search milk', step: 2, maxSteps: 15, prunedScreenText: '#3 EditText [EDITABLE] hint="Search"' },
+    {
+      env: { GROQ_API_KEY: 'groq-key' },
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async () => jsonResponse(200, {
+        choices: [{ message: { content: JSON.stringify({ thought: 'Type milk', action: 'type_text', node_id: null, text: 'milk', submit: true }) } }],
+      }),
+    },
+  );
+  assert.equal(nullTypeRes.ok, true);
+  assert.equal(nullTypeRes.body.decision.action, 'type');
+  assert.equal(nullTypeRes.body.decision.node_id, null);
+  assert.equal(nullTypeRes.body.decision.text, 'milk');
+});

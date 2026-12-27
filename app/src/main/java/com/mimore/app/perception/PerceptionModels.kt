@@ -29,6 +29,7 @@ enum class UiSemanticRole(val wireValue: String) {
 
 enum class ScreenNavigationState(val wireValue: String) {
     HOME_FEED("home_feed"),
+    SEARCH_INPUT("search_input"),
     SEARCH_PROMPT("search_prompt"),
     SEARCH_RESULTS("search_results"),
     DETAIL_VIEW("detail_view"),

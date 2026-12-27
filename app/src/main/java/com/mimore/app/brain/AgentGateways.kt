@@ -58,6 +58,8 @@ interface UiActionGateway {
     suspend fun tap(nodeId: Int, expectedScreenHash: String? = null): ActionResult
     suspend fun tapNormalizedCoordinates(xPct: Float, yPct: Float, expectedScreenHash: String? = null): ActionResult
     suspend fun typeText(nodeId: Int, text: String, submit: Boolean = false, expectedScreenHash: String? = null): ActionResult
+    suspend fun typeTextFocused(text: String, submit: Boolean = false, expectedScreenHash: String? = null): ActionResult =
+        ActionResult.Failed("No focused editable field available")
     suspend fun scroll(direction: ScrollDirection, nodeId: Int? = null, expectedScreenHash: String? = null): ActionResult
     fun back(): ActionResult
     fun home(): ActionResult

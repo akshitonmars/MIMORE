@@ -112,15 +112,17 @@ class OcrLabelEnricher @Inject constructor(
         val clickableBounds = screen.nodes
             .filter { it.clickable && it.enabled }
             .mapNotNull { screen.nodeTargets[it.nodeId]?.bounds }
-        // Exclude top status bar and bottom system navigation bar from virtual OCR nodes.
+        // Exclude top status bar, bottom system nav bar, and soft keyboard (when KEYBOARD_OPEN=true, y > 60%).
         val statusBarBottom = (screen.screenHeightPx * STATUS_BAR_MAX_RATIO).toInt()
         val navBarTop = (screen.screenHeightPx * NAV_BAR_MIN_RATIO).toInt()
+        val keyboardTop = if (screen.keyboardOpen) (screen.screenHeightPx * KEYBOARD_REGION_MIN_RATIO).toInt() else navBarTop
         val candidateVirtuals = mutableListOf<OcrTextElement>()
         if (isSparse || boundElements.size > usedIndices.size) {
             for (idx in boundElements.indices) {
                 if (idx in usedIndices) continue
                 val el = boundElements[idx]
                 if (el.bounds.bottom <= statusBarBottom || el.bounds.top >= navBarTop) continue
+                if (screen.keyboardOpen && el.bounds.top >= keyboardTop) continue
                 val maxIoU = clickableBounds.maxOfOrNull { computeIoU(el.bounds, it) } ?: 0f
                 if (isSparse || maxIoU < VIRTUAL_OCR_IOU_THRESHOLD) {
                     candidateVirtuals += el
@@ -191,6 +193,7 @@ class OcrLabelEnricher @Inject constructor(
         private const val VIRTUAL_OCR_IOU_THRESHOLD = 0.25f
         private const val STATUS_BAR_MAX_RATIO = 0.045f
         private const val NAV_BAR_MIN_RATIO = 0.94f
+        private const val KEYBOARD_REGION_MIN_RATIO = 0.60f
     }
 
     private suspend fun extractElements(bitmap: Bitmap, coordScale: Float = 1f): List<OcrTextElement> {

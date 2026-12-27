@@ -16,7 +16,7 @@ const DEFAULT_TIMEOUTS_MS = {
   self_hosted_gui: 4000,
   groq: 3500,
   groq_120b: 3500,
-  gemini_vision: 4000,
+  gemini_vision: 7500,
   gemini: 3500,
   qwen_vl: 4000,
   cloudflare: 4000,
@@ -364,7 +364,8 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
   const toFiniteNum = (v) => {
     if (typeof v === 'number' && Number.isFinite(v)) return v;
     if (typeof v === 'string' && v.trim() !== '') {
-      const n = Number(v.trim());
+      const cleaned = v.trim().replace(/^#/, '');
+      const n = Number(cleaned);
       if (Number.isFinite(n)) return n;
     }
     return null;
