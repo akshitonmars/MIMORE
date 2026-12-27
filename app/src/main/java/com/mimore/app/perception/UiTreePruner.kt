@@ -243,7 +243,7 @@ class UiTreePruner @Inject constructor(
             .filter { (_, role) -> role in priorityRoles }
             .sumOf { (cand, role) ->
                 (cand.raw.text?.length ?: cand.raw.contentDescription?.length ?: cand.cleanedResLabel?.length ?: 12)
-                    .coerceAtMost(60) + role.wireValue.length + 42
+                    .coerceAtMost(60) + role.wireValue.length + 58
             }
             .coerceAtMost(maxChars / 3)
 
@@ -305,7 +305,7 @@ class UiTreePruner @Inject constructor(
                 null
             }
             val effectiveProductTitle = (candidate.boundProductTitle ?: fallbackProductTitle)
-                ?.normalizeWhitespace(48)
+                ?.normalizeWhitespace(36)
 
             val textSnippet = if (effectiveProductTitle != null && !rawTextSnippet.isNullOrBlank() &&
                 isShortCommerceActionLabel(rawTextSnippet) &&
