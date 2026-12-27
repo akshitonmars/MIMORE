@@ -2,7 +2,6 @@ package com.mimore.app.voice.ui
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -17,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -25,7 +25,6 @@ import com.mimore.app.ui.theme.MimoreTheme
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 enum class VoiceOrbState {
     IDLE,
@@ -35,9 +34,7 @@ enum class VoiceOrbState {
 }
 
 /**
- * Deterministic visual & kinetic signature mapped to each selectable voice profile.
- * Keeps Mimore's flat editorial ink-on-paper halftone language while making every voice
- * visibly distinct when previewed, listening, or speaking.
+ * Deterministic organic silhouette & kinetic signature mapped to each selectable voice profile.
  */
 data class OrbSignature(
     val lobeCount: Int,
@@ -53,74 +50,73 @@ data class OrbSignature(
         fun forVoice(profile: VoiceProfile): OrbSignature = when (profile) {
             VoiceProfile.ARIA -> OrbSignature(
                 lobeCount = 3,
-                baseFreq = 0.82f,
-                secondaryHarmonic = 0.22f,
-                dotRings = 7,
+                baseFreq = 0.80f,
+                secondaryHarmonic = 0.14f,
+                dotRings = 3,
                 dotScale = 1.00f,
-                elasticity = 0.85f,
-                accentMix = 0.16f,
+                elasticity = 0.88f,
+                accentMix = 0.88f,
                 driftSpeed = 0.78f,
             )
             VoiceProfile.ROHAN -> OrbSignature(
                 lobeCount = 2,
-                baseFreq = 0.68f,
-                secondaryHarmonic = 0.18f,
-                dotRings = 6,
-                dotScale = 1.16f,
-                elasticity = 0.72f,
-                accentMix = 0.08f,
-                driftSpeed = 0.64f,
+                baseFreq = 0.66f,
+                secondaryHarmonic = 0.10f,
+                dotRings = 3,
+                dotScale = 1.04f,
+                elasticity = 0.70f,
+                accentMix = 0.25f,
+                driftSpeed = 0.62f,
             )
             VoiceProfile.MEERA -> OrbSignature(
                 lobeCount = 4,
-                baseFreq = 1.08f,
-                secondaryHarmonic = 0.26f,
-                dotRings = 7,
-                dotScale = 0.92f,
-                elasticity = 1.05f,
-                accentMix = 0.22f,
-                driftSpeed = 1.02f,
+                baseFreq = 1.04f,
+                secondaryHarmonic = 0.18f,
+                dotRings = 3,
+                dotScale = 0.98f,
+                elasticity = 1.02f,
+                accentMix = 0.96f,
+                driftSpeed = 1.00f,
             )
             VoiceProfile.KIAN -> OrbSignature(
                 lobeCount = 5,
-                baseFreq = 1.24f,
-                secondaryHarmonic = 0.30f,
-                dotRings = 6,
-                dotScale = 0.88f,
-                elasticity = 1.18f,
-                accentMix = 0.26f,
-                driftSpeed = 1.16f,
+                baseFreq = 1.18f,
+                secondaryHarmonic = 0.20f,
+                dotRings = 3,
+                dotScale = 0.96f,
+                elasticity = 1.12f,
+                accentMix = 0.74f,
+                driftSpeed = 1.12f,
             )
             VoiceProfile.NOOR -> OrbSignature(
                 lobeCount = 3,
-                baseFreq = 0.60f,
-                secondaryHarmonic = 0.14f,
-                dotRings = 8,
-                dotScale = 0.84f,
-                elasticity = 0.68f,
-                accentMix = 0.12f,
-                driftSpeed = 0.56f,
+                baseFreq = 0.58f,
+                secondaryHarmonic = 0.09f,
+                dotRings = 3,
+                dotScale = 0.94f,
+                elasticity = 0.64f,
+                accentMix = 0.52f,
+                driftSpeed = 0.54f,
             )
             VoiceProfile.SAGE -> OrbSignature(
                 lobeCount = 4,
-                baseFreq = 0.88f,
-                secondaryHarmonic = 0.16f,
-                dotRings = 7,
-                dotScale = 0.96f,
-                elasticity = 0.80f,
-                accentMix = 0.05f,
-                driftSpeed = 0.80f,
+                baseFreq = 0.86f,
+                secondaryHarmonic = 0.11f,
+                dotRings = 3,
+                dotScale = 1.00f,
+                elasticity = 0.78f,
+                accentMix = 0.12f,
+                driftSpeed = 0.76f,
             )
         }
     }
 }
 
 /**
- * Flat, fluid, Claude-inspired 2D halftone dot-matrix voice orb.
+ * Calm, tactile, flat liquid-ink voice orb matching Claude / Mimore's warm editorial palette.
  *
- * - Zero glossy 3D shading, zero neon glow, zero harsh drop shadows.
- * - Warm ink halftone dots on paper (Light) or warm stone dots on ink (Dark).
- * - Reacts smoothly to live microphone RMS, thinking cadence, or TTS output amplitude.
+ * Uses three layered smooth closed cubic-Bézier silhouettes (zero noisy dot rings,
+ * zero glossy 3D shading, zero neon sci-fi glow) that softly morph with live voice amplitude.
  */
 @Composable
 fun MimoreVoiceOrb(
@@ -134,24 +130,24 @@ fun MimoreVoiceOrb(
     val p = MimoreTheme.palette
     val sig = remember(voiceProfile) { OrbSignature.forVoice(voiceProfile) }
 
-    val clampedTargetAmp = when (orbState) {
-        VoiceOrbState.IDLE -> 0.06f
+    val targetAmp = when (orbState) {
+        VoiceOrbState.IDLE -> 0.05f
         VoiceOrbState.LISTENING -> amplitudeNorm.coerceIn(0f, 1f)
-        VoiceOrbState.THINKING -> 0.24f
-        VoiceOrbState.SPEAKING -> amplitudeNorm.coerceIn(0.08f, 1f)
+        VoiceOrbState.THINKING -> 0.22f
+        VoiceOrbState.SPEAKING -> amplitudeNorm.coerceIn(0.10f, 1f)
     }
 
     val smoothAmp by animateFloatAsState(
-        targetValue = clampedTargetAmp,
+        targetValue = targetAmp,
         animationSpec = spring(
-            dampingRatio = 0.72f,
-            stiffness = if (orbState == VoiceOrbState.IDLE) 120f else 290f,
+            dampingRatio = 0.76f,
+            stiffness = if (orbState == VoiceOrbState.IDLE) 110f else 260f,
         ),
-        label = "orb_amp",
+        label = "orb_smooth_amp",
     )
 
-    val phaseDurationMs = (6200f / sig.driftSpeed).toInt().coerceIn(3600, 11000)
-    val transition = rememberInfiniteTransition(label = "mimore_voice_orb")
+    val phaseDurationMs = (7400f / sig.driftSpeed).toInt().coerceIn(4200, 12000)
+    val transition = rememberInfiniteTransition(label = "mimore_liquid_orb")
     val phase by transition.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
@@ -165,100 +161,144 @@ fun MimoreVoiceOrb(
         initialValue = -1f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (orbState == VoiceOrbState.THINKING) 1400 else 2800),
+            animation = tween(durationMillis = if (orbState == VoiceOrbState.THINKING) 1500 else 3000),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "orb_breath",
     )
 
-    val ringCount = if (compactPreview) minOf(4, sig.dotRings) else sig.dotRings
-    val inkColor: Color = p.primaryText
-    val accentColor: Color = p.accent
+    val baseInk: Color = if (p.isDark) Color(0xFFEDE8DF) else Color(0xFF23211E)
+    val warmAccent: Color = p.accent
+    val coreColor = lerp(baseInk, warmAccent, sig.accentMix)
+    val haloColor = lerp(warmAccent, baseInk, 1f - (sig.accentMix * 0.7f))
+
+    val reusedPath = remember { Path() }
 
     Canvas(modifier = modifier.size(size)) {
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
-        val maxRadius = minOf(cx, cy) * 0.90f
-        val minSpacing = maxRadius / (ringCount + 0.6f)
+        val maxR = minOf(cx, cy) * 0.88f
 
-        val stateSpeedMult = when (orbState) {
+        val speedMult = when (orbState) {
             VoiceOrbState.IDLE -> 1.0f
-            VoiceOrbState.LISTENING -> 1.6f
-            VoiceOrbState.THINKING -> 2.1f
-            VoiceOrbState.SPEAKING -> 1.9f
+            VoiceOrbState.LISTENING -> 1.45f
+            VoiceOrbState.THINKING -> 2.0f
+            VoiceOrbState.SPEAKING -> 1.75f
         }
-        val activePhase = phase * stateSpeedMult
-        val expand = when (orbState) {
-            VoiceOrbState.IDLE -> 0.80f + breath * 0.03f
-            VoiceOrbState.LISTENING -> 0.78f + smoothAmp * 0.22f * sig.elasticity
-            VoiceOrbState.THINKING -> 0.79f + breath * 0.05f
-            VoiceOrbState.SPEAKING -> 0.80f + smoothAmp * 0.20f * sig.elasticity
-        }.coerceIn(0.68f, 0.99f)
+        val activePhase = phase * speedMult
+        val morphBase = when (orbState) {
+            VoiceOrbState.IDLE -> 0.032f
+            VoiceOrbState.LISTENING -> 0.042f + smoothAmp * 0.115f * sig.elasticity
+            VoiceOrbState.THINKING -> 0.068f
+            VoiceOrbState.SPEAKING -> 0.055f + smoothAmp * 0.125f * sig.elasticity
+        }
+        val scaleBase = when (orbState) {
+            VoiceOrbState.IDLE -> 0.74f + breath * 0.025f
+            VoiceOrbState.LISTENING -> 0.72f + smoothAmp * 0.16f * sig.elasticity
+            VoiceOrbState.THINKING -> 0.73f + breath * 0.04f
+            VoiceOrbState.SPEAKING -> 0.74f + smoothAmp * 0.15f * sig.elasticity
+        }.coerceIn(0.62f, 0.90f)
 
-        // Subtle center dot anchor
-        val centerDotR = (minSpacing * 0.26f * sig.dotScale * (1f + smoothAmp * 0.22f))
-        drawCircle(
-            color = lerp(inkColor, accentColor, if (orbState == VoiceOrbState.IDLE) sig.accentMix * 0.5f else sig.accentMix)
-                .copy(alpha = 0.88f),
-            radius = centerDotR,
-            center = Offset(cx, cy),
+        val pointCount = if (compactPreview) 14 else 24
+
+        // Layer 1: Soft flat outer aura wash (gentle fluid breathing silhouette)
+        buildOrganicBlobPath(
+            path = reusedPath,
+            cx = cx,
+            cy = cy,
+            baseRadius = maxR * (scaleBase + 0.11f),
+            morphAmp = morphBase * 1.15f,
+            lobes = sig.lobeCount,
+            secondaryHarmonic = sig.secondaryHarmonic,
+            phase = -activePhase * 0.85f + 1.1f,
+            pointCount = pointCount,
+        )
+        drawPath(
+            path = reusedPath,
+            color = haloColor.copy(alpha = if (orbState == VoiceOrbState.IDLE) 0.13f else 0.18f + smoothAmp * 0.10f),
         )
 
-        // Concentric organic halftone dot-matrix wave rings
-        for (ring in 1..ringCount) {
-            val ringFraction = ring.toFloat() / ringCount.toFloat()
-            val baseDots = if (compactPreview) {
-                (ring * 5 + sig.lobeCount).coerceAtLeast(6)
-            } else {
-                (ring * 6 + sig.lobeCount * 2).coerceAtLeast(8)
-            }
-            val radialBase = ringFraction * maxRadius * expand
-            val ringWaveOffset = if (orbState == VoiceOrbState.THINKING) {
-                sin(activePhase * 2f - ringFraction * 5f) * (minSpacing * 0.16f)
-            } else {
-                0f
-            }
+        // Layer 2: Mid counter-rotating organic layer for tactile fluid depth (flat translucent)
+        buildOrganicBlobPath(
+            path = reusedPath,
+            cx = cx,
+            cy = cy,
+            baseRadius = maxR * (scaleBase + 0.04f),
+            morphAmp = morphBase * 1.02f,
+            lobes = (sig.lobeCount + 1).coerceAtMost(6),
+            secondaryHarmonic = sig.secondaryHarmonic * 0.85f,
+            phase = activePhase * 1.08f + 2.2f,
+            pointCount = pointCount,
+        )
+        drawPath(
+            path = reusedPath,
+            color = coreColor.copy(alpha = if (orbState == VoiceOrbState.IDLE) 0.28f else 0.34f + smoothAmp * 0.12f),
+        )
 
-            for (i in 0 until baseDots) {
-                val angle = (2.0 * PI * i.toDouble() / baseDots.toDouble()).toFloat() +
-                    (if (ring % 2 == 0) 0.18f else 0f) +
-                    (if (orbState == VoiceOrbState.THINKING) phase * (0.28f * (1f - ringFraction * 0.5f)) else phase * 0.08f)
+        // Layer 3: Crisp solid flat liquid core silhouette
+        buildOrganicBlobPath(
+            path = reusedPath,
+            cx = cx,
+            cy = cy,
+            baseRadius = maxR * scaleBase * 0.90f * sig.dotScale.coerceIn(0.90f, 1.06f),
+            morphAmp = morphBase * 0.92f,
+            lobes = sig.lobeCount,
+            secondaryHarmonic = sig.secondaryHarmonic,
+            phase = activePhase,
+            pointCount = pointCount,
+        )
+        drawPath(
+            path = reusedPath,
+            color = coreColor.copy(alpha = if (p.isDark) 0.94f else 0.92f),
+        )
 
-                val lobeWave = sin(angle * sig.lobeCount + activePhase)
-                val secondHarmonic = sin(angle * (sig.lobeCount + 2) - activePhase * 1.4f * sig.baseFreq) * sig.secondaryHarmonic
-
-                val ampFactor = when (orbState) {
-                    VoiceOrbState.IDLE -> 0.045f
-                    VoiceOrbState.LISTENING -> 0.05f + smoothAmp * 0.20f * sig.elasticity
-                    VoiceOrbState.THINKING -> 0.08f
-                    VoiceOrbState.SPEAKING -> 0.07f + smoothAmp * 0.22f * sig.elasticity
-                }
-
-                val contourScale = 1f + (lobeWave + secondHarmonic) * ampFactor * (0.40f + 0.60f * ringFraction)
-                val r = (radialBase * contourScale + ringWaveOffset).coerceAtMost(maxRadius * 1.02f)
-
-                val x = cx + cos(angle) * r
-                val y = cy + sin(angle) * r
-
-                // Halftone sizing: larger dots in the liquid body & cresting wave lobes, softer toward outer edge
-                val edgeFalloff = (1f - ringFraction * 0.42f).coerceIn(0.32f, 1f)
-                val crestBoost = ((lobeWave + 1f) * 0.5f) * (0.25f + smoothAmp * 0.55f)
-                val dotRadius = (minSpacing * 0.23f * sig.dotScale * edgeFalloff * (0.76f + crestBoost * 0.48f))
-                    .coerceAtLeast(1.1f)
-
-                val dotTintAmount = (sig.accentMix * (0.35f + ringFraction * 0.9f) *
-                    (if (orbState == VoiceOrbState.IDLE) 0.45f else 0.75f + smoothAmp * 0.45f))
-                    .coerceIn(0f, 0.55f)
-                val dotColor = lerp(inkColor, accentColor, dotTintAmount)
-                val alpha = (0.86f * sqrt(edgeFalloff) * (0.78f + crestBoost * 0.22f))
-                    .coerceIn(0.24f, 0.95f)
-
-                drawCircle(
-                    color = dotColor.copy(alpha = alpha),
-                    radius = dotRadius,
-                    center = Offset(x, y),
-                )
-            }
-        }
+        // Layer 4: Subtle warm inner highlight crescent (flat paper-cut offset, NOT glossy 3D)
+        val innerR = maxR * scaleBase * (if (orbState == VoiceOrbState.THINKING) 0.28f else 0.22f + smoothAmp * 0.08f)
+        val innerOffsetX = cos(activePhase) * maxR * 0.045f
+        val innerOffsetY = sin(activePhase * 0.9f) * maxR * 0.045f
+        drawCircle(
+            color = p.surface.copy(alpha = if (orbState == VoiceOrbState.IDLE) 0.18f else 0.24f),
+            radius = innerR,
+            center = Offset(cx + innerOffsetX, cy + innerOffsetY),
+        )
     }
+}
+
+/**
+ * Generates a closed silky-smooth quadratic spline loop over polar wave samples.
+ */
+private fun buildOrganicBlobPath(
+    path: Path,
+    cx: Float,
+    cy: Float,
+    baseRadius: Float,
+    morphAmp: Float,
+    lobes: Int,
+    secondaryHarmonic: Float,
+    phase: Float,
+    pointCount: Int,
+) {
+    val xs = FloatArray(pointCount)
+    val ys = FloatArray(pointCount)
+    val step = (2.0 * PI) / pointCount.toDouble()
+    for (i in 0 until pointCount) {
+        val angle = (i * step).toFloat()
+        val wave1 = sin(angle * lobes + phase)
+        val wave2 = cos(angle * (lobes - 1).coerceAtLeast(1) - phase * 1.3f) * secondaryHarmonic
+        val r = baseRadius * (1f + (wave1 + wave2) * morphAmp)
+        xs[i] = cx + cos(angle) * r
+        ys[i] = cy + sin(angle) * r
+    }
+
+    path.reset()
+    val startMidX = (xs[pointCount - 1] + xs[0]) * 0.5f
+    val startMidY = (ys[pointCount - 1] + ys[0]) * 0.5f
+    path.moveTo(startMidX, startMidY)
+    for (i in 0 until pointCount) {
+        val next = (i + 1) % pointCount
+        val midX = (xs[i] + xs[next]) * 0.5f
+        val midY = (ys[i] + ys[next]) * 0.5f
+        path.quadraticTo(xs[i], ys[i], midX, midY)
+    }
+    path.close()
 }

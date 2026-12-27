@@ -6,12 +6,14 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -25,24 +27,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.offset
 import com.mimore.app.ui.theme.MimoreTheme
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Qwen / DeepSeek Android-style push-reveal sidebar.
+ * Qwen / DeepSeek Android-style push-reveal sidebar with full-screen horizontal swipe support.
  *
- * - Reveals the sidebar on the left (~80% screen width, max 340.dp) while smoothly
- *   translating the main pane horizontally to the right with 1:1 finger tracking and spring snap.
- * - Immediately dismisses the soft keyboard and clears input focus the instant an open drag
- *   begins or [isOpen] toggles to true.
+ * - Swipe right from anywhere on the main screen (avoids fighting Android's left-edge Back gesture)
+ *   to push the main pane horizontally right and reveal the ~80% sidebar underneath.
+ * - Yields cleanly to vertical scrolling and inner horizontal carousels (e.g. LazyRow pills).
+ * - Immediately hides the IME keyboard and clears focus the instant a swipe-to-open gesture begins.
  */
 @Composable
 fun PushRevealSidebarLayout(
@@ -62,7 +67,6 @@ fun PushRevealSidebarLayout(
     val progress = remember { Animatable(if (isOpen) 1f else 0f) }
     var isDragging by remember { mutableStateOf(false) }
 
-    // Ensure keyboard & focus are dismissed immediately when opened via button or gesture.
     LaunchedEffect(isOpen) {
         if (isOpen) {
             keyboardController?.hide()
@@ -84,29 +88,90 @@ fun PushRevealSidebarLayout(
             .fillMaxSize()
             .background(p.background),
     ) {
-        val maxWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val sidebarWidthDp = minOf(maxWidth * 0.80f, 340.dp)
         val sidebarWidthPx = with(density) { sidebarWidthDp.toPx() }.coerceAtLeast(1f)
-        val edgeWidthPx = with(density) { 44.dp.toPx() }
 
         val currentProgress = progress.value.coerceIn(0f, 1f)
         val cornerRadius = (24f * currentProgress).dp
         val shiftedShape = RoundedCornerShape(cornerRadius)
 
-        // Left-side revealed sidebar pane
+        // Left-side revealed sidebar pane (also supports swiping left to close)
         Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(sidebarWidthDp)
                 .graphicsLayer {
-                    translationX = -sidebarWidthPx * 0.22f * (1f - currentProgress)
-                    alpha = 0.72f + 0.28f * currentProgress
+                    translationX = -sidebarWidthPx * 0.18f * (1f - currentProgress)
+                    alpha = 0.78f + 0.22f * currentProgress
+                }
+                .pointerInput(isOpen, sidebarWidthPx) {
+                    if (!isOpen) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val touchSlop = viewConfiguration.touchSlop
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var draggingSidebar = false
+                        val tracker = VelocityTracker()
+                        tracker.addPosition(down.uptimeMillis, down.position)
+
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (draggingSidebar) {
+                                    isDragging = false
+                                    val vx = tracker.calculateVelocity().x
+                                    val shouldStayOpen = when {
+                                        vx < -600f -> false
+                                        vx > 600f -> true
+                                        else -> progress.value >= 0.60f
+                                    }
+                                    onOpenChange(shouldStayOpen)
+                                    scope.launch {
+                                        progress.animateTo(
+                                            targetValue = if (shouldStayOpen) 1f else 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = 380f,
+                                            ),
+                                        )
+                                    }
+                                }
+                                break
+                            }
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            val delta = change.positionChange()
+                            if (!draggingSidebar) {
+                                if (change.isConsumed) break
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
+                                    // Vertical scroll inside sidebar list — let it scroll normally.
+                                    break
+                                }
+                                if (totalDx < -touchSlop && abs(totalDx) > abs(totalDy) * 1.25f) {
+                                    draggingSidebar = true
+                                    isDragging = true
+                                    change.consume()
+                                }
+                            } else {
+                                change.consume()
+                                val next = (progress.value + delta.x / sidebarWidthPx).coerceIn(0f, 1f)
+                                scope.launch { progress.snapTo(next) }
+                            }
+                        }
+                        if (isDragging && draggingSidebar) {
+                            isDragging = false
+                        }
+                    }
                 },
         ) {
             sidebarContent()
         }
 
-        // Main pane translates right smoothly alongside the sidebar
+        // Main pane translates right smoothly alongside the sidebar.
+        // Uses full-screen horizontal slop detection so users can swipe right anywhere on screen.
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -119,31 +184,31 @@ fun PushRevealSidebarLayout(
                         Modifier
                     },
                 )
-                .background(p.background),
-        ) {
-            mainContent()
+                .background(p.background)
+                .pointerInput(gesturesEnabled, isOpen, sidebarWidthPx) {
+                    if (!gesturesEnabled && !isOpen) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val touchSlop = viewConfiguration.touchSlop
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var draggingMain = false
+                        val tracker = VelocityTracker()
+                        tracker.addPosition(down.uptimeMillis, down.position)
 
-            // Conflict-free left-edge drag zone when closed so vertical lists & horizontal carousels stay responsive.
-            if (!isOpen && gesturesEnabled) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .width(28.dp)
-                        .pointerInput(sidebarWidthPx) {
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    isDragging = true
-                                    keyboardController?.hide()
-                                    focusManager.clearFocus(force = true)
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val next = (progress.value + dragAmount / sidebarWidthPx).coerceIn(0f, 1f)
-                                    scope.launch { progress.snapTo(next) }
-                                },
-                                onDragEnd = {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (draggingMain) {
                                     isDragging = false
-                                    val shouldOpen = progress.value >= 0.30f
+                                    val vx = tracker.calculateVelocity().x
+                                    val shouldOpen = when {
+                                        vx > 600f -> true
+                                        vx < -600f -> false
+                                        isOpen -> progress.value >= 0.62f
+                                        else -> progress.value >= 0.28f
+                                    }
                                     onOpenChange(shouldOpen)
                                     scope.launch {
                                         progress.animateTo(
@@ -154,50 +219,51 @@ fun PushRevealSidebarLayout(
                                             ),
                                         )
                                     }
-                                },
-                                onDragCancel = {
-                                    isDragging = false
-                                    scope.launch { progress.animateTo(0f, spring(stiffness = 380f)) }
-                                },
-                            )
-                        },
-                )
-            }
+                                }
+                                break
+                            }
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            val delta = change.positionChange()
+                            if (!draggingMain) {
+                                // Respect inner scrollable carousels (e.g. LazyRow suggestion pills) and sliders.
+                                if (change.isConsumed) break
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
+                                    // Vertical scroll gesture — yield cleanly.
+                                    break
+                                }
+                                val wantsOpen = !isOpen && totalDx > touchSlop && abs(totalDx) > abs(totalDy) * 1.25f
+                                val wantsClose = isOpen && totalDx < -touchSlop && abs(totalDx) > abs(totalDy) * 1.25f
+                                if (wantsOpen || wantsClose) {
+                                    draggingMain = true
+                                    isDragging = true
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus(force = true)
+                                    change.consume()
+                                    val next = (progress.value + totalDx / sidebarWidthPx).coerceIn(0f, 1f)
+                                    scope.launch { progress.snapTo(next) }
+                                }
+                            } else {
+                                change.consume()
+                                val next = (progress.value + delta.x / sidebarWidthPx).coerceIn(0f, 1f)
+                                scope.launch { progress.snapTo(next) }
+                            }
+                        }
+                        if (isDragging && draggingMain) {
+                            isDragging = false
+                        }
+                    }
+                },
+        ) {
+            mainContent()
 
-            // Full-pane tap-to-dismiss & drag-left-to-close overlay when sidebar is revealed.
+            // Subtle tap-to-dismiss scrim over shifted main content
             if (currentProgress > 0.01f) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = (if (p.isDark) 0.24f else 0.12f) * currentProgress))
-                        .pointerInput(sidebarWidthPx) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { isDragging = true },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val next = (progress.value + dragAmount / sidebarWidthPx).coerceIn(0f, 1f)
-                                    scope.launch { progress.snapTo(next) }
-                                },
-                                onDragEnd = {
-                                    isDragging = false
-                                    val shouldStayOpen = progress.value >= 0.60f
-                                    onOpenChange(shouldStayOpen)
-                                    scope.launch {
-                                        progress.animateTo(
-                                            targetValue = if (shouldStayOpen) 1f else 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = 380f,
-                                            ),
-                                        )
-                                    }
-                                },
-                                onDragCancel = {
-                                    isDragging = false
-                                    scope.launch { progress.animateTo(1f, spring(stiffness = 380f)) }
-                                },
-                            )
-                        }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
