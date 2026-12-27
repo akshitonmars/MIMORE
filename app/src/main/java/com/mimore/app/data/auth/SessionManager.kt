@@ -63,7 +63,7 @@ class SessionManager(
     private val securePreferences: SecurePreferences,
     private val avatarImageCache: AvatarImageCache?,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val firebaseAuthProvider: () -> FirebaseAuth? = { runCatching { FirebaseAuth.getInstance() }.getOrNull() },
+    private val firebaseAuthProvider: () -> FirebaseAuth? = ::defaultFirebaseAuth,
 ) {
     @Inject
     constructor(
@@ -75,7 +75,7 @@ class SessionManager(
         securePreferences = securePreferences,
         avatarImageCache = avatarImageCache,
         ioDispatcher = Dispatchers.IO,
-        firebaseAuthProvider = { runCatching { FirebaseAuth.getInstance() }.getOrNull() },
+        firebaseAuthProvider = ::defaultFirebaseAuth,
     )
 
     private val _authState = MutableStateFlow<AuthState>(AuthState.Initializing)
@@ -341,5 +341,11 @@ class SessionManager(
     companion object {
         const val LOCAL_GUEST_UID = "local_guest"
         private const val TAG = "SessionManager"
+
+        private fun defaultFirebaseAuth(): FirebaseAuth? = try {
+            FirebaseAuth.getInstance()
+        } catch (_: Throwable) {
+            null
+        }
     }
 }
