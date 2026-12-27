@@ -150,10 +150,14 @@ export async function handleSendVerify(req, res) {
     const cleanName = typeof displayName === 'string' && displayName.trim() ? displayName.trim() : 'there';
 
     const baseUrl = resolveBaseUrl(req);
-    const verifyLink = await admin.auth().generateEmailVerificationLink(cleanEmail, {
+    const rawVerifyLink = await admin.auth().generateEmailVerificationLink(cleanEmail, {
       url: `${baseUrl}/auth/action`,
       handleCodeInApp: false,
     });
+    // Rewrite Firebase's default /__/auth/action link directly to our custom branded page
+    // so it works even if Firebase Console's "Customize action URL" setting cannot be saved.
+    const parsedLink = new URL(rawVerifyLink);
+    const verifyLink = `${baseUrl}/auth/action${parsedLink.search}`;
 
     const brevoRes = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
