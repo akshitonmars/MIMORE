@@ -76,6 +76,7 @@ interface InferenceGateway {
 data class Tier0ActionOutcome(
     val success: Boolean,
     val detail: String,
+    val launchedPackage: String? = null,
 )
 
 /**
@@ -87,6 +88,9 @@ interface Tier0Gateway {
     suspend fun launchApp(appNameOrPackage: String): Tier0ActionOutcome
     fun openPlayStore(appNameOrPackage: String): Tier0ActionOutcome =
         Tier0ActionOutcome(false, "Play Store redirect is unavailable")
+    fun openDeepLink(uri: String, targetPackage: String? = null): Tier0ActionOutcome =
+        Tier0ActionOutcome(false, "Deep link launch is unavailable")
+    fun getDiscoveredDeepLinks(packageName: String, goal: String): List<String> = emptyList()
     suspend fun openWebsite(url: String): Tier0ActionOutcome = Tier0ActionOutcome(false, "Website navigation is unavailable")
     suspend fun openSettings(target: String): Tier0ActionOutcome
     suspend fun shareLocalFile(keywordOrPath: String, targetPackage: String?, caption: String?): Tier0ActionOutcome

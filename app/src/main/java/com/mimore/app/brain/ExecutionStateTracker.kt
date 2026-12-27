@@ -126,8 +126,8 @@ class ExecutionStateTracker(
         loopDetector.evaluateLoop(screen, decision, sig, goal)?.let { return it }
         val blockedSet = blockedActionsByScreen[screen.screenHash]
 
-        if (act == AgentActionType.OPEN_APP || act == AgentActionType.OPEN_SETTINGS) {
-            val targetKey = decision.text.orEmpty().trim().lowercase()
+        if (act == AgentActionType.OPEN_APP || act == AgentActionType.OPEN_SETTINGS || act == AgentActionType.DEEP_LINK) {
+            val targetKey = (decision.uri ?: decision.appName ?: decision.text).orEmpty().trim().lowercase()
             if (targetKey.isNotBlank() && targetKey in failedNavTargets) {
                 return LoopDecision.GracefulStop(
                     "Stopped gracefully: repeated failed navigation target '${decision.text.orEmpty()}'.",
@@ -274,7 +274,9 @@ class ExecutionStateTracker(
                 }
                 AgentActionType.TYPE -> "type#${decision.nodeId}:${decision.text.orEmpty().take(24)}"
                 AgentActionType.SCROLL -> "scroll:${decision.direction ?: "down"}"
-                AgentActionType.OPEN_APP -> "open_app:${decision.text.orEmpty()}"
+                AgentActionType.OPEN_APP -> "open_app:${decision.appName ?: decision.text.orEmpty()}"
+                AgentActionType.DEEP_LINK -> "deep_link:${(decision.uri ?: decision.text.orEmpty()).take(40)}"
+                AgentActionType.FETCH_AND_FILL_OTP -> "fetch_and_fill_otp"
                 AgentActionType.OPEN_SETTINGS -> "open_settings:${decision.text.orEmpty()}"
                 AgentActionType.SHARE_FILE -> "share_file:${decision.text.orEmpty()}"
                 else -> decision.actionType.name.lowercase()

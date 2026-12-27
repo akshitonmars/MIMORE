@@ -15,20 +15,7 @@ import javax.inject.Singleton
 class IntentExecutor @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    private val knownPackages = mapOf(
-        "zomato" to "com.application.zomato",
-        "swiggy" to "in.swiggy.android",
-        "whatsapp" to "com.whatsapp",
-        "blinkit" to "com.grofers.customerapp",
-        "zepto" to "com.zeptoconsumerapp",
-        "amazon" to "in.amazon.mShop.android.shopping",
-        "flipkart" to "com.flipkart.android",
-        "youtube" to "com.google.android.youtube",
-        "chrome" to "com.android.chrome",
-        "maps" to "com.google.android.apps.maps",
-        "gmail" to "com.google.android.gm",
-        "settings" to "com.android.settings",
-    )
+    private val knownPackages = com.mimore.app.deeplink.DeepLinkRegistry.KNOWN_PACKAGES
 
     fun resolvePackageFromText(goalOrAppName: String): String? {
         val lowerGoal = goalOrAppName.trim().lowercase()
@@ -117,11 +104,15 @@ class IntentExecutor @Inject constructor(
 
     fun openPlayStoreForApp(appNameOrPackage: String): Boolean {
         val trimmed = appNameOrPackage.trim()
-        val isPackageName = trimmed.contains('.') && !trimmed.contains(' ')
-        val marketUri = if (isPackageName) {
-            "market://details?id=${Uri.encode(trimmed)}"
+        val resolvedPkg = if (trimmed.contains('.') && !trimmed.contains(' ')) {
+            trimmed
         } else {
-            "market://search?q=${Uri.encode(trimmed)}"
+            knownPackages[trimmed.lowercase()]
+        }
+        val marketUri = if (resolvedPkg != null) {
+            "market://details?id=${Uri.encode(resolvedPkg)}"
+        } else {
+            "market://search?q=${Uri.encode(trimmed)}&c=apps"
         }
         val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse(marketUri)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -136,8 +127,8 @@ class IntentExecutor @Inject constructor(
         if (runCatching { context.startActivity(genericMarket); true }.getOrDefault(false)) {
             return true
         }
-        val webUrl = if (isPackageName) {
-            "https://play.google.com/store/apps/details?id=${Uri.encode(trimmed)}"
+        val webUrl = if (resolvedPkg != null) {
+            "https://play.google.com/store/apps/details?id=${Uri.encode(resolvedPkg)}"
         } else {
             "https://play.google.com/store/search?q=${Uri.encode(trimmed)}&c=apps"
         }

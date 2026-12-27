@@ -105,6 +105,7 @@ class SomRenderer @Inject constructor() {
             val textBounds = Rect()
             var markedCount = 0
             for (node in screen.nodes) {
+                if (markedCount >= MAX_SOM_BADGES) break
                 if (!node.clickable && !node.editable && !node.parentClickable && !node.isVirtualOcr) continue
                 val rawBounds = screen.nodeTargets[node.nodeId]?.bounds ?: continue
                 if (!rawBounds.isValidArea) continue
@@ -150,7 +151,8 @@ class SomRenderer @Inject constructor() {
     companion object {
         const val TARGET_WIDTH_PX = 720
         const val JPEG_QUALITY = 55
-        private val INK_PRIMARY_COLOR = Color.rgb(0x19, 0x18, 0x15)
+        const val MAX_SOM_BADGES = 35
+        private val INK_PRIMARY_COLOR = Color.argb(217, 0x19, 0x18, 0x15)
         private val BOX_STROKE_COLOR = Color.argb(120, 0x19, 0x18, 0x15)
     }
 }

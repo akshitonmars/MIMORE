@@ -44,9 +44,9 @@ object MimoreUpdateManager {
     private const val PACKAGE_NAME = "com.mimore.app"
     private const val MAX_APK_BYTES = 250L * 1024L * 1024L
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
+    private val http = com.mimore.app.brain.OkHttpTransport.sharedClient.newBuilder()
         .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 

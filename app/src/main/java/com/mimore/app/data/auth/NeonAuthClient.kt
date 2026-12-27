@@ -85,11 +85,7 @@ class NeonAuthClient @Inject constructor(
         encodeDefaults = true
         explicitNulls = false
     }
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .build()
+    private val client = com.mimore.app.brain.OkHttpTransport.sharedClient
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     init {

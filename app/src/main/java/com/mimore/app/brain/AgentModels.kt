@@ -12,6 +12,8 @@ enum class AgentActionType {
     HOME,
     WAIT,
     OPEN_APP,
+    DEEP_LINK,
+    FETCH_AND_FILL_OTP,
     OPEN_SETTINGS,
     SHARE_FILE,
     ASK_USER,
@@ -28,6 +30,8 @@ enum class AgentActionType {
                 "home" -> HOME
                 "wait" -> WAIT
                 "open_app" -> OPEN_APP
+                "deep_link" -> DEEP_LINK
+                "fetch_and_fill_otp" -> FETCH_AND_FILL_OTP
                 "open_settings" -> OPEN_SETTINGS
                 "share_file" -> SHARE_FILE
                 "ask_user" -> ASK_USER
@@ -70,6 +74,9 @@ data class AgentDecision(
     val action: String = "ask_user",
     @SerialName("node_id")
     val nodeId: Int? = null,
+    @SerialName("app_name")
+    val appName: String? = null,
+    val uri: String? = null,
     @SerialName("x_pct")
     val xPct: Float? = null,
     @SerialName("y_pct")
@@ -246,6 +253,15 @@ object PermissionEvaluator {
         val isParanoid = levelLower == "paranoid"
 
         return when (decision.actionType) {
+            AgentActionType.DEEP_LINK -> {
+                val targetUri = (decision.uri ?: decision.text).orEmpty().lowercase()
+                if (targetUri.startsWith("upi://") || targetUri.contains("pay?") || targetUri.contains("/checkout")) {
+                    if (policy.confirmPaymentsAndOrders || isStrictOrHigher) PermissionLevel.LEVEL_3_CONFIRM
+                    else PermissionLevel.LEVEL_1_READ
+                } else {
+                    PermissionLevel.LEVEL_1_READ
+                }
+            }
             AgentActionType.SHARE_FILE -> {
                 if (vipAutoApproved && !isParanoid) PermissionLevel.LEVEL_2_VIP_AUTO
                 else if (policy.confirmFileShares || isStrictOrHigher) PermissionLevel.LEVEL_3_CONFIRM

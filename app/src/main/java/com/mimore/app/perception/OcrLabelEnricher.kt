@@ -107,20 +107,25 @@ class OcrLabelEnricher @Inject constructor(
             screen.nodes.count { !it.text.isNullOrBlank() || !it.desc.isNullOrBlank() } < 3
 
         // Synthesize [OCR_VIRTUAL] nodes whenever XML clickables < 3 (e.g. Blinkit nodes=0, ocr=8)
-        // OR when an OCR element does not overlap any existing XML node.
-        val virtualNodes = mutableListOf<OcrTextElement>()
-        val existingBounds = screen.nodes.mapNotNull { screen.nodeTargets[it.nodeId]?.bounds }
+        // OR when an OCR element has IoU < 0.25 with all existing clickable XML nodes.
+        val clickableBounds = screen.nodes
+            .filter { it.clickable && it.enabled }
+            .mapNotNull { screen.nodeTargets[it.nodeId]?.bounds }
+        val candidateVirtuals = mutableListOf<OcrTextElement>()
         if (isSparse || sanitized.size > usedIndices.size) {
             for (idx in sanitized.indices) {
                 if (idx in usedIndices) continue
                 val el = sanitized[idx]
-                val overlapsAnyXml = existingBounds.any { intersects(el.bounds, it) }
-                if (isSparse || !overlapsAnyXml) {
-                    virtualNodes += el
-                    if (virtualNodes.size >= MAX_VIRTUAL_OCR_NODES) break
+                val maxIoU = clickableBounds.maxOfOrNull { computeIoU(el.bounds, it) } ?: 0f
+                if (isSparse || maxIoU < VIRTUAL_OCR_IOU_THRESHOLD) {
+                    candidateVirtuals += el
                 }
             }
         }
+        // Keep the top 25 clearest/largest OCR blocks so trees stay compact.
+        val virtualNodes = candidateVirtuals
+            .sortedByDescending { it.bounds.width * it.bounds.height }
+            .take(MAX_VIRTUAL_OCR_NODES)
 
         val sparseLines = if (isSparse && virtualNodes.isEmpty()) {
             sanitized.filterIndexed { idx, _ -> idx !in usedIndices }
@@ -140,7 +145,8 @@ class OcrLabelEnricher @Inject constructor(
     }
 
     companion object {
-        private const val MAX_VIRTUAL_OCR_NODES = 24
+        private const val MAX_VIRTUAL_OCR_NODES = 25
+        private const val VIRTUAL_OCR_IOU_THRESHOLD = 0.25f
     }
 
     private suspend fun extractElements(bitmap: Bitmap, coordScale: Float = 1f): List<OcrTextElement> {
@@ -173,6 +179,16 @@ class OcrLabelEnricher @Inject constructor(
                     if (cont.isActive) cont.resume(emptyList())
                 }
         }
+    }
+
+    private fun computeIoU(a: NodeBounds, b: NodeBounds): Float {
+        if (!a.isValidArea || !b.isValidArea) return 0f
+        val overlapW = (min(a.right, b.right) - max(a.left, b.left)).coerceAtLeast(0)
+        val overlapH = (min(a.bottom, b.bottom) - max(a.top, b.top)).coerceAtLeast(0)
+        val inter = overlapW * overlapH
+        if (inter <= 0) return 0f
+        val union = (a.width * a.height) + (b.width * b.height) - inter
+        return if (union > 0) inter.toFloat() / union.toFloat() else 0f
     }
 
     private fun intersects(ocr: NodeBounds, node: NodeBounds): Boolean {

@@ -87,26 +87,33 @@ class AccessibilityBridge @Inject constructor(
         _blockedBanner.value = if (check.isBlocked) check.reason else null
     }
 
+    @Volatile
+    private var lastUiEventAtMs: Long = 0L
+
     fun notifyUiEvent() {
+        lastUiEventAtMs = System.currentTimeMillis()
         _uiEventVersion.value = _uiEventVersion.value + 1L
     }
 
     override suspend fun awaitUiTransition(maxWaitMs: Long, minWaitMs: Long) {
         if (maxWaitMs <= 0L) return
         val startVersion = _uiEventVersion.value
+        val debounceMs = 250L
         val floor = minWaitMs.coerceAtMost(maxWaitMs)
         kotlinx.coroutines.delay(floor)
-        val remaining = (maxWaitMs - floor).coerceAtLeast(0L)
-        if (remaining <= 0L) return
-        var elapsed = 0L
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + (maxWaitMs - floor).coerceAtLeast(0L)
         val pollMs = 35L
-        while (elapsed < remaining) {
+        var sawEvent = _uiEventVersion.value > startVersion
+        while (System.currentTimeMillis() < deadline) {
             if (_uiEventVersion.value > startVersion) {
-                kotlinx.coroutines.delay(70L)
+                sawEvent = true
+            }
+            val quietFor = System.currentTimeMillis() - lastUiEventAtMs
+            if (sawEvent && quietFor >= debounceMs) {
                 return
             }
             kotlinx.coroutines.delay(pollMs)
-            elapsed += pollMs
         }
     }
 
@@ -289,15 +296,18 @@ class AccessibilityBridge @Inject constructor(
     }
 
     override suspend fun awaitVisualStability(maxWaitMs: Long, debounceMs: Long): Long? {
-        awaitUiTransition(maxWaitMs = debounceMs.coerceAtMost(maxWaitMs), minWaitMs = debounceMs.coerceAtMost(120L))
+        val cappedMax = maxWaitMs.coerceAtMost(2200L)
+        awaitUiTransition(maxWaitMs = debounceMs.coerceAtMost(cappedMax), minWaitMs = debounceMs.coerceAtMost(120L))
         var prevHash = captureDHash() ?: return null
         var elapsed = debounceMs
         val stepDelay = 250L
-        while (elapsed < maxWaitMs) {
+        while (elapsed < cappedMax) {
             kotlinx.coroutines.delay(stepDelay)
             elapsed += stepDelay
             val nextHash = captureDHash() ?: return prevHash
-            if (ScreenDiffGuard.isSameVisualFrame(prevHash, nextHash)) {
+            val isLoading = lastPrunedScreen?.isLoading == true
+            val stillMoving = ScreenDiffGuard.hammingDistance(prevHash, nextHash) > ScreenDiffGuard.ANIMATION_HAMMING_THRESHOLD
+            if (!isLoading && !stillMoving) {
                 return nextHash
             }
             prevHash = nextHash
@@ -345,6 +355,22 @@ class AccessibilityBridge @Inject constructor(
         runCatching {
             val cm = svc.getSystemService(android.content.ClipboardManager::class.java)
             cm?.setPrimaryClip(android.content.ClipData.newPlainText("mimore_input", text))
+        }
+    }
+
+    fun getClipboardText(): String? {
+        val svc = service ?: return null
+        return runCatching {
+            val cm = svc.getSystemService(android.content.ClipboardManager::class.java)
+            cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(svc)?.toString()
+        }.getOrNull()
+    }
+
+    fun clearClipboard() {
+        val svc = service ?: return
+        runCatching {
+            val cm = svc.getSystemService(android.content.ClipboardManager::class.java)
+            cm?.clearPrimaryClip()
         }
     }
 

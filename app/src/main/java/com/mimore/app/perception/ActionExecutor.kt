@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import com.mimore.app.brain.UiActionGateway
 import com.mimore.app.data.prefs.BackendConfigSource
+import com.mimore.app.security.LocalSecretVault
 import kotlinx.coroutines.delay
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,6 +25,7 @@ class ActionExecutor @Inject constructor(
     private val accessibilityBridge: AccessibilityBridge,
     private val hardBlockGuard: HardBlockGuard,
     private val configSource: BackendConfigSource,
+    private val localSecretVault: LocalSecretVault? = null,
 ) : UiActionGateway {
     @Volatile
     var lastTapNormalizedXY: Pair<Float, Float>? = null
@@ -60,8 +62,8 @@ class ActionExecutor @Inject constructor(
                     val dist = ScreenDiffGuard.hammingDistance(beforeHash, afterHash)
                     lastDiffHamming = dist
                     if (ScreenDiffGuard.isSameVisualFrame(beforeHash, afterHash)) {
-                        // Tiny offset gesture retry for edge-sensitive Flutter/Canvas buttons
-                        accessibilityBridge.dispatchTapGesture(cx + 6f, cy + 4f, durationMs = 70L)
+                        // Tiny (+4px, +4px) micro-offset gesture retry for edge-sensitive Flutter/Canvas buttons
+                        accessibilityBridge.dispatchTapGesture(cx + 4f, cy + 4f, durationMs = 70L)
                     }
                 }
             }
@@ -128,7 +130,7 @@ class ActionExecutor @Inject constructor(
                         val cx = target.bounds.centerX.toFloat()
                         val cy = target.bounds.centerY.toFloat()
                         val retried = accessibilityBridge.dispatchTapGesture(cx, cy, durationMs = 70L)
-                            || accessibilityBridge.dispatchTapGesture(cx + 6f, cy + 4f, durationMs = 70L)
+                            || accessibilityBridge.dispatchTapGesture(cx + 4f, cy + 4f, durationMs = 70L)
                         if (retried) {
                             return ActionResult.Success("$actionLabel (local gesture fallback)")
                         }
@@ -209,23 +211,44 @@ class ActionExecutor @Inject constructor(
             return ActionResult.Failed("Selected input target is not an enabled editable field")
         }
 
+        // Resolve ephemeral local secret placeholders (e.g. {{USER_PHONE_1}}) strictly on-device
+        // right before injection; never echo resolved value into returned logs/detail strings.
+        val resolvedText = localSecretVault?.resolveForLocalExecution(text) ?: text
+
         // 2-Stage Type Cascade:
-        // Stage 1: ACTION_SET_TEXT, verify node.text actually populated.
-        // Stage 2: If still blank (stubborn WebView/React Native input), Clipboard + ACTION_PASTE.
+        // Stage 1: Focus + ACTION_SET_TEXT, wait 150ms, verify node.text actually stuck.
+        // Stage 2: If empty/rejected, copy to ClipboardManager (cleared/restored for sensitive input),
+        //          tap center of node to focus, fire ACTION_PASTE.
         editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, resolvedText)
         }
         val setOk = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        delay(80)
+        delay(150)
         editableNode.refresh()
         val currentText = editableNode.text?.toString().orEmpty()
-        val needsPasteFallback = !setOk || (text.isNotBlank() && currentText.isBlank())
+        val needsPasteFallback = !setOk || (resolvedText.isNotBlank() && currentText.isBlank())
         var usedPasteFallback = false
         if (needsPasteFallback) {
-            accessibilityBridge.copyToClipboard(text)
+            val isSensitive = editableNode.isPassword ||
+                resolvedText != text ||
+                resolvedText.matches(Regex("""^\d{4,6}$""")) ||
+                resolvedText.matches(Regex("""^[6-9]\d{9}$"""))
+            val prevClip = if (!isSensitive) accessibilityBridge.getClipboardText() else null
+            accessibilityBridge.copyToClipboard(resolvedText)
+            val rect = android.graphics.Rect()
+            editableNode.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) {
+                accessibilityBridge.dispatchTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat(), durationMs = 70L)
+                delay(80)
+            }
             editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             val pasted = editableNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            if (isSensitive) {
+                accessibilityBridge.clearClipboard()
+            } else if (prevClip != null) {
+                accessibilityBridge.copyToClipboard(prevClip)
+            }
             if (!pasted && !setOk) {
                 return ActionResult.Failed("Failed to type or paste text into selected input #$resolvedId")
             }

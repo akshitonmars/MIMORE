@@ -87,9 +87,9 @@ class VoiceModelManager @Inject constructor(
         File(context.filesDir, "mimore_models").apply { mkdirs() }
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+    private val client = com.mimore.app.brain.OkHttpTransport.sharedClient.newBuilder()
         .readTimeout(45, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }

@@ -70,8 +70,18 @@ class ActionVerificationEngine @Inject constructor() {
             )
 
             AgentActionType.OPEN_APP -> ExpectedTransition(
-                description = modelExpectation.ifBlank { "Open ${decision.text ?: "target app"}" },
+                description = modelExpectation.ifBlank { "Open ${decision.appName ?: decision.text ?: "target app"}" },
                 expectPackageChange = true,
+                expectScreenChange = true,
+            )
+
+            AgentActionType.DEEP_LINK -> ExpectedTransition(
+                description = modelExpectation.ifBlank { "Open deep link ${decision.uri ?: decision.text ?: ""}".trim() },
+                expectScreenChange = true,
+            )
+
+            AgentActionType.FETCH_AND_FILL_OTP -> ExpectedTransition(
+                description = "Fetch and fill OTP locally (redacted)",
                 expectScreenChange = true,
             )
 

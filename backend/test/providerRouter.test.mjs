@@ -8,6 +8,7 @@ import {
   getProviderConfigs,
   mergeOmniParserDetections,
   parseCloudflareCredentials,
+  parseFirstJsonObject,
   planIntentAndTier,
 } from '../api/v1/_lib/providerRouter.js';
 import { CORE_AGENT_SYSTEM_PROMPT } from '../api/v1/_lib/intelligencePromptBuilder.js';
@@ -59,10 +60,11 @@ test('completion-check prompt treats planner completion as unverified and requir
   assert.match(prompt, /Cart is empty/);
 });
 
-test('bounds max_tokens per task instead of defaulting to 65536', () => {
+test('bounds max_tokens per task to 320 across XML and vision calls', () => {
   assert.equal(computeTaskMaxTokens({ step: 2, requiresPlanning: false }, 1024, {}), 320);
-  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 450);
-  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 380, {}), 380);
+  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 1536, {}), 320);
+  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true, screenshotBase64: 'YWJj' }, 1536, {}), 320);
+  assert.equal(computeTaskMaxTokens({ step: 1, requiresPlanning: true }, 280, {}), 280);
 });
 
 test('does not retry HTTP 402 insufficient credits and deprioritizes exhausted provider', async () => {
@@ -124,8 +126,6 @@ test('does not retry HTTP 402 insufficient credits and deprioritizes exhausted p
 
 test('retries last healthy provider with jittered backoff on 503 and succeeds', async () => {
   const registry = new ProviderHealthRegistry();
-  // Put sibling gemini_helium in cooldown so gemini really is the last healthy provider.
-  registry.recordFailure('gemini_helium', { status: 503, message: 'Temporary overload' });
   const sleepCalls = [];
   let geminiAttempts = 0;
 
@@ -438,7 +438,7 @@ test('NVIDIA NIM disables thinking mode and Groq gpt-oss uses low reasoning_effo
   assert.equal(groqFallback.ok, true);
   assert.equal(nvidiaTimeouts, 1, '408 timeout must not retry twice');
   assert.equal(groqBody.reasoning_effort, 'low');
-  assert.ok(groqBody.max_tokens >= 360 && groqBody.max_tokens <= 420);
+  assert.ok(groqBody.max_tokens <= 320);
 });
 
 test('createGeminiLiveSession discovers Live model and mints ephemeral token without leaking key', async () => {
@@ -741,7 +741,10 @@ test('durable task state survives history truncation and preserves navigation/ca
   assert.ok(prompt.includes('TASK_STATE (durable; preserve across steps):'));
   assert.ok(prompt.includes('ITEM_QUOTA=bread: 2/2'));
   assert.ok(prompt.includes('PROHIBITED_ACTIONS=ADD_TO_CART'));
-  assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('once the verified quota is met, never add another item'));
+  assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('SHARE-BEFORE-SWITCH'));
+  assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('SEARCH-BEFORE-TAP'));
+  assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('AUTO-SAVE'));
+  assert.ok(CORE_AGENT_SYSTEM_PROMPT.includes('DEEP-LINK-FIRST'));
 });
 
 test('escalates VERIFY_CART_CONTENTS and keeps 10 step history entries', async () => {
@@ -896,11 +899,11 @@ test('disables Gemini thinking on routine UI steps and keeps light thinking on p
     { env: { GEMINI_API_KEY: 'gem-key' }, fetchImpl, healthRegistry: new ProviderHealthRegistry(), sleepImpl: async () => {}, logger: () => {} },
   );
 
-  // Default Gemini 3.5 Flash-Lite uses discrete thinkingLevel ("minimal" / "low") instead of thinkingBudget: 0.
+  // All Gemini 3+ calls use thinkingLevel="LOW" with zero thinking_budget.
   assert.deepEqual(seenThinking, [
-    { thinkingLevel: 'minimal' },
-    { thinkingLevel: 'minimal' },
-    { thinkingLevel: 'low' },
+    { thinkingLevel: 'LOW' },
+    { thinkingLevel: 'LOW' },
+    { thinkingLevel: 'LOW' },
   ]);
   assert.equal(routine.body.decision.action, 'tap');
   assert.equal(planning.body.decision.action, 'tap');
@@ -932,7 +935,17 @@ test('retries Gemini HTTP 400 INVALID_ARGUMENT without thinkingConfig and infers
   assert.equal(res.body.decision.text, 'YouTube');
 });
 
-test('extracts first balanced JSON object when Groq emits trailing/duplicate JSON', async () => {
+test('extracts first balanced JSON object when Groq emits trailing garbage or duplicate JSON', async () => {
+  const withGarbage = '```json\n{"thought":"Tap search","action":"tap_node","node_id":5,"short_label":"Opened search"} trailing note {ignored}\n```';
+  const parsed = parseFirstJsonObject(withGarbage);
+  assert.equal(parsed.action, 'tap_node');
+  assert.equal(parsed.node_id, 5);
+
+  const withBracesInString = '{"thought":"Check {milk} pack","action":"type_text","node_id":2,"text":"a}b"}{"action":"wait"}';
+  const parsed2 = parseFirstJsonObject(withBracesInString);
+  assert.equal(parsed2.action, 'type_text');
+  assert.equal(parsed2.text, 'a}b');
+
   const fetchImpl = async () =>
     jsonResponse(200, {
       choices: [{
@@ -950,6 +963,18 @@ test('extracts first balanced JSON object when Groq emits trailing/duplicate JSO
   assert.equal(res.ok, true);
   assert.equal(res.body.decision.action, 'tap');
   assert.equal(res.body.decision.node_id, 5);
+});
+
+test('circuit breaker enforces 30min on 402/401, 60s on Groq 429, and 180s on 408/503', () => {
+  const reg = new ProviderHealthRegistry();
+  const t0 = 1_000_000;
+  reg.recordFailure('openrouter', { status: 402, permanent: true, message: 'No credits' }, t0);
+  reg.recordFailure('groq', { status: 429, retryable: true, message: 'TPM' }, t0, { model: 'openai/gpt-oss-20b' });
+  reg.recordFailure('gemini_vision', { status: 503, retryable: true, message: 'Overloaded' }, t0, { model: 'gemini-3.8-flash' });
+
+  assert.equal(reg.getState('openrouter').cooldownUntilMs - t0, 30 * 60 * 1000);
+  assert.equal(reg.getState('groq', 'openai/gpt-oss-20b').cooldownUntilMs - t0, 60 * 1000);
+  assert.equal(reg.getState('gemini_vision', 'gemini-3.8-flash').cooldownUntilMs - t0, 180 * 1000);
 });
 
 test('routes SOM_VISION without gemini-helium: gemini-3.8-flash (4s) -> cloudflare -> qwen_vl with 180s breaker', async () => {
@@ -1027,7 +1052,7 @@ test('routes SOM_VISION without gemini-helium: gemini-3.8-flash (4s) -> cloudfla
   assert.deepEqual(seenCalls, ['cloudflare']);
 });
 
-test('routes XML_ONLY through groq 20b -> groq 120b -> gemini-3.5-flash-lite -> gemini-helium -> nvidia', async () => {
+test('routes XML_ONLY through groq 20b -> groq 120b -> gemini-3.5-flash-lite -> nvidia (no gemini-helium)', async () => {
   const seenModels = [];
   const fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body);
@@ -1075,7 +1100,6 @@ test('routes XML_ONLY through groq 20b -> groq 120b -> gemini-3.5-flash-lite -> 
     'openai/gpt-oss-20b',
     'openai/gpt-oss-120b',
     'gemini-3.5-flash-lite',
-    'gemini-helium',
     'nvidia/nemotron-3.5-lightning-30b-a3b',
   ]);
 });
@@ -1157,4 +1181,47 @@ test('normalizes new tap_xy / type_text schema and supports self-hosted GUI warm
   assert.equal(res.body.decision.x_pct, 0.5);
   assert.equal(res.body.decision.y_pct, 0.25);
   assert.ok(res.body.providerUsed.includes('Gemini'));
+});
+
+test('injects discovered_deep_links before SCREEN and normalizes deep_link decision', async () => {
+  let capturedPrompt = '';
+  const res = await executeWithOrchestration(
+    {
+      goal: 'Open my Amazon orders',
+      step: 1,
+      maxSteps: 15,
+      discovered_deep_links: ['[orders] https://www.amazon.in/gp/css/order-history'],
+      prunedScreenText: '#1 TextView "Home"',
+    },
+    {
+      env: { GROQ_API_KEY: 'groq-key' },
+      healthRegistry: new ProviderHealthRegistry(),
+      sleepImpl: async () => {},
+      logger: () => {},
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        capturedPrompt = body.messages[1].content;
+        return jsonResponse(200, {
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                thought: 'Jump directly to Amazon orders page',
+                action: 'deep_link',
+                app_name: 'in.amazon.mShop.android.shopping',
+                uri: 'https://www.amazon.in/gp/css/order-history',
+                short_label: 'Opened Amazon orders',
+              }),
+            },
+          }],
+        });
+      },
+    },
+  );
+
+  assert.equal(res.ok, true);
+  assert.ok(capturedPrompt.indexOf('DISCOVERED_DEEP_LINKS:') > 0);
+  assert.ok(capturedPrompt.indexOf('DISCOVERED_DEEP_LINKS:') < capturedPrompt.indexOf('SCREEN:'));
+  assert.equal(res.body.decision.action, 'deep_link');
+  assert.equal(res.body.decision.uri, 'https://www.amazon.in/gp/css/order-history');
+  assert.equal(res.body.decision.app_name, 'in.amazon.mShop.android.shopping');
 });

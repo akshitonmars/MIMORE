@@ -28,12 +28,16 @@ data class VisualTraceStep(
     val dHashBefore: Long?,
     val dHashAfter: Long?,
     val nodesCount: Int,
+    val clickableCount: Int = 0,
     val ocrCount: Int,
+    val prunedXml: String = "",
     val rawModelJson: String,
+    val providerAttempts: String = "",
     val actionSummary: String,
     val captureMs: Long,
     val ocrMs: Long,
     val networkMs: Long,
+    val llmMs: Long = 0L,
     val execMs: Long,
 )
 
@@ -68,6 +72,9 @@ class TraceRecorder @Inject constructor(
         taskId: Long,
         goal: String,
         outcome: String,
+        mode: String = "",
+        totalTimeMs: Long = 0L,
+        failoverChain: String = "",
     ): String? = withContext(Dispatchers.IO) {
         val steps = synchronized(this@TraceRecorder) {
             stepsByTask.remove(taskId)?.toList().orEmpty()
@@ -77,6 +84,9 @@ class TraceRecorder @Inject constructor(
             taskId = taskId,
             goal = piiRedactor.redactText(goal),
             outcome = outcome,
+            mode = mode,
+            totalTimeMs = totalTimeMs,
+            failoverChain = piiRedactor.redactText(failoverChain),
             steps = steps,
         )
         writeTraceFile(taskId, html)
@@ -92,6 +102,9 @@ class TraceRecorder @Inject constructor(
         taskId: Long,
         goal: String,
         outcome: String,
+        mode: String,
+        totalTimeMs: Long,
+        failoverChain: String,
         steps: List<VisualTraceStep>,
     ): String {
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
@@ -113,7 +126,11 @@ class TraceRecorder @Inject constructor(
             appendLine(".pill{display:inline-block;background:#33302a;border-radius:6px;padding:2px 6px;margin:2px 4px 2px 0;font-size:11px}")
             appendLine("</style></head><body>")
             appendLine("<h1>Mimore Visual Trace #${taskId % 10000}</h1>")
-            appendLine("<div class=\"meta\">Time: ${escapeHtml(ts)} &middot; Outcome: <b>${escapeHtml(outcome)}</b><br>Goal: ${escapeHtml(goal)}</div>")
+            appendLine("<div class=\"meta\">Time: ${escapeHtml(ts)} &middot; Outcome: <b>${escapeHtml(outcome)}</b> &middot; Mode: <b>${escapeHtml(mode.ifBlank { "AUTO" })}</b> &middot; Steps: <b>${steps.size}</b> &middot; Total: <b>${totalTimeMs}ms</b>")
+            if (failoverChain.isNotBlank()) {
+                appendLine("<br>Failover: ${escapeHtml(failoverChain)}")
+            }
+            appendLine("<br>Goal: ${escapeHtml(goal)}</div>")
             for (s in steps) {
                 val hamming = if (s.dHashBefore != null && s.dHashAfter != null) {
                     ScreenDiffGuard.hammingDistance(s.dHashBefore, s.dHashAfter).toString()
@@ -141,14 +158,20 @@ class TraceRecorder @Inject constructor(
                     appendLine("</div>")
                 }
                 appendLine("<div class=\"info\">")
-                appendLine("<div><span class=\"pill\">nodes=${s.nodesCount}</span><span class=\"pill\">ocr=${s.ocrCount}</span><span class=\"pill\">dHash &Delta;=$hamming</span></div>")
-                appendLine("<div><span class=\"pill\">capture=${s.captureMs}ms</span><span class=\"pill\">ocr=${s.ocrMs}ms</span><span class=\"pill\">network=${s.networkMs}ms</span><span class=\"pill\">exec=${s.execMs}ms</span></div>")
+                appendLine("<div><span class=\"pill\">nodes=${s.nodesCount}</span><span class=\"pill\">clickable=${s.clickableCount}</span><span class=\"pill\">ocr=${s.ocrCount}</span><span class=\"pill\">dHash &Delta;=$hamming</span></div>")
+                appendLine("<div><span class=\"pill\">capture=${s.captureMs}ms</span><span class=\"pill\">ocr=${s.ocrMs}ms</span><span class=\"pill\">network=${s.networkMs}ms</span><span class=\"pill\">llm=${s.llmMs}ms</span><span class=\"pill\">exec=${s.execMs}ms</span></div>")
+                if (s.providerAttempts.isNotBlank()) {
+                    appendLine("<div style=\"margin-top:6px\"><b>Providers:</b> ${escapeHtml(piiRedactor.redactText(s.providerAttempts))}</div>")
+                }
                 appendLine("<div style=\"margin-top:6px\"><b>dHash:</b> $hashBeforeHex &rarr; $hashAfterHex</div>")
                 if (s.tapXNorm != null && s.tapYNorm != null) {
                     appendLine("<div><b>Tap:</b> (${"%.1f".format(Locale.US, s.tapXNorm * 100)}%, ${"%.1f".format(Locale.US, s.tapYNorm * 100)}%)</div>")
                 }
                 appendLine("<div style=\"margin-top:6px\"><b>Action:</b> ${escapeHtml(piiRedactor.redactText(s.actionSummary))}</div>")
                 appendLine("<pre>${escapeHtml(piiRedactor.redactText(s.rawModelJson))}</pre>")
+                if (s.prunedXml.isNotBlank()) {
+                    appendLine("<details style=\"margin-top:6px\"><summary>Pruned XML</summary><pre>${escapeHtml(piiRedactor.redactText(s.prunedXml))}</pre></details>")
+                }
                 appendLine("</div></div></div>")
             }
             appendLine("</body></html>")
@@ -156,7 +179,8 @@ class TraceRecorder @Inject constructor(
     }
 
     private fun writeTraceFile(taskId: Long, html: String): String? {
-        val fileName = "trace_${taskId}.html"
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val fileName = "trace_${stamp}_${taskId}.html"
         val bytes = html.toByteArray(Charsets.UTF_8)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val savedViaMediaStore = runCatching {
@@ -188,6 +212,6 @@ class TraceRecorder @Inject constructor(
         .replace("\"", "&quot;")
 
     companion object {
-        private const val MAX_STEPS_PER_TRACE = 25
+        private const val MAX_STEPS_PER_TRACE = 30
     }
 }

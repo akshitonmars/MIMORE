@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Bundle
 import com.mimore.app.brain.Tier0ActionOutcome
 import com.mimore.app.data.prefs.BackendConfigSource
+import com.mimore.app.deeplink.DeepLinkRegistry
 import com.mimore.app.perception.HardBlockGuard
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.ConcurrentHashMap
@@ -36,6 +37,7 @@ class Tier0Router @Inject constructor(
     private val localFileFinder: LocalFileFinder,
     private val hardBlockGuard: HardBlockGuard,
     private val configSource: BackendConfigSource,
+    private val deepLinkRegistry: DeepLinkRegistry,
 ) {
     @Volatile
     private var cachedLauncherMap: Map<String, String> = emptyMap()
@@ -151,6 +153,114 @@ class Tier0Router @Inject constructor(
             }
         }
 
+        // 5b. Show alarms / Quick panels / Camera / Workspace
+        if (SHOW_ALARMS_REGEX.containsMatchIn(lower)) {
+            if (deepLinkRegistry.showAlarms()) return Tier0ActionOutcome(true, "Opened alarms.")
+        }
+        if (OPEN_CAMERA_REGEX.containsMatchIn(lower)) {
+            if (deepLinkRegistry.openCamera()) return Tier0ActionOutcome(true, "Opened camera.")
+        }
+        if (VOLUME_PANEL_REGEX.containsMatchIn(lower)) {
+            if (deepLinkRegistry.openQuickPanel("volume")) return Tier0ActionOutcome(true, "Opened volume panel.")
+        }
+        if (INTERNET_PANEL_REGEX.containsMatchIn(lower)) {
+            if (deepLinkRegistry.openQuickPanel("internet")) return Tier0ActionOutcome(true, "Opened internet connectivity panel.")
+        }
+        WORKSPACE_CREATE_REGEX.find(lower)?.let { match ->
+            val kind = match.groupValues[1].trim()
+            val spec = deepLinkRegistry.openWorkspaceCreate(kind)
+            if (deepLinkRegistry.launch(spec, fallbackToApp = false)) {
+                return Tier0ActionOutcome(true, "Created new ${spec.description}.")
+            }
+        }
+
+        // 5c. E-commerce zero-LLM shortcuts (cart / orders / wishlist)
+        ECOM_SECTION_REGEX.find(lower)?.let { match ->
+            val app = match.groupValues[1].trim()
+            val section = match.groupValues[2].trim()
+            val spec = when {
+                app == "amazon" && section.contains("cart") -> deepLinkRegistry.amazonCart()
+                app == "amazon" && section.contains("order") -> deepLinkRegistry.amazonOrders()
+                app == "amazon" && section.contains("wish") -> deepLinkRegistry.amazonWishlist()
+                app == "flipkart" && section.contains("cart") -> deepLinkRegistry.flipkartCart()
+                app == "flipkart" && section.contains("order") -> deepLinkRegistry.flipkartOrders()
+                app == "flipkart" && section.contains("wish") -> deepLinkRegistry.flipkartWishlist()
+                else -> null
+            }
+            if (spec != null &&
+                !hardBlockGuard.evaluate(spec.targetPackage, userBlockedPackages = blocked).isBlocked &&
+                deepLinkRegistry.launch(spec)
+            ) {
+                return Tier0ActionOutcome(true, "Opened ${spec.description}.", launchedPackage = spec.targetPackage)
+            }
+        }
+
+        // 5d. Spotify / YouTube Music / Social shortcuts
+        PLAY_SPOTIFY_REGEX.find(trimmed)?.let { match ->
+            val song = match.groupValues[1].trim()
+            if (!hardBlockGuard.evaluate(DeepLinkRegistry.PKG_SPOTIFY, userBlockedPackages = blocked).isBlocked) {
+                if (deepLinkRegistry.playFromSearchSpotify(song)) {
+                    return Tier0ActionOutcome(true, "Playing \"$song\" on Spotify.", launchedPackage = DeepLinkRegistry.PKG_SPOTIFY)
+                }
+                if (deepLinkRegistry.launch(deepLinkRegistry.spotifySearch(song))) {
+                    return Tier0ActionOutcome(true, "Searched Spotify for \"$song\".", launchedPackage = DeepLinkRegistry.PKG_SPOTIFY)
+                }
+            }
+        }
+        SPOTIFY_COLLECTION_REGEX.find(lower)?.let { match ->
+            val section = match.groupValues[1].trim()
+            val spec = deepLinkRegistry.spotifyCollection(section)
+            if (!hardBlockGuard.evaluate(DeepLinkRegistry.PKG_SPOTIFY, userBlockedPackages = blocked).isBlocked &&
+                deepLinkRegistry.launch(spec)
+            ) {
+                return Tier0ActionOutcome(true, "Opened ${spec.description}.", launchedPackage = DeepLinkRegistry.PKG_SPOTIFY)
+            }
+        }
+        YT_MUSIC_SEARCH_REGEX.find(trimmed)?.let { match ->
+            val q = match.groupValues[1].trim()
+            val spec = deepLinkRegistry.youtubeMusicSearch(q)
+            if (!hardBlockGuard.evaluate(DeepLinkRegistry.PKG_YT_MUSIC, userBlockedPackages = blocked).isBlocked &&
+                deepLinkRegistry.launch(spec)
+            ) {
+                return Tier0ActionOutcome(true, "Searched YouTube Music for \"$q\".", launchedPackage = DeepLinkRegistry.PKG_YT_MUSIC)
+            }
+        }
+        LINKEDIN_JOBS_REGEX.find(trimmed)?.let { match ->
+            val role = match.groupValues[1].trim()
+            val spec = deepLinkRegistry.linkedInJobs(role)
+            if (!hardBlockGuard.evaluate(DeepLinkRegistry.PKG_LINKEDIN, userBlockedPackages = blocked).isBlocked &&
+                deepLinkRegistry.launch(spec)
+            ) {
+                return Tier0ActionOutcome(true, "Opened LinkedIn jobs for \"$role\".", launchedPackage = DeepLinkRegistry.PKG_LINKEDIN)
+            }
+        }
+        X_SEARCH_REGEX.find(trimmed)?.let { match ->
+            val q = match.groupValues[1].trim()
+            val spec = deepLinkRegistry.xSearch(q)
+            if (!hardBlockGuard.evaluate(DeepLinkRegistry.PKG_X, userBlockedPackages = blocked).isBlocked &&
+                deepLinkRegistry.launch(spec)
+            ) {
+                return Tier0ActionOutcome(true, "Searched X for \"$q\".", launchedPackage = DeepLinkRegistry.PKG_X)
+            }
+        }
+        INSTAGRAM_STORY_REGEX.find(lower)?.let {
+            val spec = deepLinkRegistry.instagramStoryCamera()
+            if (!hardBlockGuard.evaluate(DeepLinkRegistry.PKG_INSTAGRAM, userBlockedPackages = blocked).isBlocked &&
+                deepLinkRegistry.launch(spec)
+            ) {
+                return Tier0ActionOutcome(true, "Opened Instagram story camera.", launchedPackage = DeepLinkRegistry.PKG_INSTAGRAM)
+            }
+        }
+        PLAY_STORE_SINGLE_REGEX.find(trimmed)?.let { match ->
+            val app = match.groupValues[1].trim()
+            if (app.length >= 2) {
+                val spec = deepLinkRegistry.playStoreInstall(app)
+                if (deepLinkRegistry.launch(spec)) {
+                    return Tier0ActionOutcome(true, "Opened Play Store page for $app.", launchedPackage = DeepLinkRegistry.PKG_PLAY_STORE)
+                }
+            }
+        }
+
         // 6. Direct YouTube search
         YOUTUBE_SEARCH_REGEX.find(trimmed)?.let { match ->
             val query = match.groupValues[1].trim().trimEnd('.', '?', '!')
@@ -191,21 +301,70 @@ class Tier0Router @Inject constructor(
     }
 
     /**
-     * Non-terminal Tier 0 head-start: jumps directly to a deep-linked screen (e.g. YouTube
-     * search results) for multi-step goals so the AI loop starts partway through the flow.
+     * Non-terminal Tier 0 head-start: jumps directly to a deep-linked screen (YouTube search,
+     * Blinkit/Zepto/Amazon/Flipkart search, Play Store install page) for multi-step goals so the
+     * AI loop skips home screens & search bars and starts right at the action screen.
      */
     fun tryHeadStart(goal: String): Tier0ActionOutcome? {
         val trimmed = goal.trim()
         val blocked = configSource.currentConfig().protectedAppPackages
+
+        // Play Store install head-start for multi-step tasks like "Install Zomato and login"
+        MULTISTEP_INSTALL_REGEX.find(trimmed)?.let { match ->
+            val appName = match.groupValues[1].trim().trim('"', '\'', ' ', ',', '.')
+            val knownPkg = deepLinkRegistry.lookupKnownPackage(appName)
+            if (knownPkg != null && !intentExecutor.isAppInstalled(knownPkg)) {
+                val spec = deepLinkRegistry.playStoreInstall(knownPkg)
+                if (deepLinkRegistry.launch(spec)) {
+                    return Tier0ActionOutcome(
+                        success = true,
+                        detail = "Opened Play Store install page for $appName.",
+                        launchedPackage = DeepLinkRegistry.PKG_PLAY_STORE,
+                    )
+                }
+            }
+        }
+
+        // YouTube search head-start
         YOUTUBE_MULTISTEP_SEARCH_REGEX.find(trimmed)?.let { match ->
             val query = match.groupValues[1].trim().trim('"', '\'', ' ', ',', '.')
             if (query.length >= 2 &&
-                !hardBlockGuard.evaluate("com.google.android.youtube", userBlockedPackages = blocked).isBlocked &&
-                intentExecutor.searchYouTube(query)
+                !hardBlockGuard.evaluate(DeepLinkRegistry.PKG_YOUTUBE, userBlockedPackages = blocked).isBlocked &&
+                deepLinkRegistry.launch(deepLinkRegistry.youtubeSearch(query, headStart = true))
             ) {
-                return Tier0ActionOutcome(true, "Opened YouTube search for \"$query\".")
+                return Tier0ActionOutcome(
+                    success = true,
+                    detail = "Opened YouTube search for \"$query\".",
+                    launchedPackage = DeepLinkRegistry.PKG_YOUTUBE,
+                )
             }
         }
+
+        // Blinkit / Zepto / Amazon / Flipkart multi-step search head-start
+        QUICK_COMMERCE_SEARCH_REGEX.find(trimmed)?.let { match ->
+            val appKey = match.groupValues[1].trim().lowercase()
+            val query = match.groupValues[2].trim().trim('"', '\'', ' ', ',', '.')
+            if (query.length >= 2) {
+                val spec = when (appKey) {
+                    "blinkit" -> deepLinkRegistry.blinkitSearch(query)
+                    "zepto" -> deepLinkRegistry.zeptoSearch(query)
+                    "amazon" -> deepLinkRegistry.amazonSearch(query, headStart = true)
+                    "flipkart" -> deepLinkRegistry.flipkartSearch(query, headStart = true)
+                    else -> null
+                }
+                if (spec != null &&
+                    !hardBlockGuard.evaluate(spec.targetPackage, userBlockedPackages = blocked).isBlocked &&
+                    deepLinkRegistry.launch(spec)
+                ) {
+                    return Tier0ActionOutcome(
+                        success = true,
+                        detail = "Opened ${spec.description}.",
+                        launchedPackage = spec.targetPackage,
+                    )
+                }
+            }
+        }
+
         return null
     }
 
@@ -259,7 +418,22 @@ class Tier0Router @Inject constructor(
         private val TIMER_REGEX = Regex("""^(?:set\s+)?(?:a\s+)?timer\s+(?:for\s+)?(\d{1,3})\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)$""")
         private val ALARM_REGEX = Regex("""^(?:set\s+(?:an\s+)?alarm\s+(?:for|at)|wake\s+me\s+(?:up\s+)?at)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$""")
         private val YOUTUBE_SEARCH_REGEX = Regex("""^(?:search|find|play|watch)\s+(?:for\s+)?(.+?)\s+on\s+youtube$""", RegexOption.IGNORE_CASE)
-        private val YOUTUBE_MULTISTEP_SEARCH_REGEX = Regex("""open\s+youtube\s*[,;:]?\s*(?:and\s+)?search\s+(?:for\s+)?['"]?([^'",;]+?)['"]?(?:\s*[,;]|\s+and\s+|\s+then\s+)""", RegexOption.IGNORE_CASE)
+        private val YOUTUBE_MULTISTEP_SEARCH_REGEX = Regex("""(?:open\s+youtube|on\s+youtube)\s*[,;:]?\s*(?:and\s+)?search\s+(?:for\s+)?['"]?([^'",;]+?)['"]?(?:\s*[,;]|\s+and\s+|\s+then\s+|$)""", RegexOption.IGNORE_CASE)
+        private val MULTISTEP_INSTALL_REGEX = Regex("""\b(?:install|download)\s+([a-z][a-z0-9\s]{1,22}?)(?:\s+from\s+play\s*store)?(?:\s*[,;]|\s+and\s+|\s+then\s+)""", RegexOption.IGNORE_CASE)
+        private val PLAY_STORE_SINGLE_REGEX = Regex("""^(?:install|download|get)\s+([a-z][a-z0-9\s]{1,24}?)(?:\s+from\s+(?:the\s+)?play\s*store)?$""", RegexOption.IGNORE_CASE)
+        private val QUICK_COMMERCE_SEARCH_REGEX = Regex("""(?:open|go\s+to|on)\s+(blinkit|zepto|amazon|flipkart)\s*[,;:]?\s*(?:and\s+)?(?:search|find|look)\s+(?:for\s+)?['"]?([^'",;]+?)['"]?(?:\s*[,;]|\s+and\s+|\s+then\s+)""", RegexOption.IGNORE_CASE)
+        private val ECOM_SECTION_REGEX = Regex("""^(?:open|show|go\s+to)\s+(?:my\s+)?(amazon|flipkart)\s+(cart|orders?|wishlist)$""")
+        private val SHOW_ALARMS_REGEX = Regex("""^(?:show|open|view)\s+(?:my\s+)?alarms?$""")
+        private val OPEN_CAMERA_REGEX = Regex("""^(?:open|launch)\s+(?:the\s+)?camera$""")
+        private val VOLUME_PANEL_REGEX = Regex("""^(?:open|show)\s+(?:the\s+)?volume(?:\s+(?:panel|slider|controls?))?$""")
+        private val INTERNET_PANEL_REGEX = Regex("""^(?:open|show)\s+(?:the\s+)?(?:internet|connectivity)\s+panel$""")
+        private val WORKSPACE_CREATE_REGEX = Regex("""^(?:create|new|start)\s+(?:a\s+)?(?:google\s+)?(meet|docs?|sheets?|slides?)$""")
+        private val PLAY_SPOTIFY_REGEX = Regex("""^play\s+(.+?)\s+on\s+spotify$""", RegexOption.IGNORE_CASE)
+        private val SPOTIFY_COLLECTION_REGEX = Regex("""^(?:open|show)\s+(?:my\s+)?spotify\s+(liked\s+songs|liked|tracks|playlists|local\s+files)$""")
+        private val YT_MUSIC_SEARCH_REGEX = Regex("""^(?:search|play|find)\s+(.+?)\s+on\s+youtube\s+music$""", RegexOption.IGNORE_CASE)
+        private val LINKEDIN_JOBS_REGEX = Regex("""^(?:search|find)\s+(.+?)\s+jobs?\s+on\s+linkedin$""", RegexOption.IGNORE_CASE)
+        private val X_SEARCH_REGEX = Regex("""^(?:search|find)\s+(.+?)\s+on\s+(?:x|twitter)$""", RegexOption.IGNORE_CASE)
+        private val INSTAGRAM_STORY_REGEX = Regex("""^(?:open\s+)?instagram\s+story(?:\s+camera)?$""")
         private val MAPS_NAV_REGEX = Regex("""^(?:(?:start|get|show|find|give\s+me)\s+(?:a\s+|the\s+)?)?(?:directions?|navigation|navigate|route|take\s+me|guide\s+me)\s+(?:to|for)\s+(.+)$""", RegexOption.IGNORE_CASE)
         private val MAPS_NEARBY_REGEX = Regex("""^(?:find|search)\s+(?:for\s+)?(.+?)\s+(?:nearby|on\s+(?:google\s+)?maps)$""", RegexOption.IGNORE_CASE)
         private val SETTINGS_SHORTCUT_REGEX = Regex("""^(?:open|show|go\s+to)\s+(wifi|wi-fi|bluetooth|display|brightness|dark mode|sound|volume|battery|notifications|storage|apps|accessibility|location|hotspot|airplane|developer options)(?:\s+settings)?$""")

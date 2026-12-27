@@ -204,6 +204,7 @@ class BackendProvider @Inject constructor(
             idempotencyKey = request.idempotencyKey,
             isCompletionCheck = request.isCompletionCheck,
             perceptionMode = request.perceptionMode,
+            discoveredDeepLinks = request.discoveredDeepLinks,
         )
 
         val headers = buildHeaders(cfg.clientAccessToken)
@@ -521,6 +522,8 @@ class BackendProvider @Inject constructor(
         val isCompletionCheck: Boolean = false,
         @SerialName("perception_mode")
         val perceptionMode: String = "XML_ONLY",
+        @SerialName("discovered_deep_links")
+        val discoveredDeepLinks: List<String> = emptyList(),
     )
 
     @Serializable

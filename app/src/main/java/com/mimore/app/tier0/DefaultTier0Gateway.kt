@@ -3,7 +3,10 @@ package com.mimore.app.tier0
 import com.mimore.app.brain.Tier0ActionOutcome
 import com.mimore.app.brain.Tier0Gateway
 import com.mimore.app.data.prefs.BackendConfigSource
+import com.mimore.app.deeplink.DeepLinkRegistry
+import com.mimore.app.deeplink.ManifestDeepLinkScanner
 import com.mimore.app.perception.HardBlockGuard
+import com.mimore.app.security.LocalSecretVault
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -14,6 +17,9 @@ class DefaultTier0Gateway @Inject constructor(
     private val hardBlockGuard: HardBlockGuard,
     private val configSource: BackendConfigSource,
     private val tier0Router: Tier0Router,
+    private val deepLinkRegistry: DeepLinkRegistry,
+    private val manifestDeepLinkScanner: ManifestDeepLinkScanner,
+    private val localSecretVault: LocalSecretVault? = null,
 ) : Tier0Gateway {
 
     override fun resolvePackageHint(goalOrAppName: String): String? {
@@ -59,10 +65,35 @@ class DefaultTier0Gateway @Inject constructor(
     override fun openPlayStore(appNameOrPackage: String): Tier0ActionOutcome {
         val ok = intentExecutor.openPlayStoreForApp(appNameOrPackage)
         return if (ok) {
-            Tier0ActionOutcome(true, "Opened Play Store for '$appNameOrPackage'")
+            Tier0ActionOutcome(true, "Opened Play Store for '$appNameOrPackage'", launchedPackage = DeepLinkRegistry.PKG_PLAY_STORE)
         } else {
             Tier0ActionOutcome(false, "Could not open Play Store for '$appNameOrPackage'")
         }
+    }
+
+    override fun openDeepLink(uri: String, targetPackage: String?): Tier0ActionOutcome {
+        if (!targetPackage.isNullOrBlank()) {
+            val block = hardBlockGuard.evaluate(
+                packageName = targetPackage,
+                userBlockedPackages = configSource.currentConfig().protectedAppPackages,
+            )
+            if (block.isBlocked) {
+                return Tier0ActionOutcome(false, "${block.reason ?: HardBlockGuard.PAUSED_MESSAGE}: $targetPackage is blocked in Privacy settings.")
+            }
+        }
+        val resolvedUri = localSecretVault?.resolveForLocalExecution(uri) ?: uri
+        val maskedUri = localSecretVault?.maskSecretsInText(uri) ?: uri
+        val ok = deepLinkRegistry.launchRawUri(resolvedUri, targetPackage)
+        return if (ok) {
+            Tier0ActionOutcome(true, "Opened deep link $maskedUri", launchedPackage = targetPackage)
+        } else {
+            Tier0ActionOutcome(false, "Could not open deep link '$maskedUri'")
+        }
+    }
+
+    override fun getDiscoveredDeepLinks(packageName: String, goal: String): List<String> {
+        if (packageName.isBlank()) return emptyList()
+        return manifestDeepLinkScanner.getRelevantRoutes(packageName, goal)
     }
 
     override suspend fun openSettings(target: String): Tier0ActionOutcome {

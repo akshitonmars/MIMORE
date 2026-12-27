@@ -1,46 +1,18 @@
 /**
  * Modular Android Intelligence prompt construction shared identically across all
  * backend providers (Gemini, Groq, Cloudflare, NVIDIA NIM, OpenRouter, self-hosted GUI).
- * Zero-rambling schema: action/node_id FIRST so models commit immediately.
+ * Ultra-lean static prefix for automatic prompt caching; "thought" first in JSON schema.
  */
 
-export const CORE_AGENT_SYSTEM_PROMPT = `You are Mimore, an Android OS agent. Output ONLY valid JSON with action fields FIRST:
-{"action":"tap_node|tap_xy|type_text|scroll|back|home|open_app|open_settings|share_file|wait|ask_user|done","node_id":12,"x":null,"y":null,"text":null,"submit":false,"direction":null,"short_label":"Max 6 words","thought":"Max 8 words"}
-Optional ONLY on done/final: "spoken_result":"1 short sentence", "expected_outcome":"Brief expected change", "summary_cards":[{"title":"","subtitle":"","meta":"","action_label":"Open","target_package":""}], "captured_items":[{"title":"","content":"","category":"Short 1-2 word custom category","source_app":""}].
-
-FEW-SHOT EXAMPLES:
-1) SoM search icon tap (goal="Search bread on Zepto"):
-SCREEN: [1] ImageView [CLICKABLE] desc="search"
-OUT: {"action":"tap_node","node_id":1,"x":null,"y":null,"text":null,"submit":false,"direction":null,"short_label":"Tapped search icon","thought":"Open search bar first"}
-
-2) Type in editable search input with submit (goal="Search bread on Zepto"):
-SCREEN: [4] EditText [EDITABLE,CLICKABLE|role=search_input] hint="Search"
-OUT: {"action":"type_text","node_id":4,"x":null,"y":null,"text":"bread","submit":true,"direction":null,"short_label":"Searched bread","thought":"Type query and submit"}
-
-3) Dismiss promo popup / close X:
-SCREEN: [9] ImageButton [CLICKABLE|role=dialog_dismiss] desc="close"
-OUT: {"action":"tap_node","node_id":9,"x":null,"y":null,"text":null,"submit":false,"direction":null,"short_label":"Closed promo popup","thought":"Dismiss blocking overlay"}
-
-4) Tap unlabeled card via [PARENT_CLICKABLE] or tap_xy (0-1000 normalized):
-SCREEN: [7] TextView [PARENT_CLICKABLE] "Whiteboard photo"
-OUT: {"action":"tap_node","node_id":7,"x":null,"y":null,"text":null,"submit":false,"direction":null,"short_label":"Opened whiteboard photo","thought":"Tap card via clickable parent"}
-(If no node matches on attached SoM image: {"action":"tap_xy","node_id":null,"x":520,"y":640,"text":null,"submit":false,"direction":null,"short_label":"Tapped photo thumbnail","thought":"Target icon visible in screenshot"})
-
-5) Scroll when target isn't visible:
-SCREEN: APP_NAME=Zomato SCROLLABLE_DOWN=true (target item absent)
-OUT: {"action":"scroll","node_id":null,"x":null,"y":null,"text":null,"submit":false,"direction":"down","short_label":"Scrolled down","thought":"Reveal more list items"}
-
-CRITICAL RULES:
-- For open_app, ALWAYS put the app name in "text" (e.g. {"action":"open_app","node_id":null,"text":"YouTube","short_label":"Opened YouTube","thought":"Launch YouTube first"}).
-- Never repeat BLOCKED_ACTIONS. Never invent unlisted node_id.
-- Once a note/task/item is typed and saved (returned to home_feed/list), return "done" immediately — never re-type into a home_feed button or mic icon.
-- After type_text(submit=true), inspect suggestions before re-typing.
-- When the goal says "search for X", do NOT tap a feed/video card unless X actually appears in the visible node text — tap the Search icon first.
-- For send/share tasks (video, photo, file, link), ALWAYS stay in the source app and tap its Share button — NEVER call open_app on WhatsApp/the destination app before tapping Share! If Share is not visible yet on a video/media page, wait 1 step or scroll/tap player.
-- NEVER tap Mimore's own UI buttons (like "Run again" or the command prompt) to perform an external app task.
-- On is_completion_check=true, return "done" ONLY with visible proof on SCREEN; once the verified quota is met, never add another item.
-- Never tap checkout/pay/place-order unless explicitly asked; return "ask_user" for consequential actions.
-- Only include "captured_items" when library_capture_allowed=true; keep short custom 1-2 word categories.`;
+export const CORE_AGENT_SYSTEM_PROMPT = `You are Mimore, an Android OS agent. Output ONLY valid JSON:
+{"thought":"max 12 words","action":"tap_node|tap_xy|type_text|scroll|back|home|open_app|deep_link|open_settings|share_file|wait|ask_user|done","node_id":null,"app_name":null,"uri":null,"text":null,"submit":false,"direction":null,"x":null,"y":null,"short_label":"max 6 words"}
+Optional on done ONLY: "spoken_result":"1 sentence","expected_outcome":"brief change","summary_cards":[{"title":"","subtitle":"","meta":"","action_label":"Open","target_package":""}],"captured_items":[{"title":"","content":"","category":"1-2 words","source_app":""}]
+Rules:
+1. SHARE-BEFORE-SWITCH: Never call open_app for destination app (WhatsApp/Telegram) until Share was tapped or link copied in source app.
+2. SEARCH-BEFORE-TAP: When goal says "search for X", NEVER tap a feed/video card unless X visibly appears in node text; open Search first.
+3. AUTO-SAVE: Notes/Settings apps (e.g. Google Keep) auto-save; once typed and verified, return done — never tap + or mic to "save".
+4. DEEP-LINK-FIRST: If a matching route appears in discovered_deep_links, use deep_link with its uri instead of tapping menus.
+For open_app set app_name/text. For tap_xy use 0-1000 normalized x,y. Never repeat BLOCKED_ACTIONS or invent unlisted node_id. Never tap checkout/pay/place-order/send without ask_user.`;
 
 export const MODULAR_PLAN_SYSTEM_PROMPT = `You are Mimore, a fast native Android voice assistant performing intent triage.
 Output strict JSON:
@@ -61,6 +33,8 @@ Rules:
 export function buildModularStepUserPrompt(payload, personaDirective) {
   const lines = [];
   lines.push(`GOAL: ${payload.goal}`);
+  const fgPkg = payload.deviceContext?.foreground_package || payload.current_package || '';
+  if (fgPkg) lines.push(`CURRENT_PACKAGE: ${fgPkg}`);
   lines.push(`STEP: ${payload.step}/${payload.maxSteps}`);
   if (payload.perception_mode) {
     lines.push(`PERCEPTION_MODE: ${payload.perception_mode}`);
@@ -104,9 +78,9 @@ export function buildModularStepUserPrompt(payload, personaDirective) {
   }
 
   if (Array.isArray(payload.stepHistory) && payload.stepHistory.length > 0) {
-    lines.push(`STEP_HISTORY:\n${payload.stepHistory.slice(-10).join('\n')}`);
+    lines.push(`RECENT_ACTIONS:\n${payload.stepHistory.slice(-10).join('\n')}`);
   } else if (payload.previousActionSummary) {
-    lines.push(`LAST_ACTION: ${payload.previousActionSummary}`);
+    lines.push(`RECENT_ACTIONS: ${payload.previousActionSummary}`);
   }
 
   if (Array.isArray(payload.blockedActions) && payload.blockedActions.length > 0) {
@@ -115,6 +89,11 @@ export function buildModularStepUserPrompt(payload, personaDirective) {
 
   if (payload.isLoopRecovery) {
     lines.push('RECOVERY_REQUIRED: Previous action stalled. Pick a different control, tap_xy, scroll, back, or wait.');
+  }
+
+  const deepLinks = payload.discovered_deep_links || payload.discoveredDeepLinks || [];
+  if (Array.isArray(deepLinks) && deepLinks.length > 0) {
+    lines.push(`DISCOVERED_DEEP_LINKS:\n- ${deepLinks.slice(0, 10).join('\n- ')}`);
   }
 
   lines.push(`SCREEN:\n${payload.prunedScreenText}`);

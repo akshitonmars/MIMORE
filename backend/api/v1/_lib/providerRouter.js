@@ -14,41 +14,40 @@ import {
 
 const DEFAULT_TIMEOUTS_MS = {
   self_hosted_gui: 4000,
-  groq: 4000,
-  groq_120b: 4500,
-  gemini_helium: 4000,
+  groq: 3500,
+  groq_120b: 3500,
   gemini_vision: 4000,
-  gemini: 4500,
+  gemini: 3500,
   qwen_vl: 4000,
   cloudflare: 4000,
   openrouter: 4000,
-  nvidia: 5000,
+  nvidia: 3500,
 };
 
 const PER_PROVIDER_DEFAULT_CAPS = {
-  self_hosted_gui: 512,
-  groq: 1024,
-  groq_120b: 1024,
-  gemini_helium: 1024,
-  gemini_vision: 1536,
-  gemini: 1536,
-  qwen_vl: 1024,
-  cloudflare: 1024,
-  openrouter: 1024,
-  nvidia: 1024,
+  self_hosted_gui: 320,
+  groq: 320,
+  groq_120b: 320,
+  gemini_vision: 320,
+  gemini: 320,
+  qwen_vl: 320,
+  cloudflare: 320,
+  openrouter: 320,
+  nvidia: 320,
 };
 
-// Overall budgets: XML_ONLY stays snappy at 13.5s; SOM_VISION allows 16s across 4s provider slices
-// (safely inside Android OkHttp's 30s readTimeout / 35s callTimeout).
-const TOTAL_REQUEST_BUDGET_MS = 13500;
+// Overall budgets: XML_ONLY = 3.5s/provider & 12s total; SOM_VISION = 4s/provider & 16s total
+// (comfortably inside Android OkHttp's shared 30s readTimeout / 35s callTimeout).
+const TOTAL_REQUEST_BUDGET_MS = 12000;
 const VISION_REQUEST_BUDGET_MS = 16000;
-const VISION_TRANSIENT_COOLDOWN_MS = 180 * 1000;
+const TRANSIENT_MODEL_COOLDOWN_MS = 180 * 1000;
+const GROQ_RATE_LIMIT_COOLDOWN_MS = 60 * 1000;
 const noThinkingModels = new Set();
-const PERMANENT_BILLING_COOLDOWN_MS = 15 * 60 * 1000;
+const PERMANENT_BILLING_COOLDOWN_MS = 30 * 60 * 1000;
 const PERMANENT_AUTH_COOLDOWN_MS = 30 * 60 * 1000;
-const RATE_LIMIT_BASE_COOLDOWN_MS = 30 * 1000;
-const TRANSIENT_BASE_COOLDOWN_MS = 20 * 1000;
-const MAX_COOLDOWN_MS = 5 * 60 * 1000;
+const RATE_LIMIT_BASE_COOLDOWN_MS = 180 * 1000;
+const TRANSIENT_BASE_COOLDOWN_MS = 180 * 1000;
+const MAX_COOLDOWN_MS = 30 * 60 * 1000;
 
 export const SYSTEM_PROMPT = CORE_AGENT_SYSTEM_PROMPT;
 
@@ -111,15 +110,6 @@ export function getProviderConfigs(env = process.env) {
       model: String(env.SELF_HOSTED_GUI_MODEL || 'MAI-UI-8B').trim(),
       timeoutMs: parseIntEnv(env, 'SELF_HOSTED_GUI_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.self_hosted_gui, 1500, 20000),
       maxTokensCap: parseIntEnv(env, 'SELF_HOSTED_GUI_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.self_hosted_gui, 128, 2048),
-      supportsVision: true,
-    },
-    gemini_helium: {
-      id: 'gemini_helium',
-      label: 'Gemini Helium',
-      apiKey: geminiKey,
-      model: String(env.GEMINI_HELIUM_MODEL || 'gemini-helium').trim(),
-      timeoutMs: parseIntEnv(env, 'GEMINI_HELIUM_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.gemini_helium, 2000, 25000),
-      maxTokensCap: parseIntEnv(env, 'GEMINI_HELIUM_MAX_TOKENS', PER_PROVIDER_DEFAULT_CAPS.gemini_helium, 256, 4096),
       supportsVision: true,
     },
     gemini_vision: {
@@ -244,7 +234,8 @@ export async function mergeOmniParserDetections(
     }
     if (merged.length === 0) return prunedScreenText;
     return `${prunedScreenText}\nOMNIPARSER_ICONS:\n${merged.join('\n')}`;
-  } catch {
+  } catch (err) {
+    console.warn(JSON.stringify({ event: 'omniparser_fallback', reason: err?.name === 'TimeoutError' ? 'timeout_2000ms' : 'error' }));
     return prunedScreenText;
   }
 }
@@ -308,19 +299,9 @@ export function warmSelfHostedGuiEndpoint({ env = process.env, fetchImpl = fetch
 }
 
 export function computeTaskMaxTokens(payload, providerCap, env = process.env) {
-  const isComplex =
-    Boolean(payload.requiresPlanning) ||
-    Boolean(payload.screenshotBase64) ||
-    Boolean(payload.isLoopRecovery) ||
-    Boolean(payload.is_completion_check) ||
-    Number(payload.step) <= 1;
-
-  // Bounded cap (320 routine / 450 planning) keeps JSON complete while staying under
-  // OpenRouter's affordable-credit ceiling and Groq's 8,000 TPM free tier.
-  const baseLimit = isComplex
-    ? parseIntEnv(env, 'MAX_TOKENS_PLANNING', 450, 160, 2048)
-    : parseIntEnv(env, 'MAX_TOKENS_STEP', 320, 128, 1280);
-
+  // Hard-cap at 320 tokens across both XML_ONLY and SOM_VISION calls to preserve latency
+  // and Groq's 8,000 TPM budget (env override still supported when explicitly set).
+  const baseLimit = parseIntEnv(env, 'MAX_TOKENS_STEP', 320, 128, 1280);
   return Math.min(baseLimit, providerCap);
 }
 
@@ -383,13 +364,17 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
   const rawY = typeof parsed.y_pct === 'number' ? parsed.y_pct : (typeof parsed.y === 'number' ? parsed.y : null);
   const xPct = rawX === null ? null : (rawX > 1 ? rawX / 1000 : rawX);
   const yPct = rawY === null ? null : (rawY > 1 ? rawY / 1000 : rawY);
-  const conciseThought = String(parsed.thought || '').trim().split(/\s+/).slice(0, 10).join(' ');
+  const conciseThought = String(parsed.thought || '').trim().split(/\s+/).slice(0, 12).join(' ');
 
+  const resolvedUri = parsed.uri != null && String(parsed.uri).trim() ? String(parsed.uri).trim() : null;
+  const resolvedAppName = parsed.app_name ?? parsed.app ?? parsed.target ?? parsed.target_app ?? parsed.package ?? parsed.package_name;
   let resolvedText = parsed.text != null ? String(parsed.text) : null;
+  if (normalizedAction === 'deep_link' && (!resolvedText || !resolvedText.trim()) && resolvedUri) {
+    resolvedText = resolvedUri;
+  }
   if ((normalizedAction === 'open_app' || normalizedAction === 'open_settings') && (!resolvedText || !resolvedText.trim())) {
-    const alt = parsed.app ?? parsed.app_name ?? parsed.target ?? parsed.target_app ?? parsed.package ?? parsed.package_name;
-    if (alt != null && String(alt).trim()) {
-      resolvedText = String(alt).trim();
+    if (resolvedAppName != null && String(resolvedAppName).trim()) {
+      resolvedText = String(resolvedAppName).trim();
     } else {
       const hintSource = `${parsed.short_label || ''} ${parsed.thought || ''}`;
       const match = /\b(?:open(?:ed)?|launch(?:ed)?|start(?:ed)?|switch(?:ed)? to)\s+([A-Za-z][A-Za-z0-9+._-]{1,24})/i.exec(hintSource);
@@ -402,6 +387,8 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
   return {
     action: normalizedAction,
     node_id: typeof parsed.node_id === 'number' ? parsed.node_id : null,
+    app_name: resolvedAppName != null ? String(resolvedAppName).trim() : null,
+    uri: resolvedUri,
     x_pct: xPct,
     y_pct: yPct,
     x: typeof parsed.x === 'number' ? parsed.x : null,
@@ -409,7 +396,7 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
     text: resolvedText,
     submit: Boolean(parsed.submit),
     direction: parsed.direction != null ? String(parsed.direction) : null,
-    short_label: deriveShortLabel({ ...parsed, action: normalizedAction }),
+    short_label: deriveShortLabel({ ...parsed, action: normalizedAction, text: resolvedText }),
     thought: conciseThought,
     spoken_ack: sanitizeForSpeech(parsed.spoken_ack, voicePersona),
     spoken_result: sanitizeForSpeech(parsed.spoken_result, voicePersona),
@@ -419,23 +406,19 @@ export function extractDecisionJson(rawText, providerName, voicePersona = 'warm_
   };
 }
 
-function parseFirstJsonObject(text) {
-  const start = text.indexOf('{');
+export function parseFirstJsonObject(rawText) {
+  const cleaned = String(rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const start = cleaned.indexOf('{');
   if (start < 0) return null;
-  // Fast path: full span up to last closing brace
-  const lastEnd = text.lastIndexOf('}');
-  if (lastEnd > start) {
-    try {
-      return JSON.parse(text.slice(start, lastEnd + 1));
-    } catch {
-      // Fall through to balanced brace scanner (handles duplicate JSON objects or trailing braces from gpt-oss)
-    }
-  }
   let depth = 0;
   let inString = false;
   let escaped = false;
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i];
+  for (let i = start; i < cleaned.length; i++) {
+    const ch = cleaned[i];
     if (inString) {
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
@@ -448,7 +431,7 @@ function parseFirstJsonObject(text) {
       depth--;
       if (depth === 0) {
         try {
-          return JSON.parse(text.slice(start, i + 1));
+          return JSON.parse(cleaned.slice(start, i + 1));
         } catch {
           return null;
         }
@@ -479,6 +462,7 @@ function deriveShortLabel(parsed) {
   const txt = parsed.text ? String(parsed.text).trim().slice(0, 24) : '';
   switch (act) {
     case 'open_app': return txt ? `Opened ${txt}` : 'Opened app';
+    case 'deep_link': return txt ? `Opened link` : 'Opened deep link';
     case 'open_settings': return txt ? `Opened ${txt} settings` : 'Opened settings';
     case 'type': return txt ? `Typed "${txt}"` : 'Entered text';
     case 'tap': return parsed.node_id != null ? `Tapped control #${parsed.node_id}` : 'Tapped screen';
@@ -524,11 +508,17 @@ export function classifyHttpFailure(providerLabel, status, bodyText, retryAfterH
 export class ProviderHealthRegistry {
   constructor() {
     this.states = new Map();
+    this.providerCooldowns = new Map();
   }
 
-  getState(providerId) {
-    if (!this.states.has(providerId)) {
-      this.states.set(providerId, {
+  _key(providerId, model = '') {
+    return model ? `${providerId}:${model}` : providerId;
+  }
+
+  getState(providerId, model = '') {
+    const k = this._key(providerId, model);
+    if (!this.states.has(k)) {
+      this.states.set(k, {
         status: 'healthy',
         consecutiveFailures: 0,
         cooldownUntilMs: 0,
@@ -539,67 +529,62 @@ export class ProviderHealthRegistry {
         failureCount: 0,
       });
     }
-    return this.states.get(providerId);
+    return this.states.get(k);
   }
 
-  isAvailable(providerId, nowMs = Date.now()) {
-    const state = this.getState(providerId);
-    if (state.status === 'exhausted' && nowMs < state.cooldownUntilMs) {
-      return false;
-    }
-    if (state.status === 'cooldown' && nowMs < state.cooldownUntilMs) {
+  isAvailable(providerId, nowMs = Date.now(), model = '') {
+    const state = this.getState(providerId, model);
+    const key = this._key(providerId, model);
+    if ((state.status === 'exhausted' || state.status === 'cooldown') && nowMs < state.cooldownUntilMs) {
       return false;
     }
     if (state.cooldownUntilMs > 0 && nowMs >= state.cooldownUntilMs) {
       // Half-open recovery: allow probing again.
       state.status = 'degraded';
       state.cooldownUntilMs = 0;
+      this.providerCooldowns.delete(key);
     }
     return true;
   }
 
-  recordSuccess(providerId, latencyMs) {
-    const state = this.getState(providerId);
-    state.status = 'healthy';
-    state.consecutiveFailures = 0;
-    state.cooldownUntilMs = 0;
-    state.lastErrorCode = null;
-    state.lastErrorMessage = null;
-    state.lastLatencyMs = latencyMs;
-    state.successCount += 1;
+  recordSuccess(providerId, latencyMs, model = '') {
+    const keys = model ? [this._key(providerId, model), providerId] : [providerId];
+    for (const k of keys) {
+      const state = this.getState(k);
+      state.status = 'healthy';
+      state.consecutiveFailures = 0;
+      state.cooldownUntilMs = 0;
+      state.lastErrorCode = null;
+      state.lastErrorMessage = null;
+      state.lastLatencyMs = latencyMs;
+      state.successCount += 1;
+      this.providerCooldowns.delete(k);
+    }
   }
 
-  recordFailure(providerId, err, nowMs = Date.now(), { isVisionCall = false } = {}) {
-    const state = this.getState(providerId);
-    state.consecutiveFailures += 1;
-    state.failureCount += 1;
-    state.lastErrorCode = err.status || 500;
-    state.lastErrorMessage = err.message || 'Unknown error';
+  recordFailure(providerId, err, nowMs = Date.now(), { isVisionCall = false, model = '' } = {}) {
+    const isGroq = providerId === 'groq' || providerId === 'groq_120b';
+    const cooldownMs = err.status === 402
+      ? PERMANENT_BILLING_COOLDOWN_MS
+      : (err.status === 401 || err.status === 403 || err.permanent)
+        ? PERMANENT_AUTH_COOLDOWN_MS
+        : (err.status === 429 && isGroq)
+          ? Math.max(err.retryAfterMs || 0, GROQ_RATE_LIMIT_COOLDOWN_MS)
+          : Math.max(err.retryAfterMs || 0, TRANSIENT_MODEL_COOLDOWN_MS);
+    const nextStatus = (err.status === 402 || err.status === 401 || err.status === 403 || err.permanent)
+      ? 'exhausted'
+      : 'cooldown';
 
-    if (err.status === 402) {
-      state.status = 'exhausted';
-      state.cooldownUntilMs = nowMs + PERMANENT_BILLING_COOLDOWN_MS;
-    } else if (err.status === 401 || err.status === 403 || err.permanent) {
-      state.status = 'exhausted';
-      state.cooldownUntilMs = nowMs + PERMANENT_AUTH_COOLDOWN_MS;
-    } else if (isVisionCall && (err.status === 503 || err.status === 408)) {
-      // Short 180s vision circuit breaker so the next step skips straight to healthy fallbacks.
-      state.status = 'cooldown';
-      state.cooldownUntilMs = nowMs + VISION_TRANSIENT_COOLDOWN_MS;
-    } else if (err.status === 429) {
-      state.status = 'cooldown';
-      const backoff = Math.min(
-        MAX_COOLDOWN_MS,
-        Math.max(err.retryAfterMs || 0, RATE_LIMIT_BASE_COOLDOWN_MS * Math.pow(2, state.consecutiveFailures - 1)),
-      );
-      state.cooldownUntilMs = nowMs + backoff;
-    } else {
-      state.status = 'cooldown';
-      const backoff = Math.min(
-        MAX_COOLDOWN_MS,
-        TRANSIENT_BASE_COOLDOWN_MS * Math.pow(2, state.consecutiveFailures - 1),
-      );
-      state.cooldownUntilMs = nowMs + backoff;
+    const keys = model ? [this._key(providerId, model), providerId] : [providerId];
+    for (const k of keys) {
+      const state = this.getState(k);
+      state.consecutiveFailures += 1;
+      state.failureCount += 1;
+      state.lastErrorCode = err.status || 500;
+      state.lastErrorMessage = err.message || 'Unknown error';
+      state.status = nextStatus;
+      state.cooldownUntilMs = nowMs + cooldownMs;
+      this.providerCooldowns.set(k, state.cooldownUntilMs);
     }
   }
 
@@ -681,7 +666,7 @@ async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxToke
     });
   }
 
-  const isGemini3Or4 = /helium|^gemini-[34]/i.test(cfg.model);
+  const isGemini3Or4 = /^gemini-[34]/i.test(cfg.model);
   const supportsThinkingConfig = (isGemini3Or4 || /2\.5|flash|pro/i.test(cfg.model)) && !noThinkingModels.has(cfg.model);
   const sendRequest = async (includeThinking) => {
     const generationConfig = {
@@ -690,13 +675,8 @@ async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxToke
       responseMimeType: 'application/json',
     };
     if (includeThinking && supportsThinkingConfig && thinkingLevel !== null) {
-      // Never pass thinking_budget / thinkingBudget on Gemini 3/4 calls; always use thinkingLevel.
-      // For legacy non-3/4 models (if configured via env), omit thinkingBudget entirely when disabled.
-      if (isGemini3Or4) {
-        generationConfig.thinkingConfig = { thinkingLevel };
-      } else {
-        generationConfig.thinkingConfig = { thinkingLevel: thinkingLevel === 'minimal' ? 'low' : thinkingLevel };
-      }
+      // Never pass thinking_budget / thinkingBudget on Gemini 3+ calls; always use thinkingLevel="LOW".
+      generationConfig.thinkingConfig = { thinkingLevel: String(thinkingLevel).toUpperCase() };
     }
     return fetchImpl(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
@@ -706,7 +686,7 @@ async function invokeGemini(cfg, systemPrompt, prompt, screenshotBase64, maxToke
         signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({
           // Byte-identical static system prompt at the start of every request enables
-          // automatic implicit prefix caching on gemini-helium (no explicit cache API).
+          // automatic implicit prefix caching across warm calls.
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts }],
           generationConfig,
@@ -823,13 +803,12 @@ async function invokeOpenAiCompatible(
 }
 
 function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs, preferredProvider = null, isTriage = false, step = 1, perceptionMode = '') {
-  // Failover order:
-  // - XML_ONLY (no screenshot): Groq (20B) -> Groq (120B) -> Gemini 3.5 Flash-Lite -> Gemini Helium -> NVIDIA NIM
-  // - SOM_VISION (screenshot attached): gemini-helium removed (consistently timed out at 6s).
-  //   Optional Self-Hosted GUI (Step 2+) -> Gemini 3.8 Flash (4s) -> Cloudflare Llama 4 Scout (4s) -> Qwen3-VL (4s) -> OpenRouter (4s)
+  // v0.5.0 failover order (gemini-helium removed entirely):
+  // - XML_ONLY: Groq (20B) -> Groq (120B) -> Gemini 3.5 Flash-Lite -> NVIDIA NIM -> OpenRouter -> Cloudflare
+  // - SOM_VISION: [Self-Hosted GUI (Step 2+)] -> Gemini 3.8 Flash -> Cloudflare Llama 4 Scout -> Qwen3-VL -> OpenRouter (only if healthy)
   let baseOrder;
   if (!needsMultimodal) {
-    baseOrder = ['groq', 'groq_120b', 'gemini', 'gemini_helium', 'nvidia', 'openrouter', 'cloudflare'];
+    baseOrder = ['groq', 'groq_120b', 'gemini', 'nvidia', 'openrouter', 'cloudflare'];
   } else {
     const useSelfHosted = Number(step) >= 2 && Boolean(configs.self_hosted_gui?.apiKey);
     baseOrder = useSelfHosted
@@ -838,10 +817,10 @@ function buildOrderedProviderIds(configs, needsMultimodal, healthRegistry, nowMs
   }
 
   const configured = baseOrder.filter((id) => Boolean(configs[id]?.apiKey));
-  let healthyOrDegraded = configured.filter((id) => healthRegistry.isAvailable(id, nowMs));
+  let healthyOrDegraded = configured.filter((id) => healthRegistry.isAvailable(id, nowMs, configs[id]?.model));
   const softCooldown = configured.filter((id) => {
-    const st = healthRegistry.getState(id);
-    return !healthRegistry.isAvailable(id, nowMs) && st.status === 'cooldown';
+    const st = healthRegistry.getState(id, configs[id]?.model);
+    return !healthRegistry.isAvailable(id, nowMs, configs[id]?.model) && st.status === 'cooldown' && id !== 'openrouter';
   });
 
   const pref = typeof preferredProvider === 'string' ? preferredProvider.trim().toLowerCase() : '';
@@ -973,7 +952,7 @@ async function runResilientInference(
   const exhaustedBillingGroups = new Set();
 
   const billingGroupFor = (providerId, providerCfg) => {
-    if (providerId === 'gemini_helium' || providerId === 'gemini' || providerId === 'gemini_vision') return 'gemini';
+    if (providerId === 'gemini' || providerId === 'gemini_vision') return 'gemini';
     if (providerId === 'groq' || providerId === 'groq_120b') return 'groq';
     if (providerId === 'qwen_vl') {
       return String(providerCfg?.endpointUrl || '').includes('openrouter.ai') ? 'openrouter' : 'nvidia';
@@ -988,10 +967,7 @@ async function runResilientInference(
     if (exhaustedBillingGroups.has(billingGroup)) {
       continue;
     }
-    // Always give gemini-helium 1024 output tokens so internal thinking never truncates JSON action.
-    const maxTokens = id === 'gemini_helium'
-      ? Math.min(1024, cfg.maxTokensCap)
-      : computeTaskMaxTokens(payload, cfg.maxTokensCap, env);
+    const maxTokens = computeTaskMaxTokens(payload, cfg.maxTokensCap, env);
     const maxRetriesForProvider = orderedIds.length - i === 1 ? 1 : 0;
 
     for (let attempt = 0; attempt <= maxRetriesForProvider; attempt++) {
@@ -1008,14 +984,7 @@ async function runResilientInference(
 
       try {
         let result;
-        if (id === 'gemini_helium' || id === 'gemini' || id === 'gemini_vision') {
-          const isComplexStep =
-            Boolean(payload.isLoopRecovery) ||
-            Boolean(payload.is_completion_check);
-          // gemini-helium always uses thinking_level="low" (safe across SOM_VISION and XML_ONLY fallback).
-          const thinkingLevel = id === 'gemini_helium'
-            ? 'low'
-            : (isComplexStep ? 'low' : 'minimal');
+        if (id === 'gemini' || id === 'gemini_vision') {
           result = await invokeGemini(
             cfg,
             systemPrompt,
@@ -1025,7 +994,7 @@ async function runResilientInference(
             callTimeoutMs,
             fetchImpl,
             parser,
-            thinkingLevel,
+            'LOW',
           );
         } else if (id === 'self_hosted_gui') {
           result = await invokeOpenAiCompatible(
@@ -1055,8 +1024,7 @@ async function runResilientInference(
           );
         } else if (id === 'groq' || id === 'groq_120b') {
           const isGptOss = cfg.model.toLowerCase().includes('gpt-oss');
-          // Keep gpt-oss reservation compact (420) so Groq's 8,000 TPM free tier lasts 2x longer.
-          const groqMaxTokens = isGptOss ? Math.min(Math.max(maxTokens, 360), 420) : maxTokens;
+          const groqMaxTokens = Math.min(maxTokens, 320);
           const groqExtraBody = isGptOss ? { reasoning_effort: 'low' } : {};
           result = await invokeOpenAiCompatible(
             cfg,
@@ -1120,7 +1088,7 @@ async function runResilientInference(
         }
 
         const latencyMs = nowFn() - callStartMs;
-        healthRegistry.recordSuccess(id, latencyMs);
+        healthRegistry.recordSuccess(id, latencyMs, cfg.model);
 
         attempts.push({
           provider: id,
@@ -1208,14 +1176,14 @@ async function runResilientInference(
 
         // Permanent errors (402, 401/403) & slow 408 timeouts -> never retry blindly inside tight budget.
         // Only cross-skip sibling models on permanent auth/billing errors so backup buckets
-        // (gemini-helium -> gemini-3.8-flash, groq-20b -> groq-120b) remain active on 429/408/503.
+        // (groq-20b -> groq-120b) remain active on 429/408/503.
         if (err.permanent || !err.retryable || err.status === 408 || attempt >= maxRetriesForProvider) {
-          healthRegistry.recordFailure(id, err, nowFn(), { isVisionCall: Boolean(needsMultimodal) });
+          healthRegistry.recordFailure(id, err, nowFn(), { isVisionCall: Boolean(needsMultimodal), model: cfg.model });
           if (err.permanent) {
             exhaustedBillingGroups.add(billingGroup);
             for (const siblingId of orderedIds) {
               if (siblingId !== id && billingGroupFor(siblingId, configs[siblingId]) === billingGroup) {
-                healthRegistry.recordFailure(siblingId, err, nowFn());
+                healthRegistry.recordFailure(siblingId, err, nowFn(), { model: configs[siblingId]?.model });
               }
             }
           }

@@ -2,6 +2,7 @@ package com.mimore.app.brain
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -16,13 +17,7 @@ import javax.inject.Singleton
 @Singleton
 class OkHttpTransport @Inject constructor() : HttpTransport {
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(35, TimeUnit.SECONDS)
-        .pingInterval(15, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient = sharedClient
 
     fun openWebSocket(
         url: String,
@@ -196,5 +191,17 @@ class OkHttpTransport @Inject constructor() : HttpTransport {
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val SHARED_POOL = ConnectionPool(5, 5, TimeUnit.MINUTES)
+
+        val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectionPool(SHARED_POOL)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
+                .callTimeout(35, TimeUnit.SECONDS)
+                .pingInterval(15, TimeUnit.SECONDS)
+                .build()
+        }
     }
 }

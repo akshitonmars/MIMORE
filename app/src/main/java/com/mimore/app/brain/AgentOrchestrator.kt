@@ -3,6 +3,11 @@ package com.mimore.app.brain
 import com.mimore.app.data.prefs.BackendConfigSource
 import com.mimore.app.debug.TraceRecorder
 import com.mimore.app.debug.VisualTraceStep
+import com.mimore.app.deeplink.DeepLinkRegistry
+import com.mimore.app.reflex.DialogReflex
+import com.mimore.app.reflex.OtpHelper
+import com.mimore.app.reflex.PackageInstallWaiter
+import com.mimore.app.security.LocalSecretVault
 import com.mimore.app.intelligence.fastpath.DeterministicFastPathEngine
 import com.mimore.app.intelligence.fastpath.FastPathDecision
 import com.mimore.app.intelligence.learning.LearningEngine
@@ -70,6 +75,10 @@ class AgentOrchestrator @Inject constructor(
     private val macroCache: MacroCache? = null,
     private val runTelemetryCollector: RunTelemetryCollector? = null,
     private val traceRecorder: TraceRecorder? = null,
+    private val dialogReflex: DialogReflex? = null,
+    private val packageInstallWaiter: PackageInstallWaiter? = null,
+    private val otpHelper: OtpHelper? = null,
+    private val localSecretVault: LocalSecretVault? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val learningScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -107,7 +116,8 @@ class AgentOrchestrator @Inject constructor(
 
         activeJob?.cancel()
         val configuredCap = configSource.currentConfig().maxStepsCap
-        val cappedSteps = (maxSteps ?: configuredCap).coerceIn(1, 30)
+        val dynamicCap = computeDynamicStepBudget(trimmedGoal, configuredCap)
+        val cappedSteps = (maxSteps ?: dynamicCap).coerceIn(1, 30)
         lastTaskMaxSteps = cappedSteps
 
         activeJob = scope.launch {
@@ -167,11 +177,16 @@ class AgentOrchestrator @Inject constructor(
         stepSettleMs: Long = STEP_SETTLE_DELAY_MS,
         postActionVerifyMs: Long = POST_ACTION_VERIFY_DELAY_MS,
     ) {
-        val taskId = taskLogSink.startTask(goal)
+        localSecretVault?.clear()
+        val tokenizedGoal = localSecretVault?.tokenizeAndStore(goal) ?: goal
+        val redactedGoal = piiRedactor.redactText(tokenizedGoal)
+        val taskId = taskLogSink.startTask(redactedGoal)
         val saveVisualTrace = configSource.currentConfig().saveVisualTraceHtml
         if (saveVisualTrace) {
             traceRecorder?.startTask(taskId)
         }
+        val otpAttemptedScreens = HashSet<String>()
+        var lastInstalledTargetPkg: String? = null
         val runStartedMs = System.currentTimeMillis()
         val stepDurationsMs = mutableListOf<Long>()
         val debugSteps = mutableListOf<StepDebugTrace>()
@@ -200,13 +215,13 @@ class AgentOrchestrator @Inject constructor(
                     loopGuardTriggers = tracker.loopGuardTriggerCount,
                     outcome = runOutcome,
                     failoverReason = lastFailoverReason,
-                    goal = piiRedactor.redactText(goal).take(160),
+                    goal = redactedGoal.take(160),
                     forcedModeOverride = runTelemetryCollector.forcedPerceptionModeOverride,
                     steps = debugSteps.toList(),
                 ),
             )
         }
-        val goalContract = TaskGoalContract.parse(piiRedactor.redactText(goal))
+        val goalContract = TaskGoalContract.parse(redactedGoal)
         val taskProgress = TaskProgressLedger(goalContract)
         val traces = mutableListOf<RecordedExecutionTrace>()
         val usedMemoryIds = linkedSetOf<Long>()
@@ -237,7 +252,7 @@ class AgentOrchestrator @Inject constructor(
             updatedAtMs = System.currentTimeMillis(),
         ) ?: TemporaryTaskContext(
             taskId = taskId,
-            goal = piiRedactor.redactText(goal),
+            goal = redactedGoal,
             targetPackage = if (goalContract.kind == TaskIntentKind.NAVIGATE_WEBSITE) null else tier0Gateway.resolvePackageHint(goal),
         )
 
@@ -359,9 +374,15 @@ class AgentOrchestrator @Inject constructor(
                 } else {
                     tempContext.targetPackage?.let { pkg ->
                         val headStartAlreadyLaunched = headStart?.success == true &&
-                            pkg.equals("com.google.android.youtube", ignoreCase = true)
+                            (!headStart.launchedPackage.isNullOrBlank() || pkg.equals("com.google.android.youtube", ignoreCase = true))
                         if (headStartAlreadyLaunched) {
-                            tempContext = tempContext.copy(currentPackage = pkg)
+                            if (headStart?.launchedPackage == DeepLinkRegistry.PKG_PLAY_STORE && pkg != DeepLinkRegistry.PKG_PLAY_STORE) {
+                                lastInstalledTargetPkg = pkg
+                            }
+                            tempContext = tempContext.copy(currentPackage = headStart?.launchedPackage ?: pkg)
+                            if (stepSettleMs > 0L) {
+                                waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                            }
                         } else if (initialScreen?.packageName.equals(pkg, ignoreCase = true)) {
                             lastActionSummary = "Requested app was already foregrounded"
                         } else {
@@ -383,6 +404,7 @@ class AgentOrchestrator @Inject constructor(
                                 INSTALL_GOAL_REGEX.containsMatchIn(goal)
                             ) {
                                 val storeOutcome = tier0Gateway.openPlayStore(pkg)
+                                lastInstalledTargetPkg = pkg
                                 lastActionSummary = storeOutcome.detail
                                 tracker.recordExternalNavigation(0, "open_play_store:$pkg", pkg, storeOutcome.success, storeOutcome.detail)
                                 taskLogSink.recordStep(taskId, 0, "com.android.vending", "Opened Play Store", "App not installed; redirected to Play Store", "open_play_store", storeOutcome.detail, "Tier0-Store")
@@ -595,45 +617,112 @@ class AgentOrchestrator @Inject constructor(
                     continue
                 }
 
-                // One-time promo/overlay dismissal reflex per screen fingerprint
-                val popupDismissNode = if (tracker.shouldTryPromoDismiss(screen)) {
-                    detectBlockingPromoDismissNode(screen)
-                } else {
-                    null
-                }
-
-                if (popupDismissNode != null) {
+                // Zero-LLM Dialog & Permission Controller Reflex (<50ms, 0 API calls).
+                val currentProtectedPkgs = configSource.currentConfig().protectedAppPackages
+                val reflexTap = dialogReflex?.evaluate(screen, redactedGoal, currentProtectedPkgs)
+                if (reflexTap != null && tracker.shouldTryPromoDismiss(screen)) {
                     tracker.markPromoDismissed(screen)
                     updateState(
                         AgentRuntimeState.Running(
                             taskId = taskId,
-                            goal = goal,
+                            goal = redactedGoal,
                             step = step,
                             maxSteps = maxSteps,
-                            statusLabel = "Clearing popup",
-                            lastThought = "Dismissing overlay (${popupDismissNode.text ?: popupDismissNode.desc})",
+                            statusLabel = "Handling dialog",
+                            lastThought = reflexTap.reason,
                             activeProvider = "Tier0-Reflex",
                             currentApp = activeAppLabel,
                         ),
                     )
-                    val dismissResult = actionGateway.tap(popupDismissNode.nodeId)
-                    val detail = dismissResult.describe()
-                    lastActionSummary = "Dismissed popup #${popupDismissNode.nodeId}: $detail"
+                    val dismissResult = actionGateway.tap(reflexTap.node.nodeId)
+                    lastActionSummary = "${reflexTap.logMessage}: ${dismissResult.describe()}"
                     taskLogSink.recordStep(
                         taskId,
                         step,
                         screen.packageName,
-                        "Dismissed promo overlay",
-                        "Auto-dismissed promo dialog",
-                        "tap(${popupDismissNode.nodeId})",
+                        reflexTap.logMessage.take(40),
+                        reflexTap.reason,
+                        "tap(${reflexTap.node.nodeId})",
                         lastActionSummary,
                         "Tier0-Reflex",
                     )
                     if (stepSettleMs > 0L) perceptionGateway.awaitUiTransition(stepSettleMs)
                     continue
+                } else if (dialogReflex == null) {
+                    val popupDismissNode = if (tracker.shouldTryPromoDismiss(screen)) {
+                        detectBlockingPromoDismissNode(screen)
+                    } else {
+                        null
+                    }
+                    if (popupDismissNode != null) {
+                        tracker.markPromoDismissed(screen)
+                        updateState(
+                            AgentRuntimeState.Running(
+                                taskId = taskId,
+                                goal = redactedGoal,
+                                step = step,
+                                maxSteps = maxSteps,
+                                statusLabel = "Clearing popup",
+                                lastThought = "Dismissing overlay (${popupDismissNode.text ?: popupDismissNode.desc})",
+                                activeProvider = "Tier0-Reflex",
+                                currentApp = activeAppLabel,
+                            ),
+                        )
+                        val dismissResult = actionGateway.tap(popupDismissNode.nodeId)
+                        val detail = dismissResult.describe()
+                        lastActionSummary = "Dismissed popup #${popupDismissNode.nodeId}: $detail"
+                        taskLogSink.recordStep(
+                            taskId,
+                            step,
+                            screen.packageName,
+                            "Dismissed promo overlay",
+                            "Auto-dismissed promo dialog",
+                            "tap(${popupDismissNode.nodeId})",
+                            lastActionSummary,
+                            "Tier0-Reflex",
+                        )
+                        if (stepSettleMs > 0L) perceptionGateway.awaitUiTransition(stepSettleMs)
+                        continue
+                    }
                 }
 
-                val safeGoal = piiRedactor.redactText(goal)
+                // Zero-cloud Local OTP Reflex (never sends OTP digits to /backend or logs).
+                if (otpHelper != null &&
+                    otpHelper.isOtpScreen(screen, redactedGoal) &&
+                    otpAttemptedScreens.add(screen.screenHash)
+                ) {
+                    updateState(
+                        AgentRuntimeState.Running(
+                            taskId = taskId,
+                            goal = redactedGoal,
+                            step = step,
+                            maxSteps = maxSteps,
+                            statusLabel = "Reading OTP locally",
+                            lastThought = "Checking autofill / Messages on-device (redacted)",
+                            activeProvider = "OtpReflex-Local",
+                            currentApp = activeAppLabel,
+                        ),
+                    )
+                    val senderHint = shortAppLabel(screen.packageName)
+                    val otpRes = otpHelper.fetchAndFillOtp(senderHint, screen)
+                    lastActionSummary = otpRes.redactedLogMessage
+                    taskLogSink.recordStep(
+                        taskId,
+                        step,
+                        screen.packageName,
+                        "Local OTP reflex",
+                        "Handled OTP strictly on-device",
+                        "fetch_and_fill_otp",
+                        otpRes.redactedLogMessage,
+                        "OtpReflex-Local",
+                    )
+                    if (otpRes.filled) {
+                        if (stepSettleMs > 0L) perceptionGateway.awaitUiTransition(stepSettleMs)
+                        continue
+                    }
+                }
+
+                val safeGoal = redactedGoal
                 val blockedForScreen = tracker.blockedActionsFor(screen)
 
                 // 2. MACRO REPLAY -> FAST-PATH DETERMINISTIC CHECK -> HYBRID OCR/SOM REASONING
@@ -787,11 +876,17 @@ class AgentOrchestrator @Inject constructor(
                         deviceContext
                     }
 
+                    val discoveredLinks = tier0Gateway.getDiscoveredDeepLinks(
+                        packageName = screen.packageName.ifBlank { tempContext.targetPackage.orEmpty() },
+                        goal = safeGoal,
+                    )
+
+                    val maskedScreenText = localSecretVault?.maskSecretsInText(screen.compactText) ?: screen.compactText
                     val request = ModelRequest(
                         goal = safeGoal,
                         step = step,
                         maxSteps = maxSteps,
-                        prunedScreenText = screen.compactText,
+                        prunedScreenText = maskedScreenText,
                         previousActionSummary = lastActionSummary,
                         stepHistory = tracker.stepHistory,
                         blockedActions = blockedForScreen,
@@ -807,6 +902,7 @@ class AgentOrchestrator @Inject constructor(
                         taskState = goalContract.renderTaskState(taskProgress, screen),
                         idempotencyKey = "$taskId-s$step-${screen.screenHash}",
                         perceptionMode = perceptionMode.wireValue,
+                        discoveredDeepLinks = discoveredLinks,
                     )
                     latestModelRequest = request
 
@@ -925,13 +1021,13 @@ class AgentOrchestrator @Inject constructor(
                     }
                 }
 
-                // Guard: never let the model waste steps tapping Mimore's own UI ("Run again",
-                // command text) when executing an external app task.
+                // Guard: never let the model waste steps tapping or typing inside Mimore's own UI
+                // when executing an external app task.
                 val isSelfAppTask = Regex("""\b(mimore|privacy|library|memory|profile|theme|dark mode|light mode)\b""", RegexOption.IGNORE_CASE)
                     .containsMatchIn(goal)
                 if (!isSelfAppTask &&
                     screen.packageName == "com.mimore.app" &&
-                    decision.actionType == AgentActionType.TAP
+                    (decision.actionType == AgentActionType.TAP || decision.actionType == AgentActionType.TYPE)
                 ) {
                     val launchPkg = tempContext.targetPackage
                     decision = if (!launchPkg.isNullOrBlank()) {
@@ -944,7 +1040,7 @@ class AgentOrchestrator @Inject constructor(
                     } else {
                         AgentDecision(
                             shortLabel = "Left Mimore",
-                            thought = "Avoid tapping Mimore's own interface during task",
+                            thought = "Avoid interacting with Mimore's own interface during task",
                             action = "home",
                         )
                     }
@@ -1109,12 +1205,59 @@ class AgentOrchestrator @Inject constructor(
                 val execStartedMs = System.currentTimeMillis()
                 val execution = executeDecision(
                     decision = decision,
-                    goal = goal,
+                    goal = redactedGoal,
                     currentPackage = screen.packageName,
                     expectedScreenHash = screen.screenHash,
                     stepSettleMs = stepSettleMs,
+                    currentScreen = screen,
                 )
                 val stepExecMs = (System.currentTimeMillis() - execStartedMs).coerceAtLeast(1L)
+                // Play Store native install-and-launch waiter (0 LLM calls while downloading).
+                if (execution.succeeded &&
+                    screen.packageName == DeepLinkRegistry.PKG_PLAY_STORE &&
+                    decision.actionType == AgentActionType.TAP &&
+                    packageInstallWaiter != null
+                ) {
+                    val tappedLabel = (targetNode?.text ?: targetNode?.desc).orEmpty().trim().lowercase()
+                    if (tappedLabel == "install" || tappedLabel == "download") {
+                        val installPkg = lastInstalledTargetPkg
+                            ?: tempContext.targetPackage?.takeIf { it != DeepLinkRegistry.PKG_PLAY_STORE }
+                        val appLabel = installPkg?.let(::shortAppLabel) ?: "app"
+                        val waitResult = packageInstallWaiter.waitAndLaunch(
+                            targetPackage = installPkg,
+                            appDisplayName = appLabel,
+                            onStatus = { status ->
+                                updateState(
+                                    AgentRuntimeState.Running(
+                                        taskId = taskId,
+                                        goal = redactedGoal,
+                                        step = step,
+                                        maxSteps = maxSteps,
+                                        statusLabel = status,
+                                        lastThought = "Waiting for Play Store install broadcast",
+                                        activeProvider = "InstallWaiter-Local",
+                                        currentApp = "Play Store",
+                                    ),
+                                )
+                            },
+                        )
+                        lastActionSummary = waitResult.detail
+                        if (waitResult.launched && stepSettleMs > 0L) {
+                            waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                        }
+                        taskLogSink.recordStep(
+                            taskId,
+                            step,
+                            installPkg ?: DeepLinkRegistry.PKG_PLAY_STORE,
+                            "Install watcher",
+                            "Waited natively for ACTION_PACKAGE_ADDED",
+                            "wait_install",
+                            waitResult.detail,
+                            "InstallWaiter-Local",
+                        )
+                        continue
+                    }
+                }
                 if (saveVisualTrace) {
                     val tapCoords = if (decision.actionType == AgentActionType.TAP) {
                         actionGateway.lastTapNormalizedXY() ?: if (decision.xPct != null && decision.yPct != null) {
@@ -1127,6 +1270,9 @@ class AgentOrchestrator @Inject constructor(
                     }
                     val afterDHash = if (stepDHashBefore != null) perceptionGateway.captureDHash() else null
                     val compactJson = """{"action":"${decision.action}","node_id":${decision.nodeId},"x_pct":${decision.xPct},"y_pct":${decision.yPct},"text":${decision.text?.let { "\"$it\"" } ?: "null"},"thought":"${decision.thought.replace("\"", "'")}"}"""
+                    val tracePrunedXml = localSecretVault?.maskSecretsInText(screen.compactText) ?: screen.compactText
+                    val traceModelJson = localSecretVault?.maskSecretsInText(compactJson) ?: compactJson
+                    val traceActionSummary = localSecretVault?.maskSecretsInText(execution.detail) ?: execution.detail
                     traceRecorder?.recordStep(
                         taskId = taskId,
                         step = VisualTraceStep(
@@ -1139,12 +1285,18 @@ class AgentOrchestrator @Inject constructor(
                             dHashBefore = stepDHashBefore,
                             dHashAfter = afterDHash,
                             nodesCount = screen.nodes.size,
+                            clickableCount = screen.clickableCount,
                             ocrCount = screen.ocrEnrichedCount,
-                            rawModelJson = compactJson,
-                            actionSummary = execution.detail,
+                            prunedXml = tracePrunedXml,
+                            rawModelJson = traceModelJson,
+                            providerAttempts = stepDebugEntry.backendAttempts.joinToString(" -> ") {
+                                "${it.provider}:${if (it.ok) "OK(${it.latencyMs}ms)" else "ERR(${it.status ?: "?"})"}"
+                            }.ifBlank { providerUsed },
+                            actionSummary = traceActionSummary,
                             captureMs = stepCaptureMs,
                             ocrMs = stepOcrMs,
                             networkMs = stepNetworkMs,
+                            llmMs = stepDebugEntry.backendLatencyMs,
                             execMs = stepExecMs,
                         ),
                     )
@@ -1371,12 +1523,23 @@ class AgentOrchestrator @Inject constructor(
                 emitTelemetryOnce(fallbackOutcome)
             }
             if (saveVisualTrace) {
+                val totalRunMs = (System.currentTimeMillis() - runStartedMs).coerceAtLeast(1L)
                 learningScope.launch {
-                    runCatching { traceRecorder?.flushHtml(taskId, goal, runOutcome) }
+                    runCatching {
+                        traceRecorder?.flushHtml(
+                            taskId = taskId,
+                            goal = redactedGoal,
+                            outcome = runOutcome,
+                            mode = lastPerceptionModeUsed,
+                            totalTimeMs = totalRunMs,
+                            failoverChain = lastFailoverReason,
+                        )
+                    }
                 }
             } else {
                 traceRecorder?.discard(taskId)
             }
+            localSecretVault?.clear()
             intelligenceRetriever.clearTaskCache(taskId)
         }
     }
@@ -1398,6 +1561,7 @@ class AgentOrchestrator @Inject constructor(
         currentPackage: String,
         expectedScreenHash: String,
         stepSettleMs: Long,
+        currentScreen: PrunedScreen? = null,
     ): ExecutionOutcome {
         return when (decision.actionType) {
             AgentActionType.TAP -> {
@@ -1430,7 +1594,7 @@ class AgentOrchestrator @Inject constructor(
                 ExecutionOutcome(true, "Waited for UI update")
             }
             AgentActionType.OPEN_APP -> {
-                val rawTarget = decision.text?.trim().orEmpty()
+                val rawTarget = (decision.appName ?: decision.text)?.trim().orEmpty()
                 val target = rawTarget.ifEmpty {
                     tier0Gateway.resolvePackageHint("${decision.shortLabel} ${decision.thought}").orEmpty()
                 }
@@ -1456,6 +1620,35 @@ class AgentOrchestrator @Inject constructor(
                         ExecutionOutcome(false, "App '$target' is not installed")
                     }
                 }
+            }
+            AgentActionType.DEEP_LINK -> {
+                val rawUri = (decision.uri ?: decision.text)?.trim().orEmpty()
+                val targetPkg = decision.appName?.trim()?.takeIf { it.isNotBlank() }
+                    ?.let { if (it.contains('.')) it else tier0Gateway.resolvePackageHint(it) }
+                    ?: currentPackage.takeIf { it.isNotBlank() && it != "com.mimore.app" }
+                if (rawUri.isEmpty()) {
+                    ExecutionOutcome(false, "Missing uri for deep_link")
+                } else {
+                    val outcome = tier0Gateway.openDeepLink(rawUri, targetPkg)
+                    if (outcome.success) {
+                        if (stepSettleMs > 0L) {
+                            waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                        }
+                        ExecutionOutcome(true, outcome.detail)
+                    } else if (!targetPkg.isNullOrBlank()) {
+                        val fallback = tier0Gateway.launchApp(targetPkg)
+                        ExecutionOutcome(fallback.success, "Deep link failed; ${fallback.detail}")
+                    } else {
+                        ExecutionOutcome(false, outcome.detail)
+                    }
+                }
+            }
+            AgentActionType.FETCH_AND_FILL_OTP -> {
+                val helper = otpHelper ?: return ExecutionOutcome(false, "OTP reflex unavailable")
+                val hint = decision.text?.takeIf { it.isNotBlank() } ?: shortAppLabel(currentPackage)
+                val origin = currentScreen ?: return ExecutionOutcome(false, "No active screen for OTP fill")
+                val otpRes = helper.fetchAndFillOtp(hint, origin)
+                ExecutionOutcome(otpRes.filled, otpRes.redactedLogMessage)
             }
             AgentActionType.OPEN_SETTINGS -> {
                 val target = decision.text.orEmpty()
@@ -1503,7 +1696,9 @@ class AgentOrchestrator @Inject constructor(
 
     private fun buildFallbackStepLabel(decision: AgentDecision, targetNode: PrunedUiNode?): String {
         return when (decision.actionType) {
-            AgentActionType.OPEN_APP -> "Opened ${decision.text ?: "app"}"
+            AgentActionType.OPEN_APP -> "Opened ${decision.appName ?: decision.text ?: "app"}"
+            AgentActionType.DEEP_LINK -> "Opened deep link"
+            AgentActionType.FETCH_AND_FILL_OTP -> "Local OTP reflex"
             AgentActionType.OPEN_SETTINGS -> "Opened ${decision.text ?: ""} settings"
             AgentActionType.TYPE -> "Entered \"${decision.text.orEmpty().take(18)}\""
             AgentActionType.TAP -> "Tapped ${targetNode?.text?.take(20) ?: "control"}"
@@ -1575,9 +1770,9 @@ class AgentOrchestrator @Inject constructor(
                 return
             }
             if (state is PerceptionState.Ready && state.screen.nodes.isNotEmpty() && !state.screen.isLoading) {
-                // Quick dHash visual stability settle if the screen is still animating.
+                // Quick dHash visual stability settle if the screen is still animating (capped at 2200ms).
                 perceptionGateway.awaitVisualStability(
-                    maxWaitMs = (1800L - elapsed).coerceAtLeast(300L),
+                    maxWaitMs = (2200L - elapsed).coerceAtLeast(300L),
                     debounceMs = 250L,
                 )
                 return
@@ -1588,11 +1783,29 @@ class AgentOrchestrator @Inject constructor(
     companion object {
         private const val STEP_SETTLE_DELAY_MS = 550L
         private const val POST_ACTION_VERIFY_DELAY_MS = 400L
-        private const val SPLASH_POLL_MAX_MS = 1200L
+        private const val SPLASH_POLL_MAX_MS = 1500L
         private const val SPLASH_POLL_INTERVAL_MS = 300L
-        private val INSTALL_GOAL_REGEX = Regex("""\b(install|download|play\s*store)\b""", RegexOption.IGNORE_CASE)
+        private val INSTALL_GOAL_REGEX = Regex("""\b(install|download|play\s*store|get\s+app)\b""", RegexOption.IGNORE_CASE)
         private const val TEMP_RESUME_WINDOW_MS = 20 * 60 * 1000L
         private const val PURGE_COOLDOWN_MS = 15 * 60 * 1000L
         private const val DEVICE_OBSERVE_COOLDOWN_MS = 10 * 60 * 1000L
+
+        private val MULTI_APP_WORKFLOW_REGEX = Regex(
+            """\b(install|download|login|log\s*in|sign\s*in|otp|share|send|add\s+.*\bcart|checkout|order|compare)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val CLAUSE_SPLIT_REGEX = Regex("""\s*(?:,|;|\band\b|\bthen\b)\s*""", RegexOption.IGNORE_CASE)
+
+        fun computeDynamicStepBudget(goal: String, configuredCap: Int = 15): Int {
+            val lower = goal.lowercase()
+            val mentionedApps = DeepLinkRegistry.KNOWN_PACKAGES.keys.count { key ->
+                key.length >= 3 && Regex("""\b${Regex.escape(key)}\b""").containsMatchIn(lower)
+            }
+            val clauseCount = CLAUSE_SPLIT_REGEX.split(goal).count { it.trim().length >= 4 }
+            val isComplex = mentionedApps >= 2 ||
+                clauseCount >= 3 ||
+                MULTI_APP_WORKFLOW_REGEX.containsMatchIn(lower)
+            return if (isComplex) maxOf(configuredCap, 28).coerceAtMost(30) else configuredCap.coerceIn(1, 30)
+        }
     }
 }

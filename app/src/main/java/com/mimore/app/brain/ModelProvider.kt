@@ -28,6 +28,7 @@ data class ModelRequest(
     val idempotencyKey: String = "",
     val isCompletionCheck: Boolean = false,
     val perceptionMode: String = "XML_ONLY",
+    val discoveredDeepLinks: List<String> = emptyList(),
 ) {
     val hasScreenshot: Boolean get() = screenshotJpegBytes != null && screenshotJpegBytes.isNotEmpty()
 }

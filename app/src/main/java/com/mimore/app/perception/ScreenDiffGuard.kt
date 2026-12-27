@@ -14,6 +14,7 @@ import kotlin.math.abs
 object ScreenDiffGuard {
 
     const val STABLE_HAMMING_THRESHOLD = 2
+    const val ANIMATION_HAMMING_THRESHOLD = 4
     private const val GRID_W = 9
     private const val GRID_H = 8
 
