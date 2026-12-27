@@ -31,6 +31,7 @@ import com.mimore.app.data.usage.LimitReason
 import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.data.usage.UsageSnapshot
 import com.mimore.app.ui.components.MimoreBadgeTone
+import com.mimore.app.ui.components.MimoreDiamondGemIcon
 import com.mimore.app.ui.components.MimoreEmptyState
 import com.mimore.app.ui.components.MimoreSettingsGroup
 import com.mimore.app.ui.components.MimoreSpacing
@@ -93,11 +94,19 @@ fun UsageDashboardScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     val isPro = usageSnapshot.plan.equals("pro", ignoreCase = true)
-                    Text(
-                        text = if (isPro) "Mimore Pro" else "Free plan",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = if (isPro) p.success else p.primaryText,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (isPro) {
+                            MimoreDiamondGemIcon(tint = p.success, size = 22.dp)
+                        }
+                        Text(
+                            text = if (isPro) "Mimore Pro" else "Free plan",
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = if (isPro) p.success else p.primaryText,
+                        )
+                    }
                     Text(
                         text = when {
                             usageLoading && !usageSnapshot.syncedWithServer -> "Syncing with server…"
@@ -242,10 +251,16 @@ fun UsageDashboardScreen(
                     .fillMaxWidth()
                     .height(50.dp),
             ) {
-                Text(
-                    text = "View Mimore Pro",
-                    style = MaterialTheme.typography.labelLarge,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    MimoreDiamondGemIcon(tint = onProGreen, size = 16.dp)
+                    Text(
+                        text = "View Mimore Pro",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))

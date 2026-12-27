@@ -4,8 +4,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -61,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.ui.components.MimoreBackIcon
+import com.mimore.app.ui.components.MimoreDiamondGemIcon
 import com.mimore.app.ui.components.MimoreErrorBanner
 import com.mimore.app.ui.components.MimorePaperBackdrop
 import com.mimore.app.ui.components.MimorePorcupineMark
@@ -172,6 +178,22 @@ fun ProWaitlistScreen(
     val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)
     val reducedMotion = rememberReducedMotion()
     var revealed by remember { mutableStateOf(reducedMotion) }
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val collapseStartPx = remember(density) { with(density) { 16.dp.toPx() } }
+    val collapseEndPx = remember(density) { with(density) { 112.dp.toPx() } }
+    val navLiftPx = remember(density) { with(density) { 18.dp.toPx() } }
+    val heroLiftPx = remember(density) { with(density) { 16.dp.toPx() } }
+    val rawCollapseProgress by remember(collapseStartPx, collapseEndPx) {
+        derivedStateOf {
+            ((scrollState.value - collapseStartPx) / (collapseEndPx - collapseStartPx)).coerceIn(0f, 1f)
+        }
+    }
+    val navDiamondProgress = if (reducedMotion) {
+        if (rawCollapseProgress >= 0.5f) 1f else 0f
+    } else {
+        FastOutSlowInEasing.transform(rawCollapseProgress)
+    }
 
     LaunchedEffect(Unit) {
         revealed = true
@@ -186,16 +208,16 @@ fun ProWaitlistScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
-            // Minimal top bar with back button only
+            // Sticky top bar — green Pro diamond glides in here as the user scrolls down
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
-                    .padding(horizontal = 10.dp),
+                    .height(54.dp),
             ) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
+                        .padding(start = 10.dp)
                         .size(44.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onBack),
@@ -203,20 +225,81 @@ fun ProWaitlistScreen(
                 ) {
                     MimoreBackIcon(tint = p.primaryText, size = 20.dp)
                 }
+
+                // Centered Pro diamond lockup that settles into the navigation bar on scroll
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .graphicsLayer {
+                            alpha = navDiamondProgress
+                            translationY = (1f - navDiamondProgress) * navLiftPx
+                            val s = 0.74f + 0.26f * navDiamondProgress
+                            scaleX = s
+                            scaleY = s
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = "Mimore",
+                        fontFamily = NewsreaderFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 20.sp,
+                        letterSpacing = (-0.3).sp,
+                        color = p.primaryText,
+                    )
+                    MimoreDiamondGemIcon(
+                        tint = proGreen,
+                        size = 14.dp,
+                    )
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    thickness = 0.6.dp,
+                    color = p.hairline.copy(alpha = navDiamondProgress),
+                )
             }
 
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Spacer(Modifier.height(6.dp))
 
-                // Centered hero & pricing
-                MimorePorcupineMark(size = 38.dp, tint = proGreen)
+                // Centered hero mark with subscript Pro green diamond that travels up to the nav bar on scroll
+                Box(
+                    modifier = Modifier.size(56.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MimorePorcupineMark(size = 42.dp, tint = proGreen)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .graphicsLayer {
+                                val heroAlpha = 1f - navDiamondProgress
+                                alpha = heroAlpha
+                                translationY = -heroLiftPx * navDiamondProgress
+                                val s = 1f - 0.42f * navDiamondProgress
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(p.background)
+                            .border(BorderStroke(1.dp, proGreen.copy(alpha = 0.28f)), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MimoreDiamondGemIcon(
+                            tint = proGreen,
+                            size = 13.dp,
+                        )
+                    }
+                }
 
                 Spacer(Modifier.height(14.dp))
 
@@ -353,13 +436,20 @@ fun ProWaitlistScreen(
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.weight(0.6f),
                             )
-                            Text(
-                                text = "Pro",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = proGreen,
-                                textAlign = TextAlign.End,
+                            Row(
                                 modifier = Modifier.weight(0.6f),
-                            )
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MimoreDiamondGemIcon(tint = proGreen, size = 11.dp)
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "Pro",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = proGreen,
+                                    textAlign = TextAlign.End,
+                                )
+                            }
                         }
 
                         HorizontalDivider(thickness = 0.6.dp, color = p.hairline)

@@ -461,10 +461,19 @@ fun MimorePromoBanner(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(p.successSubtle),
+                contentAlignment = Alignment.Center,
+            ) {
+                MimoreDiamondGemIcon(tint = p.success, size = 16.dp)
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -1126,6 +1135,58 @@ fun MimoreSlidersIcon(tint: Color, size: Dp = 18.dp, modifier: Modifier = Modifi
         drawCircle(tint, radius = 2.6.dp.toPx(), center = Offset(w * 0.36f, h * 0.34f), style = Stroke(width = s))
         drawLine(tint, Offset(w * 0.16f, h * 0.66f), Offset(w * 0.84f, h * 0.66f), strokeWidth = s, cap = StrokeCap.Round)
         drawCircle(tint, radius = 2.6.dp.toPx(), center = Offset(w * 0.64f, h * 0.66f), style = Stroke(width = s))
+    }
+}
+
+/**
+ * Crisp faceted flat-top gem / diamond vector icon denoting Mimore Pro.
+ */
+@Composable
+fun MimoreDiamondGemIcon(
+    tint: Color,
+    size: Dp = 18.dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokeWidth = (w * 0.085f).coerceAtLeast(1.35.dp.toPx())
+        val stroke = Stroke(
+            width = strokeWidth,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+
+        val crownTopLeft = Offset(w * 0.27f, h * 0.18f)
+        val crownTopRight = Offset(w * 0.73f, h * 0.18f)
+        val girdleLeft = Offset(w * 0.09f, h * 0.42f)
+        val girdleRight = Offset(w * 0.91f, h * 0.42f)
+        val culet = Offset(w * 0.50f, h * 0.85f)
+
+        val outline = Path().apply {
+            moveTo(crownTopLeft.x, crownTopLeft.y)
+            lineTo(crownTopRight.x, crownTopRight.y)
+            lineTo(girdleRight.x, girdleRight.y)
+            lineTo(culet.x, culet.y)
+            lineTo(girdleLeft.x, girdleLeft.y)
+            close()
+        }
+        drawPath(path = outline, color = tint, style = stroke)
+
+        drawLine(
+            color = tint,
+            start = girdleLeft,
+            end = girdleRight,
+            strokeWidth = strokeWidth * 0.88f,
+            cap = StrokeCap.Round,
+        )
+
+        val innerLeft = Offset(w * 0.34f, h * 0.42f)
+        val innerRight = Offset(w * 0.66f, h * 0.42f)
+        drawLine(color = tint, start = crownTopLeft, end = innerLeft, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
+        drawLine(color = tint, start = crownTopRight, end = innerRight, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
+        drawLine(color = tint, start = innerLeft, end = culet, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
+        drawLine(color = tint, start = innerRight, end = culet, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
     }
 }
 

@@ -58,6 +58,7 @@ import com.mimore.app.data.usage.UsageSnapshot
 import com.mimore.app.ui.components.UserAvatar
 import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreConfirmDialog
+import com.mimore.app.ui.components.MimoreDiamondGemIcon
 import com.mimore.app.ui.components.MimoreErrorBanner
 import com.mimore.app.ui.components.MimoreGroupDivider
 import com.mimore.app.ui.components.MimorePrimaryButton
@@ -553,17 +554,25 @@ fun ProfileScreen(
                             shadowElevation = 0.dp,
                             modifier = Modifier.clickable(onClick = onOpenPro),
                         ) {
-                            Text(
-                                text = when {
-                                    isPro -> "Mimore Pro"
-                                    preferences.proWaitlistJoined -> "Pro Waitlist"
-                                    else -> "Free plan"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = if (isPro || preferences.proWaitlistJoined) p.success else p.secondaryText,
+                            Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (isPro || preferences.proWaitlistJoined) {
+                                    MimoreDiamondGemIcon(tint = p.success, size = 12.dp)
+                                }
+                                Text(
+                                    text = when {
+                                        isPro -> "Mimore Pro"
+                                        preferences.proWaitlistJoined -> "Pro Waitlist"
+                                        else -> "Free plan"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isPro || preferences.proWaitlistJoined) p.success else p.secondaryText,
+                                )
+                            }
                         }
                     }
 
@@ -626,6 +635,9 @@ fun ProfileScreen(
                     MimoreGroupDivider()
                     MimoreSettingsRow(
                         title = "Mimore Pro",
+                        leadingIcon = { _ ->
+                            MimoreDiamondGemIcon(tint = p.success, size = 16.dp)
+                        },
                         trailing = when {
                             isPro -> "Active"
                             preferences.proWaitlistJoined -> "Joined"

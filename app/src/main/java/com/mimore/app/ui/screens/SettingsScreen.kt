@@ -83,6 +83,7 @@ import com.mimore.app.ui.components.ChevronRightIcon
 import com.mimore.app.ui.components.UserAvatar
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimoreConfirmDialog
+import com.mimore.app.ui.components.MimoreDiamondGemIcon
 import com.mimore.app.ui.components.MimorePlusIcon
 import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimorePrimaryButton
@@ -771,6 +772,7 @@ fun SettingsScreen(
                             preferences.proWaitlistJoined -> "Waitlist"
                             else -> "Upgrade"
                         }
+                        val proTint = if (isPro || preferences.proWaitlistJoined) p.success else onProGreen
                         Surface(
                             color = if (isPro || preferences.proWaitlistJoined) p.successSubtle else p.success,
                             shape = RoundedCornerShape(12.dp),
@@ -784,13 +786,19 @@ fun SettingsScreen(
                                     onClick = onOpenPro,
                                 ),
                         ) {
-                            Text(
-                                text = proLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isPro || preferences.proWaitlistJoined) p.success else onProGreen,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                maxLines = 1,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                MimoreDiamondGemIcon(tint = proTint, size = 13.dp)
+                                Text(
+                                    text = proLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = proTint,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
 
@@ -855,16 +863,33 @@ fun SettingsScreen(
                                     ),
                             )
                         }
-                        Text(
-                            text = buildString {
-                                append("${memoryStorage.itemCount} saved")
-                                if (!isPro) append(" · More space in Pro")
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = p.mutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "${memoryStorage.itemCount} saved",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = p.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!isPro) {
+                                Text(
+                                    text = "·",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = p.mutedText,
+                                )
+                                MimoreDiamondGemIcon(tint = p.success, size = 11.dp)
+                                Text(
+                                    text = "More space in Pro",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = p.success,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
 
                     if (!preferences.isSignedIn) {
@@ -1257,15 +1282,23 @@ private fun SettingsTopBar(
                     onClick = onOpenPro,
                 ),
         ) {
-            Text(
-                text = if (isPro) "PRO" else "FREE",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.9.sp,
-                ),
-                color = if (isPro) p.success else p.secondaryText,
+            Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (isPro) {
+                    MimoreDiamondGemIcon(tint = p.success, size = 12.dp)
+                }
+                Text(
+                    text = if (isPro) "PRO" else "FREE",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.9.sp,
+                    ),
+                    color = if (isPro) p.success else p.secondaryText,
+                )
+            }
         }
     }
 }

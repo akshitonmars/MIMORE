@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.ui.components.ChevronRightIcon
 import com.mimore.app.ui.components.MimoreCloseIcon
+import com.mimore.app.ui.components.MimoreDiamondGemIcon
 import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimoreSearchIcon
 import com.mimore.app.ui.components.MimoreSlidersIcon
@@ -407,6 +408,10 @@ fun ActionsHistoryDrawer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        MimoreDiamondGemIcon(
+                            tint = p.success,
+                            size = 18.dp,
+                        )
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -430,16 +435,22 @@ fun ActionsHistoryDrawer(
                             color = p.success,
                             shape = RoundedCornerShape(9.dp),
                         ) {
-                            Text(
-                                text = if (preferences.proWaitlistJoined) "Joined" else "Upgrade",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
-                                ),
-                                color = onProGreen,
+                            Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                maxLines = 1,
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                MimoreDiamondGemIcon(tint = onProGreen, size = 11.dp)
+                                Text(
+                                    text = if (preferences.proWaitlistJoined) "Joined" else "Upgrade",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                    ),
+                                    color = onProGreen,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }

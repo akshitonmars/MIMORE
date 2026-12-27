@@ -60,6 +60,7 @@ import com.mimore.app.data.db.RoomLibrarySink
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.usage.MemoryStorageStats
 import com.mimore.app.ui.components.MimoreCloseIcon
+import com.mimore.app.ui.components.MimoreDiamondGemIcon
 import com.mimore.app.ui.components.MimoreEmptyState
 import com.mimore.app.ui.components.MimorePrimaryButton
 import com.mimore.app.ui.components.MimoreSearchIcon
@@ -474,11 +475,17 @@ fun LibraryScreen(
                                 color = p.mutedText,
                             )
                             if (!memoryStorage.isPro) {
-                                Text(
-                                    text = "More in Pro",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = p.success,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    MimoreDiamondGemIcon(tint = p.success, size = 12.dp)
+                                    Text(
+                                        text = "More in Pro",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = p.success,
+                                    )
+                                }
                             }
                         }
                     }

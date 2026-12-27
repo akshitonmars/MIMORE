@@ -101,6 +101,7 @@ import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreBreathingDot
 import com.mimore.app.ui.components.MimoreClockIcon
 import com.mimore.app.ui.components.MimoreCloseIcon
+import com.mimore.app.ui.components.MimoreDiamondGemIcon
 import com.mimore.app.ui.components.MimoreFolderIcon
 import com.mimore.app.ui.components.MimoreImageIcon
 import com.mimore.app.ui.components.MimoreMenuHistoryIcon
@@ -555,14 +556,20 @@ fun CommandScreen(
                                         .clickable(onClick = onOpenUsage)
                                         .padding(vertical = 2.dp),
                                 )
-                                Text(
-                                    text = "Mimore Pro",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = p.success,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     modifier = Modifier
                                         .clickable(onClick = onOpenPro)
                                         .padding(vertical = 2.dp),
-                                )
+                                ) {
+                                    MimoreDiamondGemIcon(tint = p.success, size = 13.dp)
+                                    Text(
+                                        text = "Mimore Pro",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = p.success,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1112,54 +1119,6 @@ fun CommandScreen(
                 }
             }
         }
-    }
-}
-
-/**
- * Crisp faceted flat-top gem / diamond vector icon (crown table, side bevels, and pavilion).
- */
-@Composable
-private fun MimoreDiamondGemIcon(
-    tint: Color,
-    size: Dp = 18.dp,
-) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokeWidth = (w * 0.085f).coerceAtLeast(1.35.dp.toPx())
-        val stroke = Stroke(
-            width = strokeWidth,
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round,
-        )
-
-        val crownTopLeft = Offset(w * 0.27f, h * 0.18f)
-        val crownTopRight = Offset(w * 0.73f, h * 0.18f)
-        val girdleLeft = Offset(w * 0.09f, h * 0.42f)
-        val girdleRight = Offset(w * 0.91f, h * 0.42f)
-        val culet = Offset(w * 0.50f, h * 0.85f)
-
-        // Outer faceted gem silhouette
-        val outline = Path().apply {
-            moveTo(crownTopLeft.x, crownTopLeft.y)
-            lineTo(crownTopRight.x, crownTopRight.y)
-            lineTo(girdleRight.x, girdleRight.y)
-            lineTo(culet.x, culet.y)
-            lineTo(girdleLeft.x, girdleLeft.y)
-            close()
-        }
-        drawPath(path = outline, color = tint, style = stroke)
-
-        // Horizontal girdle line
-        drawLine(color = tint, start = girdleLeft, end = girdleRight, strokeWidth = strokeWidth * 0.88f, cap = StrokeCap.Round)
-
-        // Interior crown & pavilion facet lines
-        val innerLeft = Offset(w * 0.34f, h * 0.42f)
-        val innerRight = Offset(w * 0.66f, h * 0.42f)
-        drawLine(color = tint, start = crownTopLeft, end = innerLeft, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
-        drawLine(color = tint, start = crownTopRight, end = innerRight, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
-        drawLine(color = tint, start = innerLeft, end = culet, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
-        drawLine(color = tint, start = innerRight, end = culet, strokeWidth = strokeWidth * 0.82f, cap = StrokeCap.Round)
     }
 }
 
