@@ -206,7 +206,14 @@ async function fetchOpenMeteoWeather({ lat, lon, city }) {
     }
     resolvedLat = hit.latitude;
     resolvedLon = hit.longitude;
-    locationName = [hit.name, hit.admin1, hit.country].filter(Boolean).slice(0, 2).join(', ');
+    const parts = [hit.name, hit.admin1, hit.country].filter(Boolean);
+    const deduped = [];
+    for (const part of parts) {
+      if (!deduped.some((existing) => existing.toLowerCase() === String(part).toLowerCase())) {
+        deduped.push(part);
+      }
+    }
+    locationName = deduped.slice(0, 2).join(', ');
   } else if (!locationName) {
     locationName = 'Current location';
   }
@@ -280,64 +287,74 @@ async function fetchOpenMeteoWeather({ lat, lon, city }) {
 async function searchWithGeminiGrounding(query, env) {
   const apiKey = String(env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
-  const model = String(env.GEMINI_GROUNDING_MODEL || 'gemini-2.5-flash').trim();
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const models = [
+    String(env.GEMINI_GROUNDING_MODEL || '').trim(),
+    String(env.GEMINI_VISION_MODEL || 'gemini-3.8-flash').trim(),
+    String(env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
+  ].filter(Boolean);
 
-  try {
-    const res = await fetchJsonWithTimeout(
-      url,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `Answer concisely in 1 to 3 short factual sentences suitable for voice readout. Include exact numbers/dates if relevant. No markdown bullets.\nQuestion: ${query}`,
-                },
-              ],
+  for (const model of [...new Set(models)]) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    try {
+      const res = await fetchJsonWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Answer concisely in 1 to 3 short factual sentences suitable for voice readout. Include exact numbers/dates if relevant. No markdown bullets.\nQuestion: ${query}`,
+                  },
+                ],
+              },
+            ],
+            tools: [{ google_search: {} }],
+            generationConfig: {
+              maxOutputTokens: 280,
+              temperature: 0.2,
             },
-          ],
-          tools: [{ google_search: {} }],
-          generationConfig: {
-            maxOutputTokens: 260,
-            temperature: 0.2,
-          },
-        }),
-      },
-      7500,
-    );
-    if (!res.ok) return null;
-    const candidate = res.json?.candidates?.[0];
-    const summary = candidate?.content?.parts?.map((p) => p.text || '').join(' ').trim();
-    if (!summary) return null;
+          }),
+        },
+        7500,
+      );
+      if (!res.ok) {
+        console.warn(`[webEngine] Gemini grounding (${model}) HTTP ${res.status}:`, (res.text || '').slice(0, 180));
+        continue;
+      }
+      const candidate = res.json?.candidates?.[0];
+      const summary = candidate?.content?.parts?.map((p) => p.text || '').join(' ').trim();
+      if (!summary) continue;
 
-    const chunks = candidate?.groundingMetadata?.groundingChunks || [];
-    const seen = new Set();
-    const sources = [];
-    for (const chunk of chunks) {
-      const uri = chunk?.web?.uri;
-      const title = chunk?.web?.title;
-      if (!uri || !/^https?:\/\//i.test(uri) || seen.has(uri)) continue;
-      seen.add(uri);
-      sources.push({
-        title: String(title || safeDomain(uri) || 'Source').slice(0, 80),
-        url: uri,
-        domain: safeDomain(uri),
-      });
-      if (sources.length >= 5) break;
+      const chunks = candidate?.groundingMetadata?.groundingChunks || [];
+      const seen = new Set();
+      const sources = [];
+      for (const chunk of chunks) {
+        const uri = chunk?.web?.uri;
+        const title = chunk?.web?.title;
+        if (!uri || !/^https?:\/\//i.test(uri) || seen.has(uri)) continue;
+        seen.add(uri);
+        sources.push({
+          title: String(title || safeDomain(uri) || 'Source').slice(0, 80),
+          url: uri,
+          domain: safeDomain(uri),
+        });
+        if (sources.length >= 5) break;
+      }
+
+      return {
+        provider: `gemini_grounding:${model}`,
+        summary,
+        sources,
+      };
+    } catch (err) {
+      console.warn(`[webEngine] Gemini grounding (${model}) err:`, err?.message || err);
     }
-
-    return {
-      provider: 'gemini_grounding',
-      summary,
-      sources,
-    };
-  } catch {
-    return null;
   }
+  return null;
 }
 
 async function searchWithTavily(query, env) {
@@ -480,6 +497,27 @@ async function searchWithDuckDuckGo(query) {
   return null;
 }
 
+async function searchWithWikipedia(query) {
+  try {
+    const sRes = await fetchJsonWithTimeout(
+      `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=3`,
+      { headers: { 'User-Agent': 'MimoreApp/1.0' } },
+      4500,
+    );
+    const hits = sRes.json?.query?.search || [];
+    if (!hits.length) return null;
+    const sources = hits.map((h) => ({
+      title: String(h.title || '').slice(0, 80),
+      url: `https://en.wikipedia.org/wiki/${encodeURIComponent(String(h.title || '').replace(/\s+/g, '_'))}`,
+      domain: 'en.wikipedia.org',
+      snippet: stripTags(h.snippet || '').slice(0, 280),
+    }));
+    return { provider: 'wikipedia', summary: '', sources };
+  } catch {
+    return null;
+  }
+}
+
 async function synthesizeAnswerWithGroq(query, sources, env) {
   const groqKey = String(env.GROQ_API_KEY || '').trim();
   const context = sources
@@ -604,12 +642,13 @@ export async function handleWebAnswer(req, res) {
     }
   }
 
-  // 2. Live Web Search priority: Gemini Grounding -> Tavily -> Brave -> DuckDuckGo
+  // 2. Live Web Search priority: Gemini Grounding -> Tavily -> Brave -> DuckDuckGo -> Wikipedia
   const searchResult =
     (await searchWithGeminiGrounding(query, env)) ||
     (await searchWithTavily(query, env)) ||
     (await searchWithBrave(query, env)) ||
-    (await searchWithDuckDuckGo(query));
+    (await searchWithDuckDuckGo(query)) ||
+    (await searchWithWikipedia(query));
 
   const searchUrl = `https://duckduckgo.com/?q=${encodeURIComponent(query)}`;
 
@@ -724,7 +763,7 @@ export async function handleWebStep(req, res) {
   const geminiKey = String(env.GEMINI_API_KEY || '').trim();
   if (geminiKey) {
     try {
-      const model = String(env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash-lite').trim();
+      const model = String(env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
       const resGem = await fetchJsonWithTimeout(
         url,
