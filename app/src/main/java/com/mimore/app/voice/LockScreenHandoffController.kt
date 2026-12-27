@@ -784,12 +784,13 @@ class LockScreenHandoffController @Inject constructor(
             )
             val answer = webRes.getOrNull()
             if (answer != null && answer.summary.isNotBlank()) {
+                val isBillable = answer.billable && answer.providerUsed != "fallback_link" && answer.providerUsed != "needs_city"
                 val title = answer.weather?.locationName?.takeIf { it.isNotBlank() } ?: "Mimore"
                 recordHistory("user", goal)
                 recordHistory("assistant", answer.summary)
                 val taskId = taskLogSink.startTask(goal)
-                taskLogSink.finishTask(taskId, "COMPLETED", answer.summary)
-                usageManager.recordActiveTaskOutcome("completed", 1)
+                taskLogSink.finishTask(taskId, if (isBillable) "COMPLETED" else "FAILED", answer.summary)
+                usageManager.recordActiveTaskOutcome(if (isBillable) "completed" else "failed", if (isBillable) 1 else 0)
                 _overlayState.value = VoiceOverlayState.SpeakingResult(
                     transcript = goal,
                     spokenText = answer.summary,

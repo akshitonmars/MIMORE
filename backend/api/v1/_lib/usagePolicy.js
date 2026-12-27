@@ -117,8 +117,10 @@ export function evaluateUsageSnapshot({
     };
   }).filter((ev) => Number.isFinite(ev.startedMs));
 
-  const todayEvents = normalized.filter((ev) => ev.localDate === today || formatLocalDate(ev.startedMs, tz) === today);
-  const rollingHourEvents = normalized
+  // Only billable (non-failed, non-cancelled) events consume daily and hourly quota credits.
+  const billableEvents = normalized.filter((ev) => ev.status !== 'failed' && ev.status !== 'cancelled');
+  const todayEvents = billableEvents.filter((ev) => ev.localDate === today || formatLocalDate(ev.startedMs, tz) === today);
+  const rollingHourEvents = billableEvents
     .filter((ev) => ev.startedMs > hourAgoMs && ev.startedMs <= nowMs)
     .sort((a, b) => a.startedMs - b.startedMs);
 

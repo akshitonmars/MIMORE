@@ -6,8 +6,11 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.mimore.app.brain.OkHttpTransport
+import com.mimore.app.brain.RunTelemetryCollector
+import com.mimore.app.brain.RunTelemetrySummary
 import com.mimore.app.data.auth.NeonAuthClient
 import com.mimore.app.data.prefs.SecurePreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -34,6 +37,7 @@ class MimoreWebClient @Inject constructor(
     @ApplicationContext private val context: Context,
     private val securePreferences: SecurePreferences,
     private val authClient: NeonAuthClient,
+    private val telemetryCollector: RunTelemetryCollector,
 ) {
     private val client = OkHttpTransport.sharedClient
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -80,9 +84,43 @@ class MimoreWebClient @Inject constructor(
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    val detail = "HTTP ${resp.code}: ${body.take(240)}"
+                    Log.w("MimoreWebClient", "/web/answer failed -> $detail")
+                    telemetryCollector.record(
+                        RunTelemetrySummary(
+                            taskId = System.currentTimeMillis(),
+                            perceptionMode = "LIVE_INFO",
+                            providerUsed = "ERROR",
+                            stepCount = 0,
+                            avgStepMs = 0L,
+                            totalMs = 0L,
+                            loopGuardTriggers = 0,
+                            outcome = "FAILED",
+                            failoverReason = "/web/answer $detail",
+                            goal = query,
+                        ),
+                    )
                     throw IllegalStateException("Web lookup failed (HTTP ${resp.code})")
                 }
-                json.decodeFromString<WebAnswerResponse>(body).copy(query = query)
+                val parsed = json.decodeFromString<WebAnswerResponse>(body).copy(query = query)
+                if (!parsed.billable || parsed.providerUsed == "fallback_link") {
+                    Log.w("MimoreWebClient", "/web/answer fallback -> provider=${parsed.providerUsed} summary=${parsed.summary}")
+                    telemetryCollector.record(
+                        RunTelemetrySummary(
+                            taskId = System.currentTimeMillis(),
+                            perceptionMode = "LIVE_INFO",
+                            providerUsed = parsed.providerUsed,
+                            stepCount = 0,
+                            avgStepMs = 0L,
+                            totalMs = 0L,
+                            loopGuardTriggers = 0,
+                            outcome = "FALLBACK",
+                            failoverReason = parsed.summary.take(180),
+                            goal = query,
+                        ),
+                    )
+                }
+                parsed
             }
         }
     }

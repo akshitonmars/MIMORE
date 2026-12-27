@@ -1050,7 +1050,8 @@ fun CommandScreen(
                                         indication = null,
                                         enabled = canSubmit,
                                     ) {
-                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus(force = true)
                                         if (isRunning) onKillSwitch() else onRunGoal(null)
                                     },
                                 contentAlignment = Alignment.Center,

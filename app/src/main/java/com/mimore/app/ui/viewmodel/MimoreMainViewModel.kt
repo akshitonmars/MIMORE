@@ -376,9 +376,9 @@ class MimoreMainViewModel @Inject constructor(
         lastGoalSubmitKey = submitKey
         lastGoalSubmitMs = now
 
-        if (customGoal != null) {
-            _goalInput.value = customGoal
-        }
+        // Clear input field immediately on submit so the composer resets cleanly;
+        // the submitted query remains visible in the result card header and Recent list.
+        _goalInput.value = ""
 
         // Three-lane intent router: LIVE_INFO and INTERNAL_BROWSER bypass AccessibilityService completely.
         val route = LocalIntentRouter.classify(goal)
@@ -412,8 +412,9 @@ class MimoreMainViewModel @Inject constructor(
                 res.fold(
                     onSuccess = { ans ->
                         _liveWebAnswer.value = ans
-                        taskLogSink.finishTask(taskId, "COMPLETED", ans.summary)
-                        usageManager.recordActiveTaskOutcome("completed", 1)
+                        val isBillable = ans.billable && ans.providerUsed != "fallback_link" && ans.providerUsed != "needs_city"
+                        taskLogSink.finishTask(taskId, if (isBillable) "COMPLETED" else "FAILED", ans.summary)
+                        usageManager.recordActiveTaskOutcome(if (isBillable) "completed" else "failed", if (isBillable) 1 else 0)
                     },
                     onFailure = { err ->
                         val msg = err.message ?: "Unable to fetch live answer right now."

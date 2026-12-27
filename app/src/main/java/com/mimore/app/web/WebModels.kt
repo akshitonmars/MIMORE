@@ -34,6 +34,7 @@ data class WebAnswerResponse(
     val lane: String = "LIVE_INFO",
     @SerialName("card_type") val cardType: String = "web_answer",
     @SerialName("provider_used") val providerUsed: String = "",
+    val billable: Boolean = true,
     val summary: String = "",
     val weather: WebWeatherData? = null,
     val sources: List<WebSource> = emptyList(),
@@ -96,9 +97,15 @@ object LocalIntentRouter {
     )
 
     private val WEATHER_RE = Regex(
-        """\b(weather|temperature|forecast|rain|raining|humidity|wind|aqi|air quality|hot outside|cold outside|umbrella)\b""",
+        """\b(weather|wheather|wether|weathr|waether|weater|temperature|temprature|temperture|tempurature|forecast|forcast|forecst|rain|raining|humidity|humdity|wind|aqi|air quality|hot outside|cold outside|umbrella)\b""",
         RegexOption.IGNORE_CASE,
     )
+
+    fun normalizeQueryTypos(raw: String): String = raw
+        .replace(Regex("""\b(wheather|wether|weathr|waether|weater)\b""", RegexOption.IGNORE_CASE), "weather")
+        .replace(Regex("""\b(temprature|temperture|tempurature)\b""", RegexOption.IGNORE_CASE), "temperature")
+        .replace(Regex("""\b(forcast|forecst)\b""", RegexOption.IGNORE_CASE), "forecast")
+        .replace(Regex("""\bhumdity\b""", RegexOption.IGNORE_CASE), "humidity")
     private val LIVE_INFO_RE = Regex(
         """\b(news|headline|headlines|score|scores|match score|live score|ipl|cricket|football|stock|share price|sensex|nifty|nasdaq|bitcoin|btc|eth|crypto|gold price|silver price|exchange rate|usd to inr|convert \d|who is|who was|what is|what's|when is|when did|where is|how tall|how old|how many|define |meaning of|latest |current |today'?s |breaking |right now)\b""",
         RegexOption.IGNORE_CASE,
@@ -117,7 +124,7 @@ object LocalIntentRouter {
     )
 
     fun classify(rawGoal: String): WebRouteDecision {
-        val text = rawGoal.trim()
+        val text = normalizeQueryTypos(rawGoal.trim())
         val lower = text.lowercase()
         if (text.isEmpty()) {
             return WebRouteDecision(ExecutionLane.OS_AGENT, "empty_goal")

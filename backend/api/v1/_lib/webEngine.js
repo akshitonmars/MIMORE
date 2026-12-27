@@ -45,7 +45,15 @@ const NATIVE_APP_NAMES = [
   'phonepe', 'paytm', 'gpay', 'google pay', 'amazon app', 'flipkart app',
 ];
 
-const WEATHER_RE = /\b(weather|temperature|forecast|rain|raining|humidity|wind|aqi|air quality|hot outside|cold outside|umbrella)\b/i;
+const WEATHER_RE = /\b(weather|wheather|wether|weathr|waether|weater|temperature|temprature|temperture|tempurature|forecast|forcast|forecst|rain|raining|humidity|humdity|wind|aqi|air quality|hot outside|cold outside|umbrella)\b/i;
+
+function normalizeQueryTypos(raw) {
+  return String(raw || '')
+    .replace(/\b(wheather|wether|weathr|waether|weater)\b/gi, 'weather')
+    .replace(/\b(temprature|temperture|tempurature)\b/gi, 'temperature')
+    .replace(/\b(forcast|forecst)\b/gi, 'forecast')
+    .replace(/\bhumdity\b/gi, 'humidity');
+}
 const LIVE_INFO_RE = /\b(news|headline|headlines|score|scores|match score|live score|ipl|cricket|football|stock|share price|sensex|nifty|nasdaq|bitcoin|btc|eth|crypto|gold price|silver price|exchange rate|usd to inr|convert \d|who is|who was|what is|what's|when is|when did|where is|how tall|how old|how many|define |meaning of|latest |current |today'?s |breaking |right now)\b/i;
 const BROWSER_RE = /\b(search (on |the )?web|google |duckduckgo|browse |open (the )?(website|site|url|link|page)|read (this |the )?(article|page|site|url|blog)|summarize (this |the )?(article|page|site|url)|compare .*prices online|fill (out )?(the |this )?(web )?form|research online|look up on the web)\b/i;
 const URL_RE = /(https?:\/\/[^\s]+|(?:www\.)?[a-z0-9-]+\.(?:com|org|net|io|ai|in|co\.in|gov|edu|dev)(?:\/[^\s]*)?)/i;
@@ -86,7 +94,7 @@ function safeDomain(url) {
 }
 
 export function classifyExecutionLane(goal) {
-  const text = String(goal || '').trim();
+  const text = normalizeQueryTypos(String(goal || '').trim());
   const lower = text.toLowerCase();
   const urlMatch = text.match(URL_RE);
   const extractedUrl = urlMatch ? normalizeUrl(urlMatch[1]) : '';
@@ -191,13 +199,50 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 6000) {
   }
 }
 
+async function resolveVercelOrIpGeo(req) {
+  const headers = req?.headers || {};
+  const latRaw = headers['x-vercel-ip-latitude'];
+  const lonRaw = headers['x-vercel-ip-longitude'];
+  const cityRaw = headers['x-vercel-ip-city'];
+  const lat = Number(latRaw);
+  const lon = Number(lonRaw);
+  const city = cityRaw ? (() => {
+    try { return decodeURIComponent(String(cityRaw)); } catch { return String(cityRaw); }
+  })().trim() : '';
+
+  if (Number.isFinite(lat) && Number.isFinite(lon)) {
+    return { lat, lon, city, source: 'vercel_ip' };
+  }
+  if (city) {
+    return { lat: NaN, lon: NaN, city, source: 'vercel_ip_city' };
+  }
+
+  try {
+    const res = await fetchJsonWithTimeout('https://get.geojs.io/v1/ip/geo.json', {}, 3500);
+    if (res.ok && res.json) {
+      const gLat = Number(res.json.latitude);
+      const gLon = Number(res.json.longitude);
+      const gCity = String(res.json.city || '').trim();
+      if (Number.isFinite(gLat) && Number.isFinite(gLon)) {
+        return { lat: gLat, lon: gLon, city: gCity, source: 'geojs_ip' };
+      }
+    }
+  } catch (err) {
+    console.warn('[webEngine] IP geo fallback failed:', err?.message || err);
+  }
+  return null;
+}
+
 async function fetchOpenMeteoWeather({ lat, lon, city }) {
   let resolvedLat = Number(lat);
   let resolvedLon = Number(lon);
   let locationName = String(city || '').trim();
 
   if (!Number.isFinite(resolvedLat) || !Number.isFinite(resolvedLon)) {
-    const queryCity = locationName || 'Chandigarh';
+    if (!locationName) {
+      return { ok: false, needsCity: true, error: 'Missing location for weather lookup.' };
+    }
+    const queryCity = locationName;
     const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(queryCity)}&count=1&language=en&format=json`;
     const geo = await fetchJsonWithTimeout(geoUrl, {}, 5000);
     const hit = geo.json?.results?.[0];
@@ -619,13 +664,25 @@ export async function handleWebAnswer(req, res) {
   const route = classifyExecutionLane(query);
   const env = process.env;
 
-  // 1. Weather fast-path (Open-Meteo, zero key)
+  // 1. Weather fast-path (Open-Meteo, zero key + Vercel/IP geo fallback)
   if (route.isWeather || body.forceWeather) {
-    const city = String(body.city || route.weatherCity || '').trim();
-    const wx = await fetchOpenMeteoWeather({ lat: body.lat, lon: body.lon, city });
+    let lat = body.lat;
+    let lon = body.lon;
+    let city = String(body.city || route.weatherCity || '').trim();
+    if ((!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) && !city) {
+      const ipGeo = await resolveVercelOrIpGeo(req);
+      if (ipGeo) {
+        lat = ipGeo.lat;
+        lon = ipGeo.lon;
+        city = ipGeo.city || city;
+        console.log('[webEngine] weather resolved via IP geo:', ipGeo.source, city || `${lat},${lon}`);
+      }
+    }
+    const wx = await fetchOpenMeteoWeather({ lat, lon, city });
     if (wx.ok) {
       return res.status(200).json({
         ...wx.body,
+        billable: true,
         ...(quota.usageSummary ? { usage: quota.usageSummary } : {}),
       });
     }
@@ -633,6 +690,8 @@ export async function handleWebAnswer(req, res) {
       return res.status(200).json({
         lane: 'LIVE_INFO',
         card_type: 'web_answer',
+        provider_used: 'needs_city',
+        billable: false,
         summary: 'Which city would you like the weather for?',
         sources: [],
         can_open_in_browser: true,
@@ -643,21 +702,24 @@ export async function handleWebAnswer(req, res) {
   }
 
   // 2. Live Web Search priority: Gemini Grounding -> Tavily -> Brave -> DuckDuckGo -> Wikipedia
+  const normalizedQuery = normalizeQueryTypos(query);
   const searchResult =
-    (await searchWithGeminiGrounding(query, env)) ||
-    (await searchWithTavily(query, env)) ||
-    (await searchWithBrave(query, env)) ||
-    (await searchWithDuckDuckGo(query)) ||
-    (await searchWithWikipedia(query));
+    (await searchWithGeminiGrounding(normalizedQuery, env)) ||
+    (await searchWithTavily(normalizedQuery, env)) ||
+    (await searchWithBrave(normalizedQuery, env)) ||
+    (await searchWithDuckDuckGo(normalizedQuery)) ||
+    (await searchWithWikipedia(normalizedQuery));
 
-  const searchUrl = `https://duckduckgo.com/?q=${encodeURIComponent(query)}`;
+  const searchUrl = `https://duckduckgo.com/?q=${encodeURIComponent(normalizedQuery)}`;
 
   if (!searchResult) {
+    console.warn('[webEngine] all search providers missed for query:', normalizedQuery);
     return res.status(200).json({
       lane: 'LIVE_INFO',
       card_type: 'web_answer',
       provider_used: 'fallback_link',
-      summary: `I couldn't reach live search right now. Tap to open results for "${query}" in Mimore Browser.`,
+      billable: false,
+      summary: `I couldn't reach live search right now. Tap to open results for "${normalizedQuery}" in Mimore Browser.`,
       sources: [],
       can_open_in_browser: true,
       search_url: searchUrl,
@@ -667,7 +729,7 @@ export async function handleWebAnswer(req, res) {
 
   let summary = searchResult.summary;
   if (!summary && searchResult.sources.length > 0) {
-    summary = await synthesizeAnswerWithGroq(query, searchResult.sources, env);
+    summary = await synthesizeAnswerWithGroq(normalizedQuery, searchResult.sources, env);
   }
 
   const cleanSources = searchResult.sources.map(({ title, url, domain }) => ({
@@ -680,7 +742,8 @@ export async function handleWebAnswer(req, res) {
     lane: 'LIVE_INFO',
     card_type: 'web_answer',
     provider_used: searchResult.provider,
-    summary: summary || `Here are the latest results for "${query}".`,
+    billable: true,
+    summary: summary || `Here are the latest results for "${normalizedQuery}".`,
     sources: cleanSources,
     can_open_in_browser: true,
     search_url: cleanSources[0]?.url || searchUrl,
