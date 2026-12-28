@@ -52,7 +52,7 @@ jobs:
           MIMORE_KEYSTORE_PASSWORD: ${{ secrets.MIMORE_KEYSTORE_PASSWORD }}
           MIMORE_KEY_ALIAS: ${{ secrets.MIMORE_KEY_ALIAS }}
           MIMORE_KEY_PASSWORD: ${{ secrets.MIMORE_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon clean assembleRelease
+        run: ./gradlew --no-daemon -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx3072m" clean assembleRelease
 
       - name: Publish APK to GitHub Release
         env:
