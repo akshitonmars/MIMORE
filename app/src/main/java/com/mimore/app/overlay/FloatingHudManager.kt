@@ -7,12 +7,16 @@ import android.graphics.Rect
 import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -51,12 +55,14 @@ import javax.inject.Singleton
 import kotlin.math.roundToInt
 
 /**
- * Manages Mimore's 120fps overlay HUD using a One-Shot WindowManager Resize + Pure GPU
- * Compose Morph pattern:
- *  - Never animates WindowManager.LayoutParams per frame.
- *  - Expands window ONCE to MATCH_PARENT × WRAP_CONTENT (y = 0, flush bottom) before morphing.
- *  - Collapses window ONCE back to tight WRAP_CONTENT pill (with 18dp shadow bleed padding)
- *    only after the GPU spring collapse animation finishes settling.
+ * Two-Window Zero-Resize 120fps Overlay Architecture:
+ *  - Window A (PillWindow): tight WRAP_CONTENT capsule with 20dp transparent shadow bleed,
+ *    kept warm in memory (INVISIBLE while Deck is open) with FLAG_NOT_FOCUSABLE.
+ *  - Window B (DeckWindow): full MATCH_PARENT × MATCH_PARENT translucent host attached ONLY
+ *    while expanded (Control Deck / Wake / Result / Confirm), supporting native Back dismissal,
+ *    real WindowInsets (navigationBars + ime), and zero WindowManager resizing during animation.
+ *
+ * ZERO updateViewLayout() calls ever happen during expand or collapse transitions.
  */
 @Singleton
 class FloatingHudManager @Inject constructor(
@@ -75,6 +81,22 @@ class FloatingHudManager @Inject constructor(
     private val _liveData = MutableStateFlow(HudLiveOverlayData())
     val liveData: StateFlow<HudLiveOverlayData> = _liveData.asStateFlow()
 
+    // Window A (PillWindow) state
+    private val _pillVisibleTarget = MutableStateFlow(false)
+    private val _pillReturnDelay = MutableStateFlow(false)
+    private var pillView: ComposeView? = null
+    private var pillOwner: OverlayViewTreeOwner? = null
+    private var pillParams: WindowManager.LayoutParams? = null
+
+    // Window B (DeckWindow) state
+    private val _deckBottomInsetPx = MutableStateFlow(0)
+    private val _deckCollapseSignal = MutableStateFlow(0)
+    private val _deckMode = MutableStateFlow(MimoreHudState.HUD_STEER_SHEET)
+    private var deckRootView: BackInterceptContainer? = null
+    private var deckOwner: OverlayViewTreeOwner? = null
+    private var deckDetachFallbackJob: Job? = null
+    private var pillHideFallbackJob: Job? = null
+
     @Volatile
     private var pendingConfirmation: CompletableDeferred<Boolean>? = null
 
@@ -82,12 +104,9 @@ class FloatingHudManager @Inject constructor(
     private var activeTaskId: Long = -1L
 
     @Volatile
-    private var isWindowExpanded: Boolean = false
+    private var isDeckAttached: Boolean = false
 
-    private var overlayView: ComposeView? = null
-    private var overlayOwner: OverlayViewTreeOwner? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
-    private var hideFallbackJob: Job? = null
+    @Volatile
     private var isTemporarilyHiddenForCapture: Boolean = false
 
     private val urlRegex = Regex("""https?://[^\s<>"')\]]+""", RegexOption.IGNORE_CASE)
@@ -96,24 +115,24 @@ class FloatingHudManager @Inject constructor(
 
     override fun showHud() {
         mainScope.launch {
-            hideFallbackJob?.cancel()
-            attachOverlayIfAllowed()
-            val targetNeedsExpanded = isExpandedState(_liveData.value.hudState)
-            if (targetNeedsExpanded && !isWindowExpanded) {
-                resizeWindowOneShot(expanded = true, dodgedToTop = false)
-            } else if (isWindowExpanded == targetNeedsExpanded) {
-                // Re-apply focusability / dodge gravity only when needed (no per-frame resize).
-                applyFocusOrGravityOneShot()
+            if (!Settings.canDrawOverlays(context)) return@launch
+            attachPillWindowIfNeeded()
+            if (!isDeckAttached) {
+                pillHideFallbackJob?.cancel()
+                _pillReturnDelay.value = false
+                _pillVisibleTarget.value = true
+                if (!isTemporarilyHiddenForCapture) {
+                    pillView?.visibility = View.VISIBLE
+                    pillView?.alpha = 1f
+                }
             }
         }
     }
 
     override fun hideHud() {
         mainScope.launch {
-            if (overlayView == null) {
-                resetToHiddenState()
-                return@launch
-            }
+            deckDetachFallbackJob?.cancel()
+            pillHideFallbackJob?.cancel()
             _liveData.update {
                 it.copy(
                     hudState = MimoreHudState.HIDDEN,
@@ -123,48 +142,53 @@ class FloatingHudManager @Inject constructor(
                     orbMode = HudOrbMode.IDLE,
                 )
             }
-            // Safety fallback in case Compose frame callbacks are suspended (e.g., screen off).
-            hideFallbackJob?.cancel()
-            hideFallbackJob = mainScope.launch {
-                delay(320L)
-                if (_liveData.value.hudState == MimoreHudState.HIDDEN) {
-                    finalizeDetach()
+            if (isDeckAttached) {
+                _deckCollapseSignal.value += 1
+                deckDetachFallbackJob = mainScope.launch {
+                    delay(320L)
+                    detachDeckWindow()
+                    detachPillWindow()
+                }
+            } else {
+                _pillVisibleTarget.value = false
+                pillHideFallbackJob = mainScope.launch {
+                    delay(200L)
+                    detachPillWindow()
                 }
             }
+            collisionController.clearCallbacks()
         }
-    }
-
-    private fun finalizeDetach() {
-        hideFallbackJob?.cancel()
-        hideFallbackJob = null
-        collisionController.clearCallbacks()
-        isWindowExpanded = false
-        detachOverlay()
-    }
-
-    private fun resetToHiddenState() {
-        _liveData.update {
-            it.copy(
-                hudState = MimoreHudState.HIDDEN,
-                isKeyboardInputMode = false,
-                isDodgedToTop = false,
-                isPaused = false,
-                orbMode = HudOrbMode.IDLE,
-            )
-        }
-        finalizeDetach()
     }
 
     /**
-     * Temporarily hides Mimore's floating overlay (INVISIBLE + alpha=0f) so takeScreenshot()
-     * never obscures target app headers or gets boxed by SoM/OCR.
+     * Temporarily hides active overlay windows during AccessibilityService takeScreenshot()
+     * so target app headers never get obscured or boxed by SoM/OCR.
      */
     suspend fun setTemporarilyHiddenForCapture(hidden: Boolean) {
         withContext(Dispatchers.Main.immediate) {
             isTemporarilyHiddenForCapture = hidden
-            overlayView?.let { view ->
-                view.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
-                view.alpha = if (hidden) 0f else 1f
+            if (hidden) {
+                pillView?.let {
+                    it.visibility = View.INVISIBLE
+                    it.alpha = 0f
+                }
+                deckRootView?.let {
+                    it.visibility = View.INVISIBLE
+                    it.alpha = 0f
+                }
+            } else {
+                if (isDeckAttached) {
+                    deckRootView?.let {
+                        it.visibility = View.VISIBLE
+                        it.alpha = 1f
+                    }
+                    // Keep PillWindow invisible while Deck is open.
+                } else if (_pillVisibleTarget.value) {
+                    pillView?.let {
+                        it.visibility = View.VISIBLE
+                        it.alpha = 1f
+                    }
+                }
             }
         }
     }
@@ -194,7 +218,7 @@ class FloatingHudManager @Inject constructor(
         keyboardMode: Boolean = false,
     ) {
         mainScope.launch {
-            hideFallbackJob?.cancel()
+            if (!Settings.canDrawOverlays(context)) return@launch
             collisionController.returnToBottomNow()
             _liveData.update {
                 it.copy(
@@ -206,9 +230,7 @@ class FloatingHudManager @Inject constructor(
                     isDodgedToTop = false,
                 )
             }
-            attachOverlayIfAllowed()
-            // Step A: Instant one-shot expand before GPU spring animation runs.
-            resizeWindowOneShot(expanded = true, dodgedToTop = false)
+            expandToDeck(MimoreHudState.HUD_WAKE)
         }
     }
 
@@ -227,28 +249,23 @@ class FloatingHudManager @Inject constructor(
     }
 
     fun setKeyboardInputMode(enabled: Boolean) {
-        mainScope.launch {
-            _liveData.update { current ->
-                current.copy(
-                    isKeyboardInputMode = enabled,
-                    orbMode = when {
-                        current.hudState == MimoreHudState.HUD_STEER_SHEET ->
-                            if (current.isPaused) HudOrbMode.WAITING else HudOrbMode.THINKING
-                        enabled -> HudOrbMode.IDLE
-                        else -> HudOrbMode.LISTENING
-                    },
-                )
-            }
-            applyFocusOrGravityOneShot()
+        _liveData.update { current ->
+            current.copy(
+                isKeyboardInputMode = enabled,
+                orbMode = when {
+                    current.hudState == MimoreHudState.HUD_STEER_SHEET ->
+                        if (current.isPaused) HudOrbMode.WAITING else HudOrbMode.THINKING
+                    enabled -> HudOrbMode.IDLE
+                    else -> HudOrbMode.LISTENING
+                },
+            )
         }
     }
 
     fun expandToSteerSheet() {
         mainScope.launch {
-            hideFallbackJob?.cancel()
+            if (!Settings.canDrawOverlays(context)) return@launch
             collisionController.returnToBottomNow()
-            // Step A: One-shot WindowManager expansion to MATCH_PARENT × WRAP_CONTENT (y = 0, flush bottom).
-            resizeWindowOneShot(expanded = true, dodgedToTop = false)
             _liveData.update {
                 it.copy(
                     hudState = MimoreHudState.HUD_STEER_SHEET,
@@ -256,6 +273,7 @@ class FloatingHudManager @Inject constructor(
                     isDodgedToTop = false,
                 )
             }
+            expandToDeck(MimoreHudState.HUD_STEER_SHEET)
         }
     }
 
@@ -263,29 +281,27 @@ class FloatingHudManager @Inject constructor(
         mainScope.launch {
             val runtime = hudState.value
             if (runtime is AgentRuntimeState.Running) {
-                // Step A: Keep expanded window intact while Compose runs the 120fps GPU collapse morph.
-                _liveData.update {
-                    it.copy(
-                        hudState = MimoreHudState.HUD_ACTIVE_PILL,
-                        isKeyboardInputMode = false,
-                    )
+                if (isDeckAttached) {
+                    _deckCollapseSignal.value += 1
+                    deckDetachFallbackJob?.cancel()
+                    deckDetachFallbackJob = mainScope.launch {
+                        delay(340L)
+                        if (isDeckAttached && _liveData.value.hudState == MimoreHudState.HUD_ACTIVE_PILL) {
+                            detachDeckWindow()
+                        }
+                    }
+                } else {
+                    _liveData.update {
+                        it.copy(
+                            hudState = MimoreHudState.HUD_ACTIVE_PILL,
+                            isKeyboardInputMode = false,
+                        )
+                    }
+                    _pillReturnDelay.value = false
+                    _pillVisibleTarget.value = true
                 }
-                applyFocusOrGravityOneShot()
             } else {
                 dismissHud()
-            }
-        }
-    }
-
-    /**
-     * Step B of Collapse: called by Compose ONLY after the spring collapse transition settles.
-     * Shrinks WindowManager bounds back to the tight pill window in ONE single updateViewLayout() call.
-     */
-    private fun onCollapseWindowSettled() {
-        mainScope.launch {
-            val current = _liveData.value
-            if (current.hudState == MimoreHudState.HUD_ACTIVE_PILL && isWindowExpanded) {
-                resizeWindowOneShot(expanded = false, dodgedToTop = current.isDodgedToTop)
             }
         }
     }
@@ -315,7 +331,7 @@ class FloatingHudManager @Inject constructor(
         if (runtime is AgentRuntimeState.Running) {
             mainScope.launch {
                 _liveData.update { current ->
-                    val nextStep = (current.currentStep).coerceAtLeast(1)
+                    val nextStep = current.currentStep.coerceAtLeast(1)
                     val entry = HudStepEntry(
                         stepNumber = nextStep,
                         label = "Hint: ${trimmed.take(36)}",
@@ -333,7 +349,6 @@ class FloatingHudManager @Inject constructor(
                         stepHistory = (current.stepHistory + "Hint: $trimmed").takeLast(12),
                     )
                 }
-                applyFocusOrGravityOneShot()
                 MimoreAgentForegroundService.steerAgent(context, trimmed)
             }
         } else {
@@ -356,8 +371,7 @@ class FloatingHudManager @Inject constructor(
                         resultUrl = null,
                     )
                 }
-                attachOverlayIfAllowed()
-                resizeWindowOneShot(expanded = true, dodgedToTop = false)
+                expandToDeck(MimoreHudState.HUD_RESULT)
             }
             return
         }
@@ -380,8 +394,13 @@ class FloatingHudManager @Inject constructor(
                     isDodgedToTop = false,
                 )
             }
-            attachOverlayIfAllowed()
-            applyFocusOrGravityOneShot()
+            attachPillWindowIfNeeded()
+            if (isDeckAttached) {
+                _deckCollapseSignal.value += 1
+            } else {
+                _pillReturnDelay.value = false
+                _pillVisibleTarget.value = true
+            }
             MimoreAgentForegroundService.startGoal(
                 context = context,
                 goal = trimmed,
@@ -458,7 +477,7 @@ class FloatingHudManager @Inject constructor(
                     } else {
                         (current.stepHistory + cleanLabel).takeLast(12)
                     }
-                    val nextHudState = if (current.hudState == MimoreHudState.HUD_STEER_SHEET) {
+                    val nextHudState = if (isDeckAttached && _deckMode.value == MimoreHudState.HUD_STEER_SHEET) {
                         MimoreHudState.HUD_STEER_SHEET
                     } else {
                         MimoreHudState.HUD_ACTIVE_PILL
@@ -486,77 +505,85 @@ class FloatingHudManager @Inject constructor(
             }
 
             is AgentRuntimeState.WaitingConfirmation -> {
-                collisionController.returnToBottomNow()
-                _liveData.update { current ->
-                    current.copy(
-                        hudState = MimoreHudState.HUD_CONFIRM,
-                        orbMode = HudOrbMode.WAITING,
-                        confirmPrompt = AppLabelResolver.sanitizeLabelText(state.prompt),
-                        confirmDetail = AppLabelResolver.sanitizeLabelText(state.detail),
-                        currentStep = state.step.coerceAtLeast(current.currentStep),
-                        maxSteps = state.maxSteps.coerceAtLeast(current.maxSteps),
-                        isKeyboardInputMode = false,
-                        isDodgedToTop = false,
-                    )
+                mainScope.launch {
+                    collisionController.returnToBottomNow()
+                    _liveData.update { current ->
+                        current.copy(
+                            hudState = MimoreHudState.HUD_CONFIRM,
+                            orbMode = HudOrbMode.WAITING,
+                            confirmPrompt = AppLabelResolver.sanitizeLabelText(state.prompt),
+                            confirmDetail = AppLabelResolver.sanitizeLabelText(state.detail),
+                            currentStep = state.step.coerceAtLeast(current.currentStep),
+                            maxSteps = state.maxSteps.coerceAtLeast(current.maxSteps),
+                            isKeyboardInputMode = false,
+                            isDodgedToTop = false,
+                        )
+                    }
+                    expandToDeck(MimoreHudState.HUD_CONFIRM)
                 }
-                showHud()
             }
 
             is AgentRuntimeState.Completed -> {
-                collisionController.returnToBottomNow()
-                val detectedUrl = urlRegex.find(state.summary)?.value
-                    ?: state.summaryCards.firstOrNull()?.meta?.let { urlRegex.find(it)?.value }
-                _liveData.update { current ->
-                    current.copy(
-                        hudState = MimoreHudState.HUD_RESULT,
-                        orbMode = HudOrbMode.IDLE,
-                        isPaused = false,
-                        resultTitle = "Done",
-                        resultBody = AppLabelResolver.sanitizeLabelText(state.summary).ifBlank { "Task completed." },
-                        resultUrl = detectedUrl,
-                        isKeyboardInputMode = false,
-                        isDodgedToTop = false,
-                    )
+                mainScope.launch {
+                    collisionController.returnToBottomNow()
+                    val detectedUrl = urlRegex.find(state.summary)?.value
+                        ?: state.summaryCards.firstOrNull()?.meta?.let { urlRegex.find(it)?.value }
+                    _liveData.update { current ->
+                        current.copy(
+                            hudState = MimoreHudState.HUD_RESULT,
+                            orbMode = HudOrbMode.IDLE,
+                            isPaused = false,
+                            resultTitle = "Done",
+                            resultBody = AppLabelResolver.sanitizeLabelText(state.summary).ifBlank { "Task completed." },
+                            resultUrl = detectedUrl,
+                            isKeyboardInputMode = false,
+                            isDodgedToTop = false,
+                        )
+                    }
+                    expandToDeck(MimoreHudState.HUD_RESULT)
                 }
-                showHud()
             }
 
             is AgentRuntimeState.PausedBlocked -> {
-                collisionController.returnToBottomNow()
-                val label = appLabelResolver.resolve(state.packageName)
-                _liveData.update { current ->
-                    current.copy(
-                        hudState = MimoreHudState.HUD_RESULT,
-                        orbMode = HudOrbMode.WAITING,
-                        isPaused = false,
-                        resultTitle = "Protected screen",
-                        resultBody = "Paused on $label. Nothing was sent.",
-                        resultUrl = null,
-                        foregroundPackage = state.packageName.ifBlank { current.foregroundPackage },
-                        currentAppLabel = label,
-                        isKeyboardInputMode = false,
-                        isDodgedToTop = false,
-                    )
+                mainScope.launch {
+                    collisionController.returnToBottomNow()
+                    val label = appLabelResolver.resolve(state.packageName)
+                    _liveData.update { current ->
+                        current.copy(
+                            hudState = MimoreHudState.HUD_RESULT,
+                            orbMode = HudOrbMode.WAITING,
+                            isPaused = false,
+                            resultTitle = "Protected screen",
+                            resultBody = "Paused on $label. Nothing was sent.",
+                            resultUrl = null,
+                            foregroundPackage = state.packageName.ifBlank { current.foregroundPackage },
+                            currentAppLabel = label,
+                            isKeyboardInputMode = false,
+                            isDodgedToTop = false,
+                        )
+                    }
+                    expandToDeck(MimoreHudState.HUD_RESULT)
                 }
-                showHud()
             }
 
             is AgentRuntimeState.Failed -> {
-                collisionController.returnToBottomNow()
-                _liveData.update { current ->
-                    current.copy(
-                        hudState = MimoreHudState.HUD_RESULT,
-                        orbMode = HudOrbMode.IDLE,
-                        isPaused = false,
-                        resultTitle = "Stopped",
-                        resultBody = AppLabelResolver.sanitizeLabelText(state.message)
-                            .ifBlank { "Couldn't complete that task." },
-                        resultUrl = null,
-                        isKeyboardInputMode = false,
-                        isDodgedToTop = false,
-                    )
+                mainScope.launch {
+                    collisionController.returnToBottomNow()
+                    _liveData.update { current ->
+                        current.copy(
+                            hudState = MimoreHudState.HUD_RESULT,
+                            orbMode = HudOrbMode.IDLE,
+                            isPaused = false,
+                            resultTitle = "Stopped",
+                            resultBody = AppLabelResolver.sanitizeLabelText(state.message)
+                                .ifBlank { "Couldn't complete that task." },
+                            resultUrl = null,
+                            isKeyboardInputMode = false,
+                            isDodgedToTop = false,
+                        )
+                    }
+                    expandToDeck(MimoreHudState.HUD_RESULT)
                 }
-                showHud()
             }
         }
     }
@@ -570,7 +597,6 @@ class FloatingHudManager @Inject constructor(
         pendingConfirmation?.complete(false)
         pendingConfirmation = deferred
         withContext(Dispatchers.Main.immediate) {
-            hideFallbackJob?.cancel()
             collisionController.returnToBottomNow()
             _liveData.update { current ->
                 current.copy(
@@ -582,8 +608,7 @@ class FloatingHudManager @Inject constructor(
                     isDodgedToTop = false,
                 )
             }
-            attachOverlayIfAllowed()
-            resizeWindowOneShot(expanded = true, dodgedToTop = false)
+            expandToDeck(MimoreHudState.HUD_CONFIRM)
         }
         return try {
             deferred.await()
@@ -602,6 +627,331 @@ class FloatingHudManager @Inject constructor(
     fun handleCardAction(card: SummaryCard) {
         val pkg = card.targetPackage?.takeIf { it.isNotBlank() } ?: card.title
         intentExecutor.launchApp(pkg)
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* Window A: PillWindow (WRAP_CONTENT, zero resize during expand/collapse)*/
+    /* ---------------------------------------------------------------------- */
+
+    private fun attachPillWindowIfNeeded() {
+        if (!Settings.canDrawOverlays(context)) return
+        if (pillView != null) return
+
+        collisionController.setDodgeCallbacks(
+            dodgeToTop = {
+                mainScope.launch {
+                    if (!isDeckAttached) {
+                        _liveData.update { it.copy(isDodgedToTop = true) }
+                        applyPillDodgeGravity(dodgedToTop = true)
+                    }
+                }
+            },
+            returnToBottom = {
+                mainScope.launch {
+                    if (_liveData.value.isDodgedToTop && !isDeckAttached) {
+                        _liveData.update { it.copy(isDodgedToTop = false) }
+                        applyPillDodgeGravity(dodgedToTop = false)
+                    }
+                }
+            },
+        )
+
+        val params = buildPillLayoutParams(dodgedToTop = _liveData.value.isDodgedToTop)
+        val owner = OverlayViewTreeOwner().apply { onCreate() }
+        val view = ComposeView(context).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setContent {
+                val live by _liveData.collectAsState()
+                val visibleTarget by _pillVisibleTarget.collectAsState()
+                val returnDelay by _pillReturnDelay.collectAsState()
+                val prefs by configSource.configFlow.collectAsState()
+
+                PillOverlayWindowContent(
+                    data = live,
+                    themeMode = prefs.themeMode,
+                    visibleTarget = visibleTarget,
+                    useReturnDelay = returnDelay,
+                    onShowStart = {
+                        if (!isTemporarilyHiddenForCapture) {
+                            this@apply.visibility = View.VISIBLE
+                            this@apply.alpha = 1f
+                        }
+                    },
+                    onHiddenSettled = {
+                        // Keep PillWindow warm in memory — INVISIBLE, never detached while task runs.
+                        this@apply.visibility = View.INVISIBLE
+                    },
+                    onTapExpand = { expandToSteerSheet() },
+                    onStopClick = {
+                        resolveConfirmation(false)
+                        MimoreAgentForegroundService.stopAgent(context)
+                        dismissHud()
+                    },
+                    onSurfaceBoundsInWindow = { l, t, r, b ->
+                        reportExactPillBounds(this@apply, l, t, r, b)
+                    },
+                )
+            }
+        }
+
+        runCatching {
+            windowManager.addView(view, params)
+            owner.onResume()
+            pillView = view
+            pillOwner = owner
+            pillParams = params
+            if (isTemporarilyHiddenForCapture) {
+                view.visibility = View.INVISIBLE
+                view.alpha = 0f
+            }
+        }
+    }
+
+    /**
+     * Collision-dodge repositions ONLY PillWindow's anchor gravity/y (never during expand/collapse).
+     */
+    private fun applyPillDodgeGravity(dodgedToTop: Boolean) {
+        val view = pillView ?: return
+        if (!view.isAttachedToWindow) return
+        val params = pillParams ?: return
+        val navPx = getExactNavBarHeightPx()
+        val statusPx = getStatusBarHeightPx()
+        val bleedPx = dp(PILL_SHADOW_BLEED_DP)
+        if (dodgedToTop) {
+            params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            params.y = (statusPx + dp(10) - bleedPx).coerceAtLeast(0)
+        } else {
+            params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            params.y = (navPx + dp(12) - bleedPx).coerceAtLeast(0)
+        }
+        runCatching { windowManager.updateViewLayout(view, params) }
+    }
+
+    private fun reportExactPillBounds(view: ComposeView, left: Int, top: Int, right: Int, bottom: Int) {
+        if (!view.isAttachedToWindow || view.visibility != View.VISIBLE) return
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val rect = Rect(loc[0] + left, loc[1] + top, loc[0] + right, loc[1] + bottom)
+        if (!rect.isEmpty) {
+            collisionController.updateHudBounds(rect)
+        }
+    }
+
+    private fun detachPillWindow() {
+        pillHideFallbackJob?.cancel()
+        pillHideFallbackJob = null
+        val view = pillView ?: return
+        if (view.isAttachedToWindow) {
+            runCatching { windowManager.removeViewImmediate(view) }
+        }
+        pillOwner?.onDestroy()
+        pillView = null
+        pillOwner = null
+        pillParams = null
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* Window B: DeckWindow (MATCH_PARENT × MATCH_PARENT, zero resize!)       */
+    /* ---------------------------------------------------------------------- */
+
+    private fun expandToDeck(mode: MimoreHudState) {
+        if (!Settings.canDrawOverlays(context)) return
+        deckDetachFallbackJob?.cancel()
+        _deckMode.value = mode
+
+        // Start PillWindow exit animation simultaneously (keeps PillWindow warm in memory).
+        _pillReturnDelay.value = false
+        _pillVisibleTarget.value = false
+
+        if (isDeckAttached && deckRootView != null) {
+            // Deck already attached (e.g., switching Wake -> Result/Confirm): just swap content inside.
+            return
+        }
+
+        _deckBottomInsetPx.value = getExactNavBarHeightPx()
+        val params = buildDeckLayoutParams()
+        val owner = OverlayViewTreeOwner().apply { onCreate() }
+
+        val container = BackInterceptContainer(context) {
+            val activeMode = _deckMode.value
+            if (activeMode == MimoreHudState.HUD_STEER_SHEET) {
+                collapseToPill()
+            } else if (activeMode != MimoreHudState.HUD_CONFIRM) {
+                dismissHud()
+            }
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
+            val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val safeNav = maxOf(navBottom, getExactNavBarHeightPx())
+            _deckBottomInsetPx.value = maxOf(safeNav, imeBottom)
+            insets
+        }
+
+        val composeView = ComposeView(context).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setContent {
+                val live by _liveData.collectAsState()
+                val runtime by hudState.collectAsState()
+                val modeState by _deckMode.collectAsState()
+                val bottomInsetPx by _deckBottomInsetPx.collectAsState()
+                val collapseSignal by _deckCollapseSignal.collectAsState()
+                val prefs by configSource.configFlow.collectAsState()
+
+                DeckOverlayWindowContent(
+                    data = live,
+                    runtimeState = runtime,
+                    deckMode = modeState,
+                    themeMode = prefs.themeMode,
+                    bottomInsetPx = bottomInsetPx,
+                    collapseSignal = collapseSignal,
+                    onCollapseStarted = {
+                        // Immediately show warm PillWindow and trigger 50ms delayed spring-in concurrently.
+                        val runtimeActive = hudState.value is AgentRuntimeState.Running &&
+                            _liveData.value.hudState != MimoreHudState.HIDDEN
+                        if (runtimeActive) {
+                            _liveData.update {
+                                it.copy(
+                                    hudState = MimoreHudState.HUD_ACTIVE_PILL,
+                                    isKeyboardInputMode = false,
+                                )
+                            }
+                            _pillReturnDelay.value = true
+                            _pillVisibleTarget.value = true
+                        }
+                    },
+                    onCollapseFinished = {
+                        // ONLY detach DeckWindow AFTER slide-down animation completes.
+                        detachDeckWindow()
+                    },
+                    onRequestCollapse = {
+                        if (_deckMode.value == MimoreHudState.HUD_STEER_SHEET) {
+                            collapseToPill()
+                        } else if (_deckMode.value != MimoreHudState.HUD_CONFIRM) {
+                            dismissHud()
+                        }
+                    },
+                    onStop = {
+                        resolveConfirmation(false)
+                        MimoreAgentForegroundService.stopAgent(context)
+                        dismissHud()
+                    },
+                    onTogglePause = { togglePause() },
+                    onToggleKeyboardMode = { setKeyboardInputMode(!live.isKeyboardInputMode) },
+                    onSubmitSteering = { submitSteering(it) },
+                    onSubmitPrompt = { submitFromHud(it) },
+                    onConfirm = { resolveConfirmation(true) },
+                    onCancelConfirm = { resolveConfirmation(false) },
+                    onOpenCardTarget = { card -> handleCardAction(card) },
+                    onOpenInDesk = { url -> openInDesk(url) },
+                    onDismiss = { dismissHud() },
+                )
+            }
+        }
+
+        container.addView(
+            composeView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        container.setViewTreeLifecycleOwner(owner)
+        container.setViewTreeViewModelStoreOwner(owner)
+        container.setViewTreeSavedStateRegistryOwner(owner)
+
+        runCatching {
+            windowManager.addView(container, params)
+            owner.onResume()
+            deckRootView = container
+            deckOwner = owner
+            isDeckAttached = true
+            ViewCompat.requestApplyInsets(container)
+            if (isTemporarilyHiddenForCapture) {
+                container.visibility = View.INVISIBLE
+                container.alpha = 0f
+            }
+        }
+    }
+
+    private fun detachDeckWindow() {
+        deckDetachFallbackJob?.cancel()
+        deckDetachFallbackJob = null
+        val view = deckRootView ?: run {
+            isDeckAttached = false
+            return
+        }
+        if (view.isAttachedToWindow) {
+            runCatching { windowManager.removeViewImmediate(view) }
+        }
+        deckOwner?.onDestroy()
+        deckRootView = null
+        deckOwner = null
+        isDeckAttached = false
+    }
+
+    private fun buildPillLayoutParams(dodgedToTop: Boolean): WindowManager.LayoutParams {
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val bleedPx = dp(PILL_SHADOW_BLEED_DP)
+        val navPx = getExactNavBarHeightPx()
+        val statusPx = getStatusBarHeightPx()
+
+        return WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = if (dodgedToTop) {
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            } else {
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            }
+            x = 0
+            y = if (dodgedToTop) {
+                (statusPx + dp(10) - bleedPx).coerceAtLeast(0)
+            } else {
+                // Positions visible pill cleanly at exactNavBarHeightPx + 12dp while 20dp padding bleeds shadow.
+                (navPx + dp(12) - bleedPx).coerceAtLeast(0)
+            }
+        }
+    }
+
+    private fun buildDeckLayoutParams(): WindowManager.LayoutParams {
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        return WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayType,
+            // Do NOT set FLAG_NOT_FOCUSABLE so native Back dismissal and keyboard input work cleanly.
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM
+            x = 0
+            y = 0
+            @Suppress("DEPRECATION")
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
     }
 
     private fun appendOrUpdateTimeline(
@@ -632,236 +982,12 @@ class FloatingHudManager @Inject constructor(
         }
     }
 
-    private fun isExpandedState(state: MimoreHudState): Boolean = when (state) {
-        MimoreHudState.HUD_WAKE,
-        MimoreHudState.HUD_STEER_SHEET,
-        MimoreHudState.HUD_RESULT,
-        MimoreHudState.HUD_CONFIRM -> true
-        MimoreHudState.HUD_ACTIVE_PILL,
-        MimoreHudState.HIDDEN -> false
-    }
-
-    private fun attachOverlayIfAllowed() {
-        if (!Settings.canDrawOverlays(context)) return
-        if (overlayView != null) return
-
-        collisionController.setDodgeCallbacks(
-            dodgeToTop = {
-                mainScope.launch {
-                    if (_liveData.value.hudState == MimoreHudState.HUD_ACTIVE_PILL && !isWindowExpanded) {
-                        _liveData.update { it.copy(isDodgedToTop = true) }
-                        resizeWindowOneShot(expanded = false, dodgedToTop = true)
-                    }
-                }
-            },
-            returnToBottom = {
-                mainScope.launch {
-                    if (_liveData.value.isDodgedToTop && !isWindowExpanded) {
-                        _liveData.update { it.copy(isDodgedToTop = false) }
-                        resizeWindowOneShot(expanded = false, dodgedToTop = false)
-                    }
-                }
-            },
-        )
-
-        val expanded = isExpandedState(_liveData.value.hudState)
-        isWindowExpanded = expanded
-        val params = buildLayoutParams(
-            expanded = expanded,
-            wantsKeyboardFocus = shouldRequestKeyboardFocus(_liveData.value),
-            dodgedToTop = _liveData.value.isDodgedToTop,
-        )
-        val owner = OverlayViewTreeOwner().apply { onCreate() }
-        val composeView = ComposeView(context).apply {
-            setViewTreeLifecycleOwner(owner)
-            setViewTreeViewModelStoreOwner(owner)
-            setViewTreeSavedStateRegistryOwner(owner)
-            setContent {
-                val live by _liveData.collectAsState()
-                val runtime by hudState.collectAsState()
-                val prefs by configSource.configFlow.collectAsState()
-
-                FloatingHudOverlay(
-                    data = live,
-                    runtimeState = runtime,
-                    themeMode = prefs.themeMode,
-                    onKillSwitch = {
-                        resolveConfirmation(false)
-                        MimoreAgentForegroundService.stopAgent(context)
-                        dismissHud()
-                    },
-                    onExpandSteer = { expandToSteerSheet() },
-                    onCollapseToPill = { collapseToPill() },
-                    onCollapseWindowSettled = { onCollapseWindowSettled() },
-                    onHiddenSettled = {
-                        if (_liveData.value.hudState == MimoreHudState.HIDDEN) {
-                            finalizeDetach()
-                        }
-                    },
-                    onTogglePause = { togglePause() },
-                    onToggleKeyboardMode = { setKeyboardInputMode(!live.isKeyboardInputMode) },
-                    onRequestKeyboardFocus = { setKeyboardInputMode(true) },
-                    onSubmitSteering = { submitSteering(it) },
-                    onSubmitPrompt = { submitFromHud(it) },
-                    onConfirm = { resolveConfirmation(true) },
-                    onCancelConfirm = { resolveConfirmation(false) },
-                    onOpenCardTarget = { card -> handleCardAction(card) },
-                    onOpenInDesk = { url -> openInDesk(url) },
-                    onDismiss = { dismissHud() },
-                    onSurfaceBoundsInWindow = { left, top, right, bottom ->
-                        reportExactSurfaceBounds(this@apply, left, top, right, bottom)
-                    },
-                )
-            }
-        }
-
-        runCatching {
-            windowManager.addView(composeView, params)
-            owner.onResume()
-            overlayView = composeView
-            overlayOwner = owner
-            layoutParams = params
-            composeView.visibility = if (isTemporarilyHiddenForCapture) View.INVISIBLE else View.VISIBLE
-            composeView.alpha = if (isTemporarilyHiddenForCapture) 0f else 1f
-        }
-    }
-
-    private fun reportExactSurfaceBounds(view: ComposeView, left: Int, top: Int, right: Int, bottom: Int) {
-        if (!view.isAttachedToWindow || view.visibility != View.VISIBLE) return
-        val loc = IntArray(2)
-        view.getLocationOnScreen(loc)
-        val screenRect = Rect(loc[0] + left, loc[1] + top, loc[0] + right, loc[1] + bottom)
-        if (!screenRect.isEmpty) {
-            collisionController.updateHudBounds(screenRect)
-        }
-    }
-
-    private fun shouldRequestKeyboardFocus(data: HudLiveOverlayData): Boolean {
-        return data.isKeyboardInputMode &&
-            (data.hudState == MimoreHudState.HUD_WAKE || data.hudState == MimoreHudState.HUD_STEER_SHEET)
-    }
-
-    private fun resizeWindowOneShot(expanded: Boolean, dodgedToTop: Boolean) {
-        val view = overlayView ?: return
-        if (!view.isAttachedToWindow) return
-        isWindowExpanded = expanded
-        val next = buildLayoutParams(
-            expanded = expanded,
-            wantsKeyboardFocus = expanded && shouldRequestKeyboardFocus(_liveData.value),
-            dodgedToTop = !expanded && dodgedToTop,
-        )
-        layoutParams = next
-        runCatching { windowManager.updateViewLayout(view, next) }
-    }
-
-    private fun applyFocusOrGravityOneShot() {
-        val view = overlayView ?: return
-        if (!view.isAttachedToWindow) return
-        val currentParams = layoutParams ?: return
-        val wantsFocus = isWindowExpanded && shouldRequestKeyboardFocus(_liveData.value)
-        val desiredFlags = computeFlags(wantsFocus)
-        val desiredSoftInput = computeSoftInputMode(wantsFocus)
-        if (currentParams.flags != desiredFlags || currentParams.softInputMode != desiredSoftInput) {
-            currentParams.flags = desiredFlags
-            currentParams.softInputMode = desiredSoftInput
-            runCatching { windowManager.updateViewLayout(view, currentParams) }
-        }
-    }
-
-    private fun computeFlags(wantsKeyboardFocus: Boolean): Int {
-        return if (wantsKeyboardFocus) {
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        }
-    }
-
-    private fun computeSoftInputMode(wantsKeyboardFocus: Boolean): Int {
-        return if (wantsKeyboardFocus) {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-        } else {
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
-        }
-    }
-
-    private fun buildLayoutParams(
-        expanded: Boolean,
-        wantsKeyboardFocus: Boolean,
-        dodgedToTop: Boolean,
-    ): WindowManager.LayoutParams {
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
-        val bleedPx = dp(SHADOW_BLEED_DP)
-        val navBarInsetPx = getBottomInsetPx()
-        val statusBarInsetPx = getStatusBarHeightPx()
-
-        val (width, height, gravity, yOffset) = if (expanded) {
-            // Flush to very bottom edge — zero peeking gap beneath the docked deck.
-            LayoutSpec(
-                width = WindowManager.LayoutParams.MATCH_PARENT,
-                height = WindowManager.LayoutParams.WRAP_CONTENT,
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
-                y = 0,
-            )
-        } else if (dodgedToTop) {
-            LayoutSpec(
-                width = WindowManager.LayoutParams.WRAP_CONTENT,
-                height = WindowManager.LayoutParams.WRAP_CONTENT,
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL,
-                y = (statusBarInsetPx + dp(10) - bleedPx).coerceAtLeast(0),
-            )
-        } else {
-            // Visible pill sits cleanly 10dp above gesture bar while 18dp bottom bleed holds shadow.
-            LayoutSpec(
-                width = WindowManager.LayoutParams.WRAP_CONTENT,
-                height = WindowManager.LayoutParams.WRAP_CONTENT,
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
-                y = (navBarInsetPx + dp(10) - bleedPx).coerceAtLeast(0),
-            )
-        }
-
-        return WindowManager.LayoutParams(
-            width,
-            height,
-            overlayType,
-            computeFlags(wantsKeyboardFocus),
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            this.gravity = gravity
-            this.x = 0
-            this.y = yOffset
-            this.softInputMode = computeSoftInputMode(wantsKeyboardFocus)
-        }
-    }
-
-    private fun detachOverlay() {
-        val view = overlayView ?: return
-        if (view.isAttachedToWindow) {
-            runCatching { windowManager.removeViewImmediate(view) }
-        }
-        overlayOwner?.onDestroy()
-        overlayView = null
-        overlayOwner = null
-        layoutParams = null
-    }
-
-    private fun getBottomInsetPx(): Int {
+    private fun getExactNavBarHeightPx(): Int {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val metrics = windowManager.currentWindowMetrics
-            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
-                WindowInsets.Type.navigationBars() or WindowInsets.Type.systemGestures(),
-            )
-            insets.bottom
+            metrics.windowInsets.getInsets(WindowInsets.Type.navigationBars()).bottom
+                .takeIf { it > 0 }
+                ?: metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
         } else {
             val resId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
             if (resId > 0) context.resources.getDimensionPixelSize(resId) else 0
@@ -870,11 +996,8 @@ class FloatingHudManager @Inject constructor(
 
     private fun getStatusBarHeightPx(): Int {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val metrics = windowManager.currentWindowMetrics
-            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
-                WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout(),
-            )
-            insets.top
+            windowManager.currentWindowMetrics.windowInsets
+                .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
         } else {
             val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
             if (resId > 0) context.resources.getDimensionPixelSize(resId) else 0
@@ -883,12 +1006,21 @@ class FloatingHudManager @Inject constructor(
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
 
-    private data class LayoutSpec(
-        val width: Int,
-        val height: Int,
-        val gravity: Int,
-        val y: Int,
-    )
+    private class BackInterceptContainer(
+        context: Context,
+        private val onBackPressed: () -> Unit,
+    ) : FrameLayout(context) {
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK &&
+                event.action == KeyEvent.ACTION_UP &&
+                !event.isCanceled
+            ) {
+                onBackPressed()
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+    }
 
     private class OverlayViewTreeOwner : LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
         private val lifecycleRegistry = LifecycleRegistry(this)
@@ -918,6 +1050,6 @@ class FloatingHudManager @Inject constructor(
     }
 
     companion object {
-        const val SHADOW_BLEED_DP = 18
+        const val PILL_SHADOW_BLEED_DP = 20
     }
 }

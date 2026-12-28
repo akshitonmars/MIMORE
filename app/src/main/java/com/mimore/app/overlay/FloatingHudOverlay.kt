@@ -4,17 +4,15 @@ import android.graphics.Paint as AndroidPaint
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -34,11 +32,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,11 +56,13 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,9 +87,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -105,10 +109,12 @@ import com.mimore.app.brain.AgentRuntimeState
 import com.mimore.app.brain.SummaryCard
 import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.theme.ThemeMode
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -182,215 +188,76 @@ private fun resolveInstrumentPalette(themeMode: ThemeMode, systemDark: Boolean):
     }
 }
 
-/**
- * Pure 120fps GPU-morphed Editorial Instrument Overlay HUD.
- * WindowManager resizes strictly ONCE per expand/collapse phase; every visual morph
- * runs inside graphicsLayer() on the GPU with custom ambient shadow (zero Modifier.shadow).
- */
+/* -------------------------------------------------------------------------- */
+/* Window A: PillWindow Composable (54dp capsule + 20dp shadow bleed zone)    */
+/* -------------------------------------------------------------------------- */
+
 @Composable
-fun FloatingHudOverlay(
+fun PillOverlayWindowContent(
     data: HudLiveOverlayData,
-    runtimeState: AgentRuntimeState,
     themeMode: ThemeMode,
-    onKillSwitch: () -> Unit,
-    onExpandSteer: () -> Unit,
-    onCollapseToPill: () -> Unit,
-    onCollapseWindowSettled: () -> Unit,
+    visibleTarget: Boolean,
+    useReturnDelay: Boolean,
+    onShowStart: () -> Unit,
     onHiddenSettled: () -> Unit,
-    onTogglePause: () -> Unit,
-    onToggleKeyboardMode: () -> Unit,
-    onRequestKeyboardFocus: () -> Unit,
-    onSubmitSteering: (String) -> Unit,
-    onSubmitPrompt: (String) -> Unit,
-    onConfirm: () -> Unit,
-    onCancelConfirm: () -> Unit,
-    onOpenCardTarget: (SummaryCard) -> Unit,
-    onOpenInDesk: (String?) -> Unit,
-    onDismiss: () -> Unit,
+    onTapExpand: () -> Unit,
+    onStopClick: () -> Unit,
     onSurfaceBoundsInWindow: (left: Int, top: Int, right: Int, bottom: Int) -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
     val ip = remember(themeMode, systemDark) { resolveInstrumentPalette(themeMode, systemDark) }
+    val density = LocalDensity.current
+    val offY = remember(density) { with(density) { 24.dp.toPx() } }
+
+    val pillAlpha = remember { Animatable(0f) }
+    val pillScale = remember { Animatable(0.92f) }
+    val pillTranslateY = remember { Animatable(offY) }
+
+    LaunchedEffect(visibleTarget, useReturnDelay) {
+        if (visibleTarget) {
+            onShowStart()
+            if (useReturnDelay) {
+                delay(50L)
+            }
+            coroutineScope {
+                launch { pillAlpha.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) }
+                launch { pillScale.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 450f)) }
+                launch { pillTranslateY.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 450f)) }
+            }
+        } else {
+            coroutineScope {
+                launch { pillAlpha.animateTo(0f, tween(130, easing = FastOutLinearInEasing)) }
+                launch { pillScale.animateTo(0.92f, tween(130, easing = FastOutLinearInEasing)) }
+                launch { pillTranslateY.animateTo(offY, tween(130, easing = FastOutLinearInEasing)) }
+            }
+            onHiddenSettled()
+        }
+    }
 
     MimoreTheme(themeMode = themeMode) {
-        val transition = updateTransition(targetState = data.hudState, label = "mimore_hud_gpu_morph")
-
-        // Notify WindowManager ONCE after GPU spring collapse settles.
-        LaunchedEffect(transition.currentState, transition.targetState) {
-            if (transition.currentState == MimoreHudState.HUD_ACTIVE_PILL &&
-                transition.targetState == MimoreHudState.HUD_ACTIVE_PILL
-            ) {
-                onCollapseWindowSettled()
-            } else if (transition.currentState == MimoreHudState.HIDDEN &&
-                transition.targetState == MimoreHudState.HIDDEN
-            ) {
-                onHiddenSettled()
-            }
-        }
-
-        val morphAlpha by transition.animateFloat(
-            transitionSpec = {
-                spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                )
-            },
-            label = "hud_alpha",
-        ) { state -> if (state == MimoreHudState.HIDDEN) 0f else 1f }
-
-        val morphScale by transition.animateFloat(
-            transitionSpec = {
-                spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                )
-            },
-            label = "hud_scale",
-        ) { state -> if (state == MimoreHudState.HIDDEN) 0.92f else 1f }
-
-        val morphTranslateY by transition.animateDp(
-            transitionSpec = {
-                spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                )
-            },
-            label = "hud_ty",
-        ) { state -> if (state == MimoreHudState.HIDDEN) 24.dp else 0.dp }
-
-        val density = LocalDensity.current
-        val translateYPx = with(density) { morphTranslateY.toPx() }
-
-        // Render via AnimatedContent tied to the exact same transition so GPU collapse runs
-        // smoothly inside the expanded window before WindowManager shrinks in one shot.
-        AnimatedContent(
-            targetState = data.hudState,
-            transitionSpec = {
-                val expandSpec = spring<androidx.compose.ui.unit.IntOffset>(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                )
-                (fadeIn(tween(190, easing = FastOutSlowInEasing)) +
-                    slideInVertically(expandSpec) { it / 4 }) togetherWith
-                    (fadeOut(tween(160, easing = FastOutSlowInEasing)) +
-                        slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { it / 4 })
-            },
-            label = "hud_state_gpu_content",
-        ) { renderedState ->
-            when (renderedState) {
-                MimoreHudState.HIDDEN -> {
-                    Box(modifier = Modifier.size(1.dp))
-                }
-
-                MimoreHudState.HUD_ACTIVE_PILL -> {
-                    // 18dp transparent bleed zone on all sides prevents ambient shadow clipping.
-                    Box(
-                        modifier = Modifier
-                            .padding(FloatingHudManager.SHADOW_BLEED_DP.dp)
-                            .graphicsLayer {
-                                alpha = morphAlpha
-                                scaleX = morphScale
-                                scaleY = morphScale
-                                translationY = translateYPx
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        LivingCapsulePill(
-                            data = data,
-                            ip = ip,
-                            onTapExpand = onExpandSteer,
-                            onSwipeDownStop = onKillSwitch,
-                            onStopClick = onKillSwitch,
-                            onSurfaceBoundsInWindow = onSurfaceBoundsInWindow,
-                        )
-                    }
-                }
-
-                MimoreHudState.HUD_STEER_SHEET,
-                MimoreHudState.HUD_WAKE,
-                MimoreHudState.HUD_RESULT,
-                MimoreHudState.HUD_CONFIRM -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .imePadding()
-                            .graphicsLayer {
-                                alpha = morphAlpha
-                                scaleX = 0.985f + 0.015f * morphScale
-                                scaleY = morphScale
-                                translationY = translateYPx
-                            },
-                    ) {
-                        // Subtle dismissible tap zone right above the docked sheet (upper app stays interactive).
-                        if (renderedState != MimoreHudState.HUD_CONFIRM) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(28.dp)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) {
-                                        if (renderedState == MimoreHudState.HUD_STEER_SHEET) onCollapseToPill()
-                                        else onDismiss()
-                                    },
-                            )
-                        }
-
-                        DockedDeckShell(
-                            ip = ip,
-                            onSwipeDown = {
-                                if (renderedState == MimoreHudState.HUD_STEER_SHEET) onCollapseToPill()
-                                else if (renderedState != MimoreHudState.HUD_CONFIRM) onDismiss()
-                            },
-                        ) {
-                            when (renderedState) {
-                                MimoreHudState.HUD_STEER_SHEET -> DockedControlDeckContent(
-                                    data = data,
-                                    ip = ip,
-                                    onCollapse = onCollapseToPill,
-                                    onStop = onKillSwitch,
-                                    onTogglePause = onTogglePause,
-                                    onRequestKeyboardFocus = onRequestKeyboardFocus,
-                                    onSubmitSteering = onSubmitSteering,
-                                )
-
-                                MimoreHudState.HUD_WAKE -> WakeDeckContent(
-                                    data = data,
-                                    ip = ip,
-                                    onToggleKeyboardMode = onToggleKeyboardMode,
-                                    onSubmit = onSubmitPrompt,
-                                )
-
-                                MimoreHudState.HUD_RESULT -> ResultDeckContent(
-                                    data = data,
-                                    runtimeState = runtimeState,
-                                    ip = ip,
-                                    onOpenCardTarget = onOpenCardTarget,
-                                    onOpenInDesk = onOpenInDesk,
-                                    onDismiss = onDismiss,
-                                )
-
-                                MimoreHudState.HUD_CONFIRM -> ConfirmDeckContent(
-                                    data = data,
-                                    ip = ip,
-                                    onConfirm = onConfirm,
-                                    onCancel = onCancelConfirm,
-                                )
-
-                                else -> Unit
-                            }
-                        }
-                    }
-                }
-            }
+        // 20dp transparent bleed padding keeps the soft ambient shadow completely unclipped.
+        Box(
+            modifier = Modifier
+                .padding(FloatingHudManager.PILL_SHADOW_BLEED_DP.dp)
+                .graphicsLayer {
+                    alpha = pillAlpha.value
+                    scaleX = pillScale.value
+                    scaleY = pillScale.value
+                    translationY = pillTranslateY.value
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            LivingCapsulePill(
+                data = data,
+                ip = ip,
+                onTapExpand = onTapExpand,
+                onSwipeDownStop = onStopClick,
+                onStopClick = onStopClick,
+                onSurfaceBoundsInWindow = onSurfaceBoundsInWindow,
+            )
         }
     }
 }
-
-/* -------------------------------------------------------------------------- */
-/* Collapsed State: The "Living Capsule" (54dp, 18dp shadow bleed zone)       */
-/* -------------------------------------------------------------------------- */
 
 @Composable
 private fun LivingCapsulePill(
@@ -423,14 +290,15 @@ private fun LivingCapsulePill(
         label = "comet_head",
     )
 
+    // Pre-allocated drawing objects — zero per-frame GC churn.
     val capsulePath = remember { Path() }
     val trailPath = remember { Path() }
     val headPath = remember { Path() }
+    val wrapTempPath = remember { Path() }
     val pathMeasure = remember { PathMeasure() }
     val traceStrokePx = with(density) { 1.5.dp.toPx() }
-    val rimBrush = remember(ip) {
-        Brush.verticalGradient(listOf(ip.borderTopRim, ip.borderBase))
-    }
+    val trailStroke = remember(traceStrokePx) { Stroke(width = traceStrokePx, cap = StrokeCap.Round) }
+    val rimBrush = remember(ip) { Brush.verticalGradient(listOf(ip.borderTopRim, ip.borderBase)) }
 
     Box(
         modifier = Modifier
@@ -501,18 +369,10 @@ private fun LivingCapsulePill(
                     val total = pathMeasure.length
                     if (total > 0f) {
                         val headPos = headFraction * total
-                        drawWrappedSegment(pathMeasure, trailPath, total, headPos - total * 0.24f, headPos)
-                        drawPath(
-                            path = trailPath,
-                            color = ip.accent.copy(alpha = 0.34f),
-                            style = Stroke(width = traceStrokePx, cap = StrokeCap.Round),
-                        )
-                        drawWrappedSegment(pathMeasure, headPath, total, headPos - total * 0.08f, headPos)
-                        drawPath(
-                            path = headPath,
-                            color = ip.accent,
-                            style = Stroke(width = traceStrokePx, cap = StrokeCap.Round),
-                        )
+                        drawWrappedSegment(pathMeasure, trailPath, wrapTempPath, total, headPos - total * 0.24f, headPos)
+                        drawPath(trailPath, ip.accent.copy(alpha = 0.34f), style = trailStroke)
+                        drawWrappedSegment(pathMeasure, headPath, wrapTempPath, total, headPos - total * 0.08f, headPos)
+                        drawPath(headPath, ip.accent, style = trailStroke)
                     }
                 }
             },
@@ -525,7 +385,6 @@ private fun LivingCapsulePill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            // 1. Left — Reactive Fluid Orb (30dp)
             LivingInstrumentOrb(
                 orbMode = if (data.isPaused) HudOrbMode.WAITING else data.orbMode,
                 accentColor = ip.accent,
@@ -533,7 +392,6 @@ private fun LivingCapsulePill(
                 size = 30.dp,
             )
 
-            // 2. Center — Vertical Rolling Action Ticker (human-readable labels only)
             Box(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.CenterStart,
@@ -562,7 +420,7 @@ private fun LivingCapsulePill(
                 }
             }
 
-            // 3. Right-Center — Tabular Step Counter Badge ("03")
+            // Tabular step badge (e.g. "03")
             val displayStep = data.currentStep.coerceAtLeast(1)
             Box(
                 modifier = Modifier
@@ -596,7 +454,6 @@ private fun LivingCapsulePill(
                 }
             }
 
-            // 4. Right — Tactile Circular Stop (■) Button (34dp)
             CircleControlButton(
                 size = 34.dp,
                 bg = ip.stopBg,
@@ -613,106 +470,241 @@ private fun LivingCapsulePill(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Flush-Bottom Docked Deck Shell (topStart/topEnd = 28dp, bottom = 0dp)      */
+/* Window B: DeckWindow Composable (MATCH_PARENT × MATCH_PARENT, zero resize) */
 /* -------------------------------------------------------------------------- */
 
 @Composable
-private fun DockedDeckShell(
-    ip: InstrumentPalette,
-    onSwipeDown: () -> Unit,
-    content: @Composable () -> Unit,
+fun DeckOverlayWindowContent(
+    data: HudLiveOverlayData,
+    runtimeState: AgentRuntimeState,
+    deckMode: MimoreHudState,
+    themeMode: ThemeMode,
+    bottomInsetPx: Int,
+    collapseSignal: Int,
+    onCollapseStarted: () -> Unit,
+    onCollapseFinished: () -> Unit,
+    onRequestCollapse: () -> Unit,
+    onStop: () -> Unit,
+    onTogglePause: () -> Unit,
+    onToggleKeyboardMode: () -> Unit,
+    onSubmitSteering: (String) -> Unit,
+    onSubmitPrompt: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onCancelConfirm: () -> Unit,
+    onOpenCardTarget: (SummaryCard) -> Unit,
+    onOpenInDesk: (String?) -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    val view = LocalView.current
+    val systemDark = isSystemInDarkTheme()
+    val ip = remember(themeMode, systemDark) { resolveInstrumentPalette(themeMode, systemDark) }
     val density = LocalDensity.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
-    val dismissThresholdPx = with(density) { 56.dp.toPx() }
-    val dragOffset = remember { Animatable(0f) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
+
+    val bottomInsetDp = with(density) { bottomInsetPx.coerceAtLeast(0).toDp() }
+    val maxSheetHeightDp = remember(screenHeightDp, bottomInsetDp) {
+        min(screenHeightDp.value * 0.62f, 460f).dp + bottomInsetDp
+    }
+    val defaultOffscreenPx = with(density) { 520.dp.toPx() }
+    val dragDismissThresholdPx = with(density) { 90.dp.toPx() }
+
+    var measuredSheetHeightPx by remember { mutableIntStateOf(0) }
+    var isCollapsing by remember { mutableStateOf(false) }
+
+    val scrimAlpha = remember { Animatable(0f) }
+    val sheetOffsetY = remember { Animatable(defaultOffscreenPx) }
+
+    val runCollapse: () -> Unit = {
+        if (!isCollapsing) {
+            isCollapsing = true
+            keyboard?.hide()
+            focusManager.clearFocus()
+            onCollapseStarted()
+            scope.launch {
+                val targetOffscreen = measuredSheetHeightPx.toFloat().coerceAtLeast(defaultOffscreenPx * 0.6f)
+                coroutineScope {
+                    launch { sheetOffsetY.animateTo(targetOffscreen, tween(200, easing = FastOutSlowInEasing)) }
+                    launch { scrimAlpha.animateTo(0f, tween(180, easing = FastOutSlowInEasing)) }
+                }
+                onCollapseFinished()
+            }
+        }
+    }
+
+    // Initial choreographed entrance: wait 1 frame after layout before GPU slide-up.
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        val startOffset = measuredSheetHeightPx.toFloat().coerceAtLeast(defaultOffscreenPx * 0.75f)
+        sheetOffsetY.snapTo(startOffset)
+        coroutineScope {
+            launch { scrimAlpha.animateTo(0.45f, tween(220, easing = FastOutSlowInEasing)) }
+            launch { sheetOffsetY.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 420f)) }
+        }
+    }
+
+    // Respond to external collapse triggers (Back key, Stop, Task transition).
+    var initialCollapseSignal by remember { mutableIntStateOf(collapseSignal) }
+    LaunchedEffect(collapseSignal) {
+        if (collapseSignal != initialCollapseSignal) {
+            runCollapse()
+        }
+    }
 
     val deckShape = remember {
         RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
     }
     val borderBrush = remember(ip) {
-        Brush.verticalGradient(
-            0f to ip.borderTopRim,
-            0.22f to ip.borderBase,
-            1f to ip.borderBase,
+        Brush.verticalGradient(0f to ip.borderTopRim, 0.22f to ip.borderBase, 1f to ip.borderBase)
+    }
+
+    val velocityTracker = remember { VelocityTracker() }
+    val dragModifier = Modifier.pointerInput(deckMode, measuredSheetHeightPx) {
+        if (deckMode == MimoreHudState.HUD_CONFIRM) return@pointerInput
+        detectVerticalDragGestures(
+            onDragStart = { velocityTracker.resetTracking() },
+            onDragCancel = {
+                scope.launch {
+                    coroutineScope {
+                        launch { sheetOffsetY.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 420f)) }
+                        launch { scrimAlpha.animateTo(0.45f, tween(160)) }
+                    }
+                }
+            },
+            onDragEnd = {
+                val vy = velocityTracker.calculateVelocity().y
+                if (sheetOffsetY.value > dragDismissThresholdPx || vy > 700f) {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    runCollapse()
+                } else {
+                    scope.launch {
+                        coroutineScope {
+                            launch { sheetOffsetY.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 420f)) }
+                            launch { scrimAlpha.animateTo(0.45f, tween(160)) }
+                        }
+                    }
+                }
+            },
+            onVerticalDrag = { change, dragAmount ->
+                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                change.consume()
+                val nextY = (sheetOffsetY.value + dragAmount).coerceAtLeast(0f)
+                val maxH = measuredSheetHeightPx.toFloat().coerceAtLeast(defaultOffscreenPx * 0.6f)
+                val fraction = 1f - (nextY / maxH).coerceIn(0f, 1f)
+                scope.launch {
+                    sheetOffsetY.snapTo(nextY)
+                    scrimAlpha.snapTo(0.45f * fraction)
+                }
+            },
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .offset { IntOffset(0, dragOffset.value.roundToInt().coerceAtLeast(0)) }
-            .editorialAmbientShadow(
-                cornerRadius = 28.dp,
-                blurRadius = 18.dp,
-                offsetY = (-4).dp,
-                color = ip.shadowColor,
+    MimoreTheme(themeMode = themeMode) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Layer 1: Full-screen tappable scrim (0f -> 0.45f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = scrimAlpha.value }
+                    .background(Color.Black)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        if (deckMode != MimoreHudState.HUD_CONFIRM) {
+                            onRequestCollapse()
+                        }
+                    },
             )
-            .clip(deckShape)
-            .background(ip.deckFill, deckShape)
-            .border(1.dp, borderBrush, deckShape)
-            .pointerInput(Unit) {
-                detectVerticalDragGestures(
-                    onDragEnd = {
-                        if (dragOffset.value >= dismissThresholdPx) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            onSwipeDown()
-                        } else {
-                            scope.launch { dragOffset.animateTo(0f, spring(dampingRatio = 0.85f)) }
-                        }
-                    },
-                    onDragCancel = {
-                        scope.launch { dragOffset.animateTo(0f, spring(dampingRatio = 0.85f)) }
-                    },
-                    onVerticalDrag = { change, dragAmount ->
-                        if (dragAmount > 0f || dragOffset.value > 0f) {
-                            change.consume()
-                            scope.launch {
-                                dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
-                            }
-                        }
-                    },
-                )
+
+            // Layer 2: Flush-bottom Docked Sheet (ZERO clipping, ZERO gaps)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .heightIn(max = maxSheetHeightDp)
+                    .onSizeChanged { sz ->
+                        if (sz.height > 0) measuredSheetHeightPx = sz.height
+                    }
+                    .graphicsLayer {
+                        translationY = sheetOffsetY.value
+                    }
+                    .editorialAmbientShadow(
+                        cornerRadius = 28.dp,
+                        blurRadius = 20.dp,
+                        offsetY = (-6).dp,
+                        color = ip.shadowColor,
+                    )
+                    .clip(deckShape)
+                    .background(ip.deckFill, deckShape)
+                    .border(1.dp, borderBrush, deckShape),
+            ) {
+                when (deckMode) {
+                    MimoreHudState.HUD_STEER_SHEET -> DockedControlDeckBody(
+                        data = data,
+                        ip = ip,
+                        dragModifier = dragModifier,
+                        onCollapse = runCollapse,
+                        onStop = onStop,
+                        onTogglePause = onTogglePause,
+                        onSubmitSteering = onSubmitSteering,
+                    )
+
+                    MimoreHudState.HUD_WAKE -> WakeDeckBody(
+                        data = data,
+                        ip = ip,
+                        dragModifier = dragModifier,
+                        onToggleKeyboardMode = onToggleKeyboardMode,
+                        onSubmit = onSubmitPrompt,
+                    )
+
+                    MimoreHudState.HUD_RESULT -> ResultDeckBody(
+                        data = data,
+                        runtimeState = runtimeState,
+                        ip = ip,
+                        dragModifier = dragModifier,
+                        onOpenCardTarget = onOpenCardTarget,
+                        onOpenInDesk = onOpenInDesk,
+                        onDismiss = onDismiss,
+                    )
+
+                    MimoreHudState.HUD_CONFIRM -> ConfirmDeckBody(
+                        data = data,
+                        ip = ip,
+                        onConfirm = onConfirm,
+                        onCancel = onCancelConfirm,
+                    )
+
+                    else -> Spacer(modifier = Modifier.height(1.dp))
+                }
+
+                // Bottom Safe Spacer INSIDE the sheet background so zero app pixels peek underneath.
+                Spacer(modifier = Modifier.height(bottomInsetDp))
             }
-            .navigationBarsPadding()
-            .padding(horizontal = 18.dp)
-            .padding(top = 10.dp, bottom = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // Centered drag handle pill (36dp × 4dp)
-        Box(
-            modifier = Modifier
-                .width(36.dp)
-                .height(4.dp)
-                .clip(CircleShape)
-                .background(ip.textMuted.copy(alpha = 0.38f)),
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-        content()
+        }
     }
 }
 
 /* -------------------------------------------------------------------------- */
-/* State B: Expanded "Docked Control Deck" (Header + Timeline + Steering Bar) */
+/* Sectioned Docked Control Deck (Strict Non-Collapsing Layout)               */
 /* -------------------------------------------------------------------------- */
 
 @Composable
-private fun DockedControlDeckContent(
+private fun DockedControlDeckBody(
     data: HudLiveOverlayData,
     ip: InstrumentPalette,
+    dragModifier: Modifier,
     onCollapse: () -> Unit,
     onStop: () -> Unit,
     onTogglePause: () -> Unit,
-    onRequestKeyboardFocus: () -> Unit,
     onSubmitSteering: (String) -> Unit,
 ) {
     val view = LocalView.current
     var draft by remember { mutableStateOf("") }
-    val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
 
-    // Smooth live elapsed clock ("4.2s") inside subtitle while task is running
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(data.taskStartedAtMs, data.isPaused) {
         if (data.taskStartedAtMs > 0L && !data.isPaused) {
@@ -733,20 +725,26 @@ private fun DockedControlDeckContent(
         }
     }
 
-    LaunchedEffect(data.isKeyboardInputMode) {
-        if (data.isKeyboardInputMode) {
-            delay(40L)
-            runCatching { focusRequester.requestFocus() }
-        }
-    }
-
+    // 1. Drag Handle + 2. Header Row share interactive swipe-down target.
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(dragModifier),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 1. Header Row: Living Orb + Title + Stats Subtitle + Collapse + Stop
+        Box(
+            modifier = Modifier
+                .padding(top = 10.dp, bottom = 8.dp)
+                .width(36.dp)
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(ip.textMuted.copy(alpha = 0.40f)),
+        )
+
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(11.dp),
         ) {
@@ -772,11 +770,11 @@ private fun DockedControlDeckContent(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val appSuffix = if (data.currentAppLabel.isNotBlank()) " · ${data.currentAppLabel}" else ""
-                val stepLabel = "Step ${data.currentStep.coerceAtLeast(1)}/${data.maxSteps}"
-                val stateLabel = if (data.isPaused) "Paused" else "${elapsedTenths}s"
+                val stepNum = data.currentStep.coerceAtLeast(1).toString().padStart(2, '0')
+                val appText = if (data.currentAppLabel.isNotBlank()) " · ${data.currentAppLabel}" else ""
+                val timeText = if (data.isPaused) " · Paused" else " · ${elapsedTenths}s"
                 Text(
-                    text = "$stepLabel · $stateLabel$appSuffix",
+                    text = "Step $stepNum$appText$timeText",
                     style = TextStyle(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.5.sp,
@@ -789,7 +787,7 @@ private fun DockedControlDeckContent(
             }
 
             CircleControlButton(
-                size = 34.dp,
+                size = 36.dp,
                 bg = ip.controlFill,
                 border = ip.borderBase,
                 onClick = onCollapse,
@@ -797,7 +795,7 @@ private fun DockedControlDeckContent(
                 ChevronDownGlyph(color = ip.textPrimary, size = 14.dp)
             }
             CircleControlButton(
-                size = 34.dp,
+                size = 36.dp,
                 bg = ip.stopBg,
                 border = ip.borderBase.copy(alpha = 0.6f),
                 onClick = {
@@ -808,206 +806,180 @@ private fun DockedControlDeckContent(
                 StopGlyph(color = ip.stopFg, size = 10.dp)
             }
         }
+    }
 
-        // Subtle divider hairline
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(ip.borderBase.copy(alpha = 0.7f)),
-        )
+    Spacer(modifier = Modifier.height(6.dp))
 
-        // 2. Clean Step Timeline (LazyColumn with thin vertical rail, max 170dp)
-        if (timeline.isNotEmpty()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp, max = 170.dp),
-                contentPadding = PaddingValues(vertical = 2.dp),
-            ) {
-                itemsIndexed(timeline) { idx, entry ->
-                    val isLast = idx == timeline.lastIndex
-                    val isActive = entry.isCurrent || isLast
-                    Row(
+    // 3. Hairline Divider
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(ip.borderBase.copy(alpha = 0.7f)),
+    )
+
+    // 4. Step History List (bounded heightIn(min = 72.dp, max = 180.dp))
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 72.dp, max = 180.dp)
+            .padding(horizontal = 18.dp),
+        contentPadding = PaddingValues(vertical = 8.dp),
+    ) {
+        if (timeline.isEmpty()) {
+            item {
+                Text(
+                    text = "Preparing steps…",
+                    style = TextStyle(fontSize = 13.sp, color = ip.textMuted),
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            }
+        } else {
+            itemsIndexed(timeline) { idx, entry ->
+                val isLast = idx == timeline.lastIndex
+                val isActive = entry.isCurrent || isLast
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = entry.stepNumber.toString().padStart(2, '0'),
+                        style = TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isActive) ip.accent else ip.textMuted,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    )
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .width(12.dp)
+                            .height(22.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        // Step dot + vertical rail
-                        Box(
-                            modifier = Modifier
-                                .width(14.dp)
-                                .height(22.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Canvas(modifier = Modifier.matchParentSize()) {
-                                val cx = size.width * 0.5f
-                                val cy = size.height * 0.5f
-                                if (idx > 0) {
-                                    drawLine(
-                                        color = ip.borderBase,
-                                        start = Offset(cx, -12f),
-                                        end = Offset(cx, cy - 5f),
-                                        strokeWidth = 1.dp.toPx(),
-                                    )
-                                }
-                                if (!isLast) {
-                                    drawLine(
-                                        color = ip.borderBase,
-                                        start = Offset(cx, cy + 5f),
-                                        end = Offset(cx, size.height + 12f),
-                                        strokeWidth = 1.dp.toPx(),
-                                    )
-                                }
-                                drawCircle(
-                                    color = if (isActive) ip.accent else ip.textMuted.copy(alpha = 0.55f),
-                                    radius = if (isActive) 4.dp.toPx() else 2.8.dp.toPx(),
-                                    center = Offset(cx, cy),
-                                )
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            val cx = size.width * 0.5f
+                            val cy = size.height * 0.5f
+                            if (idx > 0) {
+                                drawLine(ip.borderBase, Offset(cx, -12f), Offset(cx, cy - 5f), 1.dp.toPx())
                             }
+                            if (!isLast) {
+                                drawLine(ip.borderBase, Offset(cx, cy + 5f), Offset(cx, size.height + 12f), 1.dp.toPx())
+                            }
+                            drawCircle(
+                                color = if (isActive) ip.accent else ip.textMuted.copy(alpha = 0.55f),
+                                radius = if (isActive) 3.8.dp.toPx() else 2.6.dp.toPx(),
+                                center = Offset(cx, cy),
+                            )
                         }
-
-                        // Tabular step number
-                        Text(
-                            text = entry.stepNumber.toString().padStart(2, '0'),
-                            style = TextStyle(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isActive) ip.accent else ip.textMuted,
-                                fontFeatureSettings = "tnum",
-                            ),
-                        )
-
-                        // Clean human-readable step description
-                        Text(
-                            text = entry.label,
-                            style = TextStyle(
-                                fontSize = 13.sp,
-                                fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
-                                color = if (isActive) ip.textPrimary else ip.textSecondary,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
                     }
+                    Text(
+                        text = entry.label,
+                        style = TextStyle(
+                            fontSize = 13.sp,
+                            fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                            color = if (isActive) ip.textPrimary else ip.textSecondary,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
+    }
 
-        // 3. Bottom Steering Bar (Pinned directly below timeline — NEVER clipped)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    // 5. Pinned Steering Input Bar (always visible, never clipped)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(46.dp)
+                .clip(CircleShape)
+                .background(ip.controlFill)
+                .border(1.dp, ip.borderBase, CircleShape)
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .background(ip.controlFill)
-                    .border(1.dp, ip.borderBase, CircleShape)
-                    .clickable(enabled = !data.isKeyboardInputMode) { onRequestKeyboardFocus() }
-                    .padding(horizontal = 15.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (data.isKeyboardInputMode) {
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        singleLine = true,
-                        textStyle = TextStyle(fontSize = 13.5.sp, color = ip.textPrimary),
-                        cursorBrush = SolidColor(ip.accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(
-                            onSend = {
-                                if (draft.isNotBlank()) {
-                                    val sent = draft
-                                    draft = ""
-                                    onSubmitSteering(sent)
-                                }
-                            },
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester),
-                        decorationBox = { inner ->
-                            if (draft.isEmpty()) {
-                                Text(
-                                    text = "Steer Mimore or give a hint…",
-                                    style = TextStyle(fontSize = 13.5.sp, color = ip.textMuted),
-                                    maxLines = 1,
-                                )
-                            }
-                            inner()
-                        },
-                    )
-                } else {
-                    Text(
-                        text = "Steer Mimore or give a hint…",
-                        style = TextStyle(fontSize = 13.5.sp, color = ip.textMuted),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            // Pause / Resume button
-            CircleControlButton(
-                size = 40.dp,
-                bg = ip.controlFill,
-                border = ip.borderBase,
-                onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    onTogglePause()
-                },
-            ) {
-                if (data.isPaused) {
-                    PlayGlyph(color = ip.accent, size = 13.dp)
-                } else {
-                    PauseGlyph(color = ip.textPrimary, size = 13.dp)
-                }
-            }
-
-            // Warm-orange Send (↑) button
-            val canSend = draft.isNotBlank()
-            CircleControlButton(
-                size = 40.dp,
-                bg = if (canSend) ip.accent else ip.accent.copy(alpha = 0.42f),
-                border = Color.Transparent,
-                onClick = {
-                    if (draft.isNotBlank()) {
-                        val sent = draft
-                        draft = ""
-                        onSubmitSteering(sent)
-                    } else {
-                        onRequestKeyboardFocus()
+            BasicTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                singleLine = true,
+                textStyle = TextStyle(fontSize = 13.5.sp, color = ip.textPrimary),
+                cursorBrush = SolidColor(ip.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        if (draft.isNotBlank()) {
+                            val sent = draft
+                            draft = ""
+                            onSubmitSteering(sent)
+                        }
+                    },
+                ),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    if (draft.isEmpty()) {
+                        Text(
+                            text = "Steer Mimore or give a hint…",
+                            style = TextStyle(fontSize = 13.5.sp, color = ip.textMuted),
+                            maxLines = 1,
+                        )
                     }
+                    inner()
                 },
-            ) {
-                UpArrowGlyph(color = ip.onAccent, size = 16.dp)
-            }
+            )
+        }
+
+        CircleControlButton(
+            size = 40.dp,
+            bg = ip.controlFill,
+            border = ip.borderBase,
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onTogglePause()
+            },
+        ) {
+            if (data.isPaused) PlayGlyph(ip.accent, 13.dp) else PauseGlyph(ip.textPrimary, 13.dp)
+        }
+
+        CircleControlButton(
+            size = 40.dp,
+            bg = if (draft.isNotBlank()) ip.accent else ip.accent.copy(alpha = 0.42f),
+            border = Color.Transparent,
+            onClick = {
+                if (draft.isNotBlank()) {
+                    val sent = draft
+                    draft = ""
+                    onSubmitSteering(sent)
+                }
+            },
+        ) {
+            UpArrowGlyph(ip.onAccent, 16.dp)
         }
     }
 }
 
-/* -------------------------------------------------------------------------- */
-/* Wake Sheet (Reuses exact Docked Deck Shell)                                */
-/* -------------------------------------------------------------------------- */
-
 @Composable
-private fun WakeDeckContent(
+private fun WakeDeckBody(
     data: HudLiveOverlayData,
     ip: InstrumentPalette,
+    dragModifier: Modifier,
     onToggleKeyboardMode: () -> Unit,
     onSubmit: (String) -> Unit,
 ) {
-    var draft by remember(data.hudState) { mutableStateOf("") }
+    var draft by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
     val chips = remember(data.foregroundPackage) { quickChipsForPackage(data.foregroundPackage) }
 
@@ -1019,10 +991,22 @@ private fun WakeDeckContent(
     }
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(dragModifier)
+            .padding(horizontal = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 10.dp)
+                .width(36.dp)
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(ip.textMuted.copy(alpha = 0.40f)),
+        )
+
         LivingInstrumentOrb(
             orbMode = if (data.isKeyboardInputMode) HudOrbMode.IDLE else HudOrbMode.LISTENING,
             accentColor = ip.accent,
@@ -1086,14 +1070,8 @@ private fun WakeDeckContent(
                 }
             }
 
-            CircleControlButton(
-                size = 34.dp,
-                bg = ip.deckFill,
-                border = ip.borderBase,
-                onClick = onToggleKeyboardMode,
-            ) {
-                if (data.isKeyboardInputMode) MicGlyph(ip.textPrimary, 15.dp)
-                else KeyboardGlyph(ip.textPrimary, 15.dp)
+            CircleControlButton(34.dp, ip.deckFill, ip.borderBase, onToggleKeyboardMode) {
+                if (data.isKeyboardInputMode) MicGlyph(ip.textPrimary, 15.dp) else KeyboardGlyph(ip.textPrimary, 15.dp)
             }
 
             val promptReady = if (data.isKeyboardInputMode) draft.isNotBlank() else data.transcript.isNotBlank()
@@ -1113,6 +1091,7 @@ private fun WakeDeckContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(bottom = 12.dp)
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
@@ -1127,11 +1106,7 @@ private fun WakeDeckContent(
                 ) {
                     Text(
                         text = chip.label,
-                        style = TextStyle(
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = ip.textSecondary,
-                        ),
+                        style = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = ip.textSecondary),
                         maxLines = 1,
                     )
                 }
@@ -1140,15 +1115,12 @@ private fun WakeDeckContent(
     }
 }
 
-/* -------------------------------------------------------------------------- */
-/* Result & Safety-Brake Cards (Reuse exact Docked Deck Shell)                */
-/* -------------------------------------------------------------------------- */
-
 @Composable
-private fun ResultDeckContent(
+private fun ResultDeckBody(
     data: HudLiveOverlayData,
     runtimeState: AgentRuntimeState,
     ip: InstrumentPalette,
+    dragModifier: Modifier,
     onOpenCardTarget: (SummaryCard) -> Unit,
     onOpenInDesk: (String?) -> Unit,
     onDismiss: () -> Unit,
@@ -1161,48 +1133,42 @@ private fun ResultDeckContent(
     val topCard = (runtimeState as? AgentRuntimeState.Completed)?.summaryCards?.firstOrNull()
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(dragModifier)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .width(36.dp)
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(ip.textMuted.copy(alpha = 0.40f)),
+        )
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
+            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(dotColor))
             Text(
                 text = data.resultTitle.ifBlank { "Done" },
-                style = TextStyle(
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ip.textPrimary,
-                ),
+                style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = ip.textPrimary),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            CircleControlButton(
-                size = 30.dp,
-                bg = ip.controlFill,
-                border = ip.borderBase,
-                onClick = onDismiss,
-            ) {
-                CloseGlyph(color = ip.textSecondary, size = 11.dp)
+            CircleControlButton(30.dp, ip.controlFill, ip.borderBase, onDismiss) {
+                CloseGlyph(ip.textSecondary, 11.dp)
             }
         }
 
         Text(
             text = data.resultBody,
-            style = TextStyle(
-                fontSize = 13.5.sp,
-                lineHeight = 20.sp,
-                color = ip.textSecondary,
-            ),
+            style = TextStyle(fontSize = 13.5.sp, lineHeight = 20.sp, color = ip.textSecondary),
             maxLines = 6,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1241,7 +1207,6 @@ private fun ResultDeckContent(
                     )
                 }
             }
-
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
@@ -1259,45 +1224,33 @@ private fun ResultDeckContent(
 }
 
 @Composable
-private fun ConfirmDeckContent(
+private fun ConfirmDeckBody(
     data: HudLiveOverlayData,
     ip: InstrumentPalette,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(ip.accent),
-            )
+            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(ip.accent))
             Text(
                 text = "Safety check",
-                style = TextStyle(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ip.accent,
-                    letterSpacing = 0.2.sp,
-                ),
+                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ip.accent),
             )
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = data.confirmPrompt.ifBlank { "Ready to continue — confirm?" },
-                style = TextStyle(
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ip.textPrimary,
-                ),
+                style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = ip.textPrimary),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1348,7 +1301,7 @@ private fun ConfirmDeckContent(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Custom 120fps Living Fluid Orb (zero GC per frame)                         */
+/* Custom 120fps Living Fluid Orb (cached Path + arrays, zero GC per frame)   */
 /* -------------------------------------------------------------------------- */
 
 @Composable
@@ -1389,6 +1342,8 @@ private fun LivingInstrumentOrb(
     )
 
     val blobPath = remember { Path() }
+    val xs = remember { FloatArray(16) }
+    val ys = remember { FloatArray(16) }
 
     Canvas(modifier = Modifier.size(size)) {
         val cx = this.size.width * 0.5f
@@ -1396,7 +1351,6 @@ private fun LivingInstrumentOrb(
         val baseMax = minOf(cx, cy)
         val breath = sin(phase)
 
-        // Concentric outward ink ripple during ACTING
         if (orbMode == HudOrbMode.ACTING) {
             drawCircle(
                 color = accentColor.copy(alpha = (1f - ripple) * 0.45f),
@@ -1405,7 +1359,6 @@ private fun LivingInstrumentOrb(
             )
         }
 
-        // Soft ambient halo
         val ampBoost = if (orbMode == HudOrbMode.LISTENING) amplitude.coerceIn(0f, 1f) * 0.14f else 0f
         drawCircle(
             brush = Brush.radialGradient(
@@ -1419,14 +1372,13 @@ private fun LivingInstrumentOrb(
             radius = baseMax * 0.98f,
         )
 
-        // Smooth morphing liquid core silhouette
-        val coreBaseR = baseMax * (when (orbMode) {
+        val coreBaseR = baseMax * when (orbMode) {
             HudOrbMode.WAITING -> 0.50f + breath * 0.04f
             HudOrbMode.THINKING -> 0.54f + breath * 0.03f
             HudOrbMode.ACTING -> 0.56f + breath * 0.05f
             HudOrbMode.LISTENING -> 0.52f + ampBoost * 0.55f + breath * 0.03f
             HudOrbMode.IDLE -> 0.50f + breath * 0.02f
-        })
+        }
         val morphAmp = when (orbMode) {
             HudOrbMode.THINKING -> 0.09f
             HudOrbMode.ACTING -> 0.11f
@@ -1435,36 +1387,30 @@ private fun LivingInstrumentOrb(
             HudOrbMode.IDLE -> 0.04f
         }
 
-        buildFluidOrbPath(blobPath, cx, cy, coreBaseR, morphAmp, phase)
-        drawPath(
-            path = blobPath,
-            color = accentColor.copy(alpha = if (orbMode == HudOrbMode.WAITING) 0.72f else 0.95f),
-        )
+        buildFluidOrbPath(blobPath, xs, ys, cx, cy, coreBaseR, morphAmp, phase)
+        drawPath(blobPath, accentColor.copy(alpha = if (orbMode == HudOrbMode.WAITING) 0.72f else 0.95f))
 
-        // Rotating inner highlight dot/crescent (distinct hardware instrument look)
         val orbitR = coreBaseR * (if (orbMode == HudOrbMode.THINKING) 0.34f else 0.20f)
-        val hx = cx + cos(phase * 1.4f) * orbitR
-        val hy = cy + sin(phase * 1.4f) * orbitR
         drawCircle(
             color = inkColor.copy(alpha = 0.28f),
             radius = coreBaseR * 0.26f,
-            center = Offset(hx, hy),
+            center = Offset(cx + cos(phase * 1.4f) * orbitR, cy + sin(phase * 1.4f) * orbitR),
         )
     }
 }
 
 private fun buildFluidOrbPath(
     path: Path,
+    xs: FloatArray,
+    ys: FloatArray,
     cx: Float,
     cy: Float,
     baseRadius: Float,
     morphAmp: Float,
     phase: Float,
 ) {
-    val count = 16
+    val count = xs.size
     val step = (2.0 * PI) / count.toDouble()
-    val xs = FloatArray(count)
-    val ys = FloatArray(count)
     for (i in 0 until count) {
         val a = (i * step).toFloat()
         val wave = sin(a * 3f + phase) * 0.7f + cos(a * 2f - phase * 1.2f) * 0.3f
@@ -1482,7 +1428,7 @@ private fun buildFluidOrbPath(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Custom Ambient Shadow Modifier (replaces broken Modifier.shadow on overlay)*/
+/* Cached Ambient Shadow & Path Utilities                                     */
 /* -------------------------------------------------------------------------- */
 
 private fun Modifier.editorialAmbientShadow(
@@ -1501,15 +1447,7 @@ private fun Modifier.editorialAmbientShadow(
     }
     onDrawBehind {
         drawIntoCanvas { canvas ->
-            canvas.nativeCanvas.drawRoundRect(
-                0f,
-                0f,
-                size.width,
-                size.height,
-                radiusPx,
-                radiusPx,
-                paint,
-            )
+            canvas.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, radiusPx, radiusPx, paint)
         }
     }
 }
@@ -1517,6 +1455,7 @@ private fun Modifier.editorialAmbientShadow(
 private fun drawWrappedSegment(
     pathMeasure: PathMeasure,
     outPath: Path,
+    wrapTempPath: Path,
     totalLength: Float,
     start: Float,
     end: Float,
@@ -1528,9 +1467,9 @@ private fun drawWrappedSegment(
         pathMeasure.getSegment(normStart, normEnd, outPath, true)
     } else {
         pathMeasure.getSegment(normStart, totalLength, outPath, true)
-        val wrap = Path()
-        pathMeasure.getSegment(0f, normEnd, wrap, true)
-        outPath.addPath(wrap)
+        wrapTempPath.reset()
+        pathMeasure.getSegment(0f, normEnd, wrapTempPath, true)
+        outPath.addPath(wrapTempPath)
     }
 }
 
@@ -1551,10 +1490,7 @@ private fun CircleControlButton(
             .size(size)
             .clip(CircleShape)
             .background(bg, CircleShape)
-            .then(
-                if (border.alpha > 0f) Modifier.border(1.dp, border, CircleShape)
-                else Modifier,
-            )
+            .then(if (border.alpha > 0f) Modifier.border(1.dp, border, CircleShape) else Modifier)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -1565,10 +1501,7 @@ private fun CircleControlButton(
 @Composable
 private fun StopGlyph(color: Color, size: Dp) {
     Canvas(modifier = Modifier.size(size)) {
-        drawRoundRect(
-            color = color,
-            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
-        )
+        drawRoundRect(color = color, cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()))
     }
 }
 
@@ -1585,34 +1518,34 @@ private fun PauseGlyph(color: Color, size: Dp) {
 
 @Composable
 private fun PlayGlyph(color: Color, size: Dp) {
+    val path = remember { Path() }
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val path = Path().apply {
-            moveTo(w * 0.22f, h * 0.12f)
-            lineTo(w * 0.88f, h * 0.50f)
-            lineTo(w * 0.22f, h * 0.88f)
-            close()
-        }
+        path.reset()
+        path.moveTo(w * 0.22f, h * 0.12f)
+        path.lineTo(w * 0.88f, h * 0.50f)
+        path.lineTo(w * 0.22f, h * 0.88f)
+        path.close()
         drawPath(path, color)
     }
 }
 
 @Composable
 private fun UpArrowGlyph(color: Color, size: Dp) {
+    val shaft = remember { Path() }
+    val head = remember { Path() }
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
         val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val shaft = Path().apply {
-            moveTo(w * 0.5f, h * 0.85f)
-            lineTo(w * 0.5f, h * 0.18f)
-        }
-        val head = Path().apply {
-            moveTo(w * 0.22f, h * 0.44f)
-            lineTo(w * 0.5f, h * 0.16f)
-            lineTo(w * 0.78f, h * 0.44f)
-        }
+        shaft.reset()
+        shaft.moveTo(w * 0.5f, h * 0.85f)
+        shaft.lineTo(w * 0.5f, h * 0.18f)
+        head.reset()
+        head.moveTo(w * 0.22f, h * 0.44f)
+        head.lineTo(w * 0.5f, h * 0.16f)
+        head.lineTo(w * 0.78f, h * 0.44f)
         drawPath(shaft, color, style = stroke)
         drawPath(head, color, style = stroke)
     }
@@ -1631,19 +1564,15 @@ private fun CloseGlyph(color: Color, size: Dp) {
 
 @Composable
 private fun ChevronDownGlyph(color: Color, size: Dp) {
+    val path = remember { Path() }
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val path = Path().apply {
-            moveTo(w * 0.18f, h * 0.34f)
-            lineTo(w * 0.5f, h * 0.68f)
-            lineTo(w * 0.82f, h * 0.34f)
-        }
-        drawPath(
-            path,
-            color,
-            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
+        path.reset()
+        path.moveTo(w * 0.18f, h * 0.34f)
+        path.lineTo(w * 0.5f, h * 0.68f)
+        path.lineTo(w * 0.82f, h * 0.34f)
+        drawPath(path, color, style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 
@@ -1670,6 +1599,7 @@ private fun KeyboardGlyph(color: Color, size: Dp) {
 
 @Composable
 private fun MicGlyph(color: Color, size: Dp) {
+    val arcPath = remember { Path() }
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -1681,10 +1611,9 @@ private fun MicGlyph(color: Color, size: Dp) {
             cornerRadius = CornerRadius(w * 0.16f, w * 0.16f),
             style = Stroke(width = sw),
         )
-        val arcPath = Path().apply {
-            moveTo(w * 0.20f, h * 0.48f)
-            cubicTo(w * 0.20f, h * 0.76f, w * 0.80f, h * 0.76f, w * 0.80f, h * 0.48f)
-        }
+        arcPath.reset()
+        arcPath.moveTo(w * 0.20f, h * 0.48f)
+        arcPath.cubicTo(w * 0.20f, h * 0.76f, w * 0.80f, h * 0.76f, w * 0.80f, h * 0.48f)
         drawPath(arcPath, color, style = Stroke(width = sw, cap = StrokeCap.Round))
         drawLine(color, Offset(w * 0.5f, h * 0.70f), Offset(w * 0.5f, h * 0.90f), sw, StrokeCap.Round)
     }
