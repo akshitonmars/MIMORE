@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mimore.app.brain.AgentRuntimeState
 import com.mimore.app.data.auth.AuthState
+import com.mimore.app.desk.DeskForegroundService
 import com.mimore.app.tier0.NotificationHelper
 import com.mimore.app.updates.MimoreInstallResult
 import com.mimore.app.updates.MimoreUpdate
@@ -70,6 +71,8 @@ import com.mimore.app.ui.screens.ActionsHistoryDrawer
 import com.mimore.app.ui.screens.AppOnboardingScreen
 import com.mimore.app.ui.screens.AuthScreen
 import com.mimore.app.ui.screens.CommandScreen
+import com.mimore.app.ui.screens.DeskBrowserScreen
+import com.mimore.app.ui.screens.DeskHubScreen
 import com.mimore.app.ui.screens.LibraryScreen
 import com.mimore.app.ui.screens.LibrarySection
 import com.mimore.app.ui.screens.PrivacyScreen
@@ -96,17 +99,21 @@ private enum class MimoreSubpage {
     AUTH,
     VOICE_SETTINGS,
     VOICE_ONBOARDING,
+    DESK_HUB,
+    DESK_BROWSER,
 }
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private val pendingOAuthCallback = MutableStateFlow<Uri?>(null)
+    private val pendingDeskNotification = MutableStateFlow<Pair<Long, Boolean>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         captureOAuthCallback(intent)
+        captureDeskNotification(intent)
         enableEdgeToEdge()
 
         setContent {
@@ -135,6 +142,15 @@ class MainActivity : ComponentActivity() {
                 val liveWebAnswer by viewModel.liveWebAnswer.collectAsStateWithLifecycle()
                 val liveWebLoading by viewModel.liveWebLoading.collectAsStateWithLifecycle()
                 val browserState by viewModel.browserState.collectAsStateWithLifecycle()
+                val deskTabs by viewModel.deskTabs.collectAsStateWithLifecycle()
+                val deskBookmarks by viewModel.deskBookmarks.collectAsStateWithLifecycle()
+                val deskTasks by viewModel.deskTasks.collectAsStateWithLifecycle()
+                val deskActiveTabId by viewModel.deskActiveTabId.collectAsStateWithLifecycle()
+                val deskLiveCount by viewModel.deskLiveCount.collectAsStateWithLifecycle()
+                val deskWatchCount by viewModel.deskWatchCount.collectAsStateWithLifecycle()
+                val pendingDeskOpenHub by viewModel.pendingDeskOpenHub.collectAsStateWithLifecycle()
+                val pendingDeskOpenUrl by viewModel.pendingDeskOpenUrl.collectAsStateWithLifecycle()
+                val deskNotifLaunch by pendingDeskNotification.collectAsStateWithLifecycle()
                 val authState by viewModel.authUiState.collectAsStateWithLifecycle()
                 val isSessionSignedIn = sessionState is AuthState.SignedIn
                 val voiceEnrollment by viewModel.voiceEnrollment.collectAsStateWithLifecycle()
@@ -185,6 +201,43 @@ class MainActivity : ComponentActivity() {
                     viewModel.handleOAuthCallback(uri) {
                         if (subpageStack.lastOrNull() == MimoreSubpage.AUTH) {
                             popSubpage()
+                        }
+                    }
+                }
+
+                LaunchedEffect(pendingDeskOpenHub) {
+                    if (pendingDeskOpenHub) {
+                        viewModel.consumePendingDeskOpenHub()
+                        sidebarOpen = false
+                        pushSubpage(MimoreSubpage.DESK_HUB)
+                    }
+                }
+
+                LaunchedEffect(pendingDeskOpenUrl) {
+                    val u = pendingDeskOpenUrl ?: return@LaunchedEffect
+                    viewModel.consumePendingDeskOpenUrl()
+                    sidebarOpen = false
+                    viewModel.openDeskUrlInPersistentTab(u) {
+                        if (subpageStack.none { it == MimoreSubpage.DESK_HUB }) {
+                            pushSubpage(MimoreSubpage.DESK_HUB)
+                        }
+                        pushSubpage(MimoreSubpage.DESK_BROWSER)
+                    }
+                }
+
+                LaunchedEffect(deskNotifLaunch, isSessionSignedIn) {
+                    val payload = deskNotifLaunch ?: return@LaunchedEffect
+                    if (!isSessionSignedIn) return@LaunchedEffect
+                    pendingDeskNotification.value = null
+                    val (taskId, openLiveTab) = payload
+                    pushSubpage(MimoreSubpage.DESK_HUB)
+                    if (openLiveTab) {
+                        val targetTask = deskTasks.firstOrNull { it.id == taskId }
+                        val targetUrl = targetTask?.targetUrl?.takeIf { it.startsWith("http") }
+                        if (targetUrl != null) {
+                            viewModel.openDeskUrlInPersistentTab(targetUrl) {
+                                pushSubpage(MimoreSubpage.DESK_BROWSER)
+                            }
                         }
                     }
                 }
@@ -354,6 +407,13 @@ class MainActivity : ComponentActivity() {
                             ActionsHistoryDrawer(
                                 sessions = taskSessions,
                                 preferences = preferences,
+                                sidebarOpen = sidebarOpen,
+                                deskLiveCount = deskLiveCount,
+                                deskWatchCount = deskWatchCount,
+                                onOpenDesk = {
+                                    sidebarOpen = false
+                                    pushSubpage(MimoreSubpage.DESK_HUB)
+                                },
                                 onNewCommand = { prompt ->
                                     sidebarOpen = false
                                     activeTab = MimoreTab.COMMANDS
@@ -418,7 +478,7 @@ class MainActivity : ComponentActivity() {
                                             usageLimitNotice = usageLimitNotice,
                                             liveWebAnswer = liveWebAnswer,
                                             liveWebLoading = liveWebLoading,
-                                            onOpenUrlInBrowser = viewModel::openUrlInBrowser,
+                                            onOpenUrlInBrowser = { url -> viewModel.requestOpenDeskTab(url) },
                                             onDismissLiveWebAnswer = viewModel::dismissLiveWebAnswer,
                                             onGoalChange = viewModel::updateGoalInput,
                                             onToggleMemory = viewModel::toggleLibraryCapture,
@@ -687,6 +747,61 @@ class MainActivity : ComponentActivity() {
                                     popSubpage()
                                 },
                             )
+                            MimoreSubpage.DESK_HUB -> DeskHubScreen(
+                                tabs = deskTabs,
+                                bookmarks = deskBookmarks,
+                                tasks = deskTasks,
+                                decodeHighlights = viewModel::decodeDeskHighlights,
+                                decodeSources = viewModel::decodeDeskSources,
+                                onBack = ::popSubpage,
+                                onOpenUrlInTab = { url ->
+                                    viewModel.openDeskUrlInPersistentTab(url) {
+                                        pushSubpage(MimoreSubpage.DESK_BROWSER)
+                                    }
+                                },
+                                onSelectTab = { tab ->
+                                    viewModel.selectDeskTab(tab)
+                                    pushSubpage(MimoreSubpage.DESK_BROWSER)
+                                },
+                                onCloseTab = viewModel::closeDeskTab,
+                                onStartBackgroundTask = { type, goal, targetUrl, condition, interval ->
+                                    viewModel.startDeskTask(type, goal, targetUrl, condition, interval)
+                                },
+                                onStopTask = viewModel::stopDeskTask,
+                                onTogglePauseWatch = viewModel::togglePauseDeskWatch,
+                                onCheckWatchNow = viewModel::checkDeskWatchNow,
+                                onViewLiveTask = { task ->
+                                    val url = task.targetUrl.takeIf { it.startsWith("http") } ?: "https://duckduckgo.com/"
+                                    viewModel.openDeskUrlInPersistentTab(url) {
+                                        pushSubpage(MimoreSubpage.DESK_BROWSER)
+                                    }
+                                },
+                                onDeleteTask = viewModel::deleteDeskTask,
+                            )
+                            MimoreSubpage.DESK_BROWSER -> DeskBrowserScreen(
+                                controller = viewModel.deskBrowserController,
+                                tabs = deskTabs,
+                                activeTabId = deskActiveTabId,
+                                bookmarks = deskBookmarks,
+                                onSelectTab = viewModel::selectDeskTab,
+                                onCreateTab = { url ->
+                                    viewModel.openDeskUrlInPersistentTab(url)
+                                },
+                                onCloseTab = viewModel::closeDeskTab,
+                                onUpdateTabMeta = viewModel::updateDeskTabMeta,
+                                onToggleBookmark = viewModel::toggleDeskBookmark,
+                                onWatchCurrentUrl = { url, condition, interval ->
+                                    viewModel.startDeskTask(
+                                        type = com.mimore.app.desk.DeskTaskType.WATCH,
+                                        goal = condition,
+                                        targetUrl = url,
+                                        condition = condition,
+                                        intervalMinutes = interval,
+                                    )
+                                    popSubpage()
+                                },
+                                onBackToHub = ::popSubpage,
+                            )
                             null -> Unit
                         }
                     }
@@ -759,12 +874,22 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureOAuthCallback(intent)
+        captureDeskNotification(intent)
     }
 
     private fun captureOAuthCallback(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme == "mimore" && data.host == "auth" && data.path?.startsWith("/callback") == true) {
             pendingOAuthCallback.value = data
+        }
+    }
+
+    private fun captureDeskNotification(intent: Intent?) {
+        if (intent?.getBooleanExtra(DeskForegroundService.EXTRA_OPEN_DESK, false) == true) {
+            val taskId = intent.getLongExtra(DeskForegroundService.EXTRA_DESK_TASK_ID, -1L)
+            val openLive = intent.getBooleanExtra(DeskForegroundService.EXTRA_OPEN_LIVE_TAB, false)
+            intent.removeExtra(DeskForegroundService.EXTRA_OPEN_DESK)
+            pendingDeskNotification.value = taskId to openLive
         }
     }
 }

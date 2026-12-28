@@ -6,9 +6,12 @@ import android.graphics.Bitmap
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.mimore.app.desk.DeskAdBlocker
+import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -36,6 +39,11 @@ class MimoreWebViewController(
 
     @Volatile
     var blockExternalSchemes: Boolean = true
+
+    @Volatile
+    var adBlockEnabled: Boolean = true
+
+    var onPageMetaChanged: ((url: String, title: String) -> Unit)? = null
 
     private val _state = MutableStateFlow(BrowserSheetState())
     val state: StateFlow<BrowserSheetState> = _state.asStateFlow()
@@ -84,6 +92,13 @@ class MimoreWebViewController(
             }
 
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    if (adBlockEnabled && DeskAdBlocker.isBlockedUrl(request?.url?.toString())) {
+                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
                     val scheme = uri.scheme?.lowercase().orEmpty()
@@ -117,6 +132,11 @@ class MimoreWebViewController(
                         )
                     }
                     injectBridge(view)
+                    val finishedUrl = url.orEmpty()
+                    val finishedTitle = view?.title.orEmpty()
+                    if (finishedUrl.startsWith("http")) {
+                        onPageMetaChanged?.invoke(finishedUrl, finishedTitle)
+                    }
                     pageLoadDeferred?.complete(Unit)
                 }
             }
@@ -183,6 +203,11 @@ class MimoreWebViewController(
         injectBridge(wv)
         val raw = evaluateJs(wv, "window.MimoreDomBridge ? window.MimoreDomBridge.extractState() : ''")
         decodeJsString(raw)
+    }
+
+    suspend fun extractVisibleText(maxLen: Int = 3500): String {
+        val res = executeDomAction(JSONObject().put("action", "extract_page"))
+        return res.optString("text", "").take(maxLen)
     }
 
     suspend fun executeDomAction(actionJson: JSONObject): JSONObject = withContext(Dispatchers.Main) {

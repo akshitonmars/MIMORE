@@ -19,7 +19,19 @@ import com.mimore.app.data.auth.AvatarImageCache
 import com.mimore.app.data.auth.NeonAuthClient
 import com.mimore.app.data.auth.SessionManager
 import com.mimore.app.data.auth.UserSession
+import com.mimore.app.data.db.DeskBookmarkEntity
+import com.mimore.app.data.db.DeskTabEntity
+import com.mimore.app.data.db.DeskTaskEntity
 import com.mimore.app.data.db.LibraryDao
+import com.mimore.app.desk.DeskBrowserController
+import com.mimore.app.desk.DeskCommandMatcher
+import com.mimore.app.desk.DeskForegroundService
+import com.mimore.app.desk.DeskRepository
+import com.mimore.app.desk.DeskSourceLink
+import com.mimore.app.desk.DeskTaskStatus
+import com.mimore.app.desk.DeskTaskType
+import com.mimore.app.desk.DeskUrlHelper
+import com.mimore.app.desk.DeskWatchWorker
 import com.mimore.app.data.db.LibraryItemEntity
 import com.mimore.app.data.db.MemoryCategory
 import com.mimore.app.data.db.MemoryRecordEntity
@@ -149,6 +161,8 @@ class MimoreMainViewModel @Inject constructor(
     private val webClient: MimoreWebClient,
     val internalBrowserAgent: InternalBrowserAgent,
     private val taskLogSink: RoomTaskLogSink,
+    private val deskRepository: DeskRepository,
+    val deskBrowserController: DeskBrowserController,
 ) : ViewModel() {
 
     val sessionState: StateFlow<AuthState> = sessionManager.authState
@@ -251,12 +265,34 @@ class MimoreMainViewModel @Inject constructor(
 
     val browserState: StateFlow<BrowserSheetState> = internalBrowserAgent.state
 
+    val deskTabs: StateFlow<List<DeskTabEntity>> = deskRepository.tabsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val deskBookmarks: StateFlow<List<DeskBookmarkEntity>> = deskRepository.bookmarksFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val deskTasks: StateFlow<List<DeskTaskEntity>> = deskRepository.tasksFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val deskActiveTabId: StateFlow<Long?> = deskRepository.activeTabId
+    val deskLiveCount: StateFlow<Int> = deskTasks
+        .map { list -> list.count { it.status == DeskTaskStatus.RUNNING.wire } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    val deskWatchCount: StateFlow<Int> = deskTasks
+        .map { list -> list.count { it.status == DeskTaskStatus.WATCHING.wire } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    private val _pendingDeskOpenUrl = MutableStateFlow<String?>(null)
+    val pendingDeskOpenUrl: StateFlow<String?> = _pendingDeskOpenUrl.asStateFlow()
+
+    private val _pendingDeskOpenHub = MutableStateFlow(false)
+    val pendingDeskOpenHub: StateFlow<Boolean> = _pendingDeskOpenHub.asStateFlow()
+
     init {
         sessionManager.registerClearStateHook {
             _goalInput.value = ""
             _usageLimitNotice.value = null
             _liveWebAnswer.value = null
             _liveWebLoading.value = false
+            _pendingDeskOpenUrl.value = null
+            _pendingDeskOpenHub.value = false
             internalBrowserAgent.closeSheet()
             internalBrowserAgent.clearSessionCookies()
             lastGoalSubmitKey = ""
@@ -379,6 +415,23 @@ class MimoreMainViewModel @Inject constructor(
         // Clear input field immediately on submit so the composer resets cleanly;
         // the submitted query remains visible in the result card header and Recent list.
         _goalInput.value = ""
+
+        // Seamless Command -> Desk handoff for "open Desk", page watches, and background web research.
+        DeskCommandMatcher.match(goal)?.let { deskMatch ->
+            if (deskMatch.type == null) {
+                _pendingDeskOpenHub.value = true
+            } else {
+                startDeskTask(
+                    type = deskMatch.type,
+                    goal = deskMatch.goal,
+                    targetUrl = "",
+                    condition = deskMatch.goal,
+                    intervalMinutes = if (deskMatch.type == DeskTaskType.SCHEDULED) 1440 else 60,
+                )
+                _pendingDeskOpenHub.value = true
+            }
+            return
+        }
 
         // Three-lane intent router: LIVE_INFO and INTERNAL_BROWSER bypass AccessibilityService completely.
         val route = LocalIntentRouter.classify(goal)
@@ -707,6 +760,7 @@ class MimoreMainViewModel @Inject constructor(
                 onSuccess = {
                     taskLogDao.clearAll(deletedUid)
                     libraryDao.clearAll(deletedUid)
+                    deskRepository.clearAllForDeletedAccount(deletedUid)
                     vipRuleDao.getAllEnabled(deletedUid).forEach { vipRuleDao.deleteById(deletedUid, it.id) }
                     _authUiState.value = AuthUiState(infoMessage = "Account deleted.")
                     onDone()
@@ -1112,6 +1166,100 @@ class MimoreMainViewModel @Inject constructor(
             onDone(if (count > 0) "Cleared $count cached shortcut${if (count == 1) "" else "s"}." else "No cached shortcuts to clear.")
         }
     }
+
+    fun consumePendingDeskOpenHub() {
+        _pendingDeskOpenHub.value = false
+    }
+
+    fun consumePendingDeskOpenUrl() {
+        _pendingDeskOpenUrl.value = null
+    }
+
+    fun requestOpenDeskTab(url: String) {
+        _pendingDeskOpenUrl.value = DeskUrlHelper.normalizeUrl(url)
+    }
+
+    fun openDeskUrlInPersistentTab(url: String, onReady: () -> Unit = {}) {
+        viewModelScope.launch {
+            deskRepository.openOrCreateTab(url)
+            onReady()
+        }
+    }
+
+    fun selectDeskTab(tab: DeskTabEntity) {
+        deskRepository.selectTab(tab.id)
+    }
+
+    fun closeDeskTab(tabId: Long) {
+        viewModelScope.launch { deskRepository.closeTab(tabId) }
+    }
+
+    fun updateDeskTabMeta(tabId: Long, url: String, title: String) {
+        viewModelScope.launch { deskRepository.updateTabMetadata(tabId, url, title) }
+    }
+
+    fun toggleDeskBookmark(url: String, title: String, currentlyBookmarked: Boolean) {
+        viewModelScope.launch { deskRepository.toggleBookmark(url, title, currentlyBookmarked) }
+    }
+
+    fun startDeskTask(
+        type: DeskTaskType,
+        goal: String,
+        targetUrl: String = "",
+        condition: String = "",
+        intervalMinutes: Int = 60,
+    ) {
+        val uid = sessionManager.currentUid ?: return
+        viewModelScope.launch {
+            val task = deskRepository.createTask(
+                type = type,
+                goal = goal,
+                targetUrl = targetUrl,
+                condition = condition,
+                intervalMinutes = intervalMinutes,
+            ) ?: return@launch
+            if (type == DeskTaskType.ONE_SHOT) {
+                DeskForegroundService.startTask(context, uid, task.id)
+            } else {
+                DeskWatchWorker.schedulePeriodic(context, task)
+                DeskWatchWorker.checkNow(context, task)
+            }
+        }
+    }
+
+    fun stopDeskTask(task: DeskTaskEntity) {
+        viewModelScope.launch {
+            if (task.status == DeskTaskStatus.RUNNING.wire) {
+                DeskForegroundService.stopAll(context)
+            }
+            DeskWatchWorker.cancel(context, task.ownerUid, task.id)
+            deskRepository.updateTask(task.copy(status = DeskTaskStatus.PAUSED.wire, statusLine = "Stopped"))
+        }
+    }
+
+    fun togglePauseDeskWatch(task: DeskTaskEntity) {
+        viewModelScope.launch {
+            val resuming = task.status == DeskTaskStatus.PAUSED.wire
+            val updated = task.copy(
+                status = if (resuming) DeskTaskStatus.WATCHING.wire else DeskTaskStatus.PAUSED.wire,
+                statusLine = if (resuming) "Watching" else "Paused",
+            )
+            deskRepository.updateTask(updated)
+            if (resuming) DeskWatchWorker.schedulePeriodic(context, updated)
+            else DeskWatchWorker.cancel(context, task.ownerUid, task.id)
+        }
+    }
+
+    fun checkDeskWatchNow(task: DeskTaskEntity) {
+        DeskWatchWorker.checkNow(context, task)
+    }
+
+    fun deleteDeskTask(taskId: Long) {
+        viewModelScope.launch { deskRepository.deleteTask(taskId) }
+    }
+
+    fun decodeDeskHighlights(raw: String): List<String> = deskRepository.decodeHighlights(raw)
+    fun decodeDeskSources(raw: String): List<DeskSourceLink> = deskRepository.decodeSources(raw)
 
     companion object {
         private val DEFAULT_SUGGESTIONS = listOf(

@@ -13,8 +13,11 @@ import androidx.room.RoomDatabase
         MacroRecordEntity::class,
         ContextStyleProfileEntity::class,
         ContextSandboxMessageEntity::class,
+        DeskTabEntity::class,
+        DeskBookmarkEntity::class,
+        DeskTaskEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class MimoreDatabase : RoomDatabase() {
@@ -26,4 +29,7 @@ abstract class MimoreDatabase : RoomDatabase() {
     abstract fun macroDao(): MacroDao
     abstract fun contextStyleProfileDao(): ContextStyleProfileDao
     abstract fun contextSandboxDao(): ContextSandboxDao
+    abstract fun deskTabDao(): DeskTabDao
+    abstract fun deskBookmarkDao(): DeskBookmarkDao
+    abstract fun deskTaskDao(): DeskTaskDao
 }

@@ -6,6 +6,9 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.mimore.app.data.db.ContextSandboxDao
 import com.mimore.app.data.db.ContextStyleProfileDao
+import com.mimore.app.data.db.DeskBookmarkDao
+import com.mimore.app.data.db.DeskTabDao
+import com.mimore.app.data.db.DeskTaskDao
 import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.db.LocalUsageEventDao
 import com.mimore.app.data.db.MacroDao
@@ -211,6 +214,69 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `desk_tabs` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `owner_uid` TEXT NOT NULL DEFAULT 'local_guest',
+                    `url` TEXT NOT NULL,
+                    `title` TEXT NOT NULL,
+                    `lastVisitedAt` INTEGER NOT NULL,
+                    `isPinned` INTEGER NOT NULL,
+                    `orderIndex` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_desk_tabs_owner_uid_orderIndex` ON `desk_tabs` (`owner_uid`, `orderIndex`)",
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `desk_bookmarks` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `owner_uid` TEXT NOT NULL DEFAULT 'local_guest',
+                    `url` TEXT NOT NULL,
+                    `title` TEXT NOT NULL,
+                    `createdAt` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_desk_bookmarks_owner_uid_url` ON `desk_bookmarks` (`owner_uid`, `url`)",
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `desk_tasks` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `owner_uid` TEXT NOT NULL DEFAULT 'local_guest',
+                    `type` TEXT NOT NULL,
+                    `goal` TEXT NOT NULL,
+                    `targetUrl` TEXT NOT NULL,
+                    `condition` TEXT NOT NULL,
+                    `intervalMinutes` INTEGER NOT NULL,
+                    `status` TEXT NOT NULL,
+                    `statusLine` TEXT NOT NULL,
+                    `pauseReason` TEXT,
+                    `lastSnapshotHash` TEXT NOT NULL,
+                    `lastExcerpt` TEXT NOT NULL,
+                    `lastCheckedAt` INTEGER NOT NULL,
+                    `resultTitle` TEXT NOT NULL,
+                    `resultSummary` TEXT NOT NULL,
+                    `resultHighlightsJson` TEXT NOT NULL,
+                    `resultSourcesJson` TEXT NOT NULL,
+                    `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_desk_tasks_owner_uid_status_updatedAt` ON `desk_tasks` (`owner_uid`, `status`, `updatedAt`)",
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideMimoreDatabase(
@@ -221,7 +287,7 @@ object DatabaseModule {
             MimoreDatabase::class.java,
             "mimore_database.db",
         )
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
     }
@@ -249,4 +315,13 @@ object DatabaseModule {
 
     @Provides
     fun provideContextSandboxDao(db: MimoreDatabase): ContextSandboxDao = db.contextSandboxDao()
+
+    @Provides
+    fun provideDeskTabDao(db: MimoreDatabase): DeskTabDao = db.deskTabDao()
+
+    @Provides
+    fun provideDeskBookmarkDao(db: MimoreDatabase): DeskBookmarkDao = db.deskBookmarkDao()
+
+    @Provides
+    fun provideDeskTaskDao(db: MimoreDatabase): DeskTaskDao = db.deskTaskDao()
 }
