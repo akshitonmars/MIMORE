@@ -46,13 +46,19 @@ jobs:
           echo "$MIMORE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/mimore-release.jks"
           echo "MIMORE_KEYSTORE_FILE=$RUNNER_TEMP/mimore-release.jks" >> "$GITHUB_ENV"
 
+      - name: Tune Gradle & Kotlin daemon heap for CI runner
+        run: |
+          sed -i 's/^org\.gradle\.jvmargs=.*/org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8 -XX:+UseG1GC/' gradle.properties
+          sed -i 's/^kotlin\.daemon\.jvmargs=.*/kotlin.daemon.jvmargs=-Xmx4096m -XX:+UseG1GC/' gradle.properties
+          cat gradle.properties
+
       - name: Build signed release APK
         env:
           MIMORE_BACKEND_URL: ${{ secrets.MIMORE_BACKEND_URL }}
           MIMORE_KEYSTORE_PASSWORD: ${{ secrets.MIMORE_KEYSTORE_PASSWORD }}
           MIMORE_KEY_ALIAS: ${{ secrets.MIMORE_KEY_ALIAS }}
           MIMORE_KEY_PASSWORD: ${{ secrets.MIMORE_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx3072m" clean assembleRelease
+        run: ./gradlew --no-daemon clean assembleRelease
 
       - name: Publish APK to GitHub Release
         env:

@@ -45,8 +45,14 @@ jobs:
             echo "MIMORE_KEYSTORE_FILE=$GITHUB_WORKSPACE/mimore-release.jks" >> "$GITHUB_ENV"
           fi
 
+      - name: Tune Gradle & Kotlin daemon heap for CI runner
+        run: |
+          sed -i 's/^org\.gradle\.jvmargs=.*/org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8 -XX:+UseG1GC/' gradle.properties
+          sed -i 's/^kotlin\.daemon\.jvmargs=.*/kotlin.daemon.jvmargs=-Xmx4096m -XX:+UseG1GC/' gradle.properties
+          cat gradle.properties
+
       - name: Run Unit Tests
-        run: ./gradlew -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx3072m" testDebugUnitTest
+        run: ./gradlew testDebugUnitTest
 
       - name: Build Release APK
         env:
@@ -54,7 +60,7 @@ jobs:
           MIMORE_KEYSTORE_PASSWORD: ${{ secrets.MIMORE_KEYSTORE_PASSWORD }}
           MIMORE_KEY_ALIAS: ${{ secrets.MIMORE_KEY_ALIAS }}
           MIMORE_KEY_PASSWORD: ${{ secrets.MIMORE_KEY_PASSWORD }}
-        run: ./gradlew -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx3072m" assembleRelease
+        run: ./gradlew assembleRelease
 
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
