@@ -1,6 +1,9 @@
 package com.mimore.app.ui
 
 import com.mimore.app.data.prefs.VoiceProfile
+import com.mimore.app.ui.components.SIDEBAR_CLOSE_PROGRESS_THRESHOLD
+import com.mimore.app.ui.components.SIDEBAR_OPEN_PROGRESS_THRESHOLD
+import com.mimore.app.ui.components.resolveSidebarOpenState
 import com.mimore.app.ui.screens.buildDistinctSuggestedActions
 import com.mimore.app.ui.viewmodel.MimoreMainViewModel
 import com.mimore.app.ui.viewmodel.TaskSessionUi
@@ -66,5 +69,55 @@ class UiAndVoiceOverhaulTest {
     fun `each VoiceProfile maps to a distinct OrbSignature`() {
         val signatures = VoiceProfile.entries.map { OrbSignature.forVoice(it) }
         assertEquals(VoiceProfile.entries.size, signatures.toSet().size)
+    }
+
+    @Test
+    fun `resolveSidebarOpenState opens on shorter swipe distance or rightward flick`() {
+        val thresholdPx = 480f
+        assertFalse(
+            resolveSidebarOpenState(
+                isCurrentlyOpen = false,
+                progress = SIDEBAR_OPEN_PROGRESS_THRESHOLD - 0.01f,
+                velocityXPx = 0f,
+                openVelocityThresholdPx = thresholdPx,
+                closeVelocityThresholdPx = thresholdPx,
+            ),
+        )
+        assertTrue(
+            resolveSidebarOpenState(
+                isCurrentlyOpen = false,
+                progress = SIDEBAR_OPEN_PROGRESS_THRESHOLD,
+                velocityXPx = 0f,
+                openVelocityThresholdPx = thresholdPx,
+                closeVelocityThresholdPx = thresholdPx,
+            ),
+        )
+        assertTrue(
+            resolveSidebarOpenState(
+                isCurrentlyOpen = false,
+                progress = 0.05f,
+                velocityXPx = thresholdPx + 1f,
+                openVelocityThresholdPx = thresholdPx,
+                closeVelocityThresholdPx = thresholdPx,
+            ),
+        )
+        assertFalse(
+            resolveSidebarOpenState(
+                isCurrentlyOpen = true,
+                progress = SIDEBAR_CLOSE_PROGRESS_THRESHOLD - 0.01f,
+                velocityXPx = 0f,
+                openVelocityThresholdPx = thresholdPx,
+                closeVelocityThresholdPx = thresholdPx,
+            ),
+        )
+        assertFalse(
+            resolveSidebarOpenState(
+                isCurrentlyOpen = true,
+                progress = 0.95f,
+                velocityXPx = -(thresholdPx + 1f),
+                openVelocityThresholdPx = thresholdPx,
+                closeVelocityThresholdPx = thresholdPx,
+            ),
+        )
     }
 }
