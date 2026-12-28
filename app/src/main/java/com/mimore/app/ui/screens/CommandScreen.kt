@@ -94,11 +94,8 @@ import com.mimore.app.data.auth.UserSession
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.data.usage.UsageSnapshot
-import com.mimore.app.context.ContextPulseState
 import com.mimore.app.ui.components.ArrowUpwardIcon
-import com.mimore.app.ui.components.ContextDualPulseMark
 import com.mimore.app.ui.components.MicOutlineIcon
-import com.mimore.app.ui.components.contextSageInk
 import com.mimore.app.ui.components.UserAvatar
 import com.mimore.app.ui.components.MimoreBadgeTone
 import com.mimore.app.ui.components.MimoreBreathingDot
@@ -275,7 +272,6 @@ fun CommandScreen(
     onDismissProBanner: () -> Unit,
     onDismissUsageLimit: () -> Unit,
     onOpenVoiceAssist: () -> Unit,
-    onOpenContext: () -> Unit = {},
     bottomOverlayDp: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -674,128 +670,88 @@ fun CommandScreen(
 
             // History suggestions are useful when idle; keep the focused composer clean.
             AnimatedVisibility(
-                visible = !isComposerFocused,
+                visible = !isComposerFocused && visibleRecents.isNotEmpty(),
                 enter = fadeIn(tween(180)) + expandVertically(tween(180)),
                 exit = fadeOut(tween(140)) + shrinkVertically(tween(140)),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (visibleRecents.isNotEmpty()) {
-                        Row(
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = MimoreSpacing.screenMargin)
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Recent",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.secondaryText,
+                        )
+                        Text(
+                            text = if (usageLoading && !usageSnapshot.syncedWithServer) {
+                                "Syncing usage…"
+                            } else if (usageSnapshot.syncedWithServer) {
+                                "${usageSnapshot.dailyRemaining} of ${usageSnapshot.dailyLimit} left today"
+                            } else {
+                                "Usage unavailable"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.mutedText,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = MimoreSpacing.screenMargin)
-                                .padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Recent",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.secondaryText,
-                            )
-                            Text(
-                                text = if (usageLoading && !usageSnapshot.syncedWithServer) {
-                                    "Syncing usage…"
-                                } else if (usageSnapshot.syncedWithServer) {
-                                    "${usageSnapshot.dailyRemaining} of ${usageSnapshot.dailyLimit} left today"
-                                } else {
-                                    "Usage unavailable"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.mutedText,
-                                modifier = Modifier
-                                    .clickable(onClick = onOpenUsage)
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                            )
-                        }
+                                .clickable(onClick = onOpenUsage)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
 
-                        val recentShape = RoundedCornerShape(MimoreSpacing.cardRadius)
-                        Surface(
-                            color = p.surface,
-                            shape = recentShape,
-                            border = BorderStroke(0.6.dp, if (p.isDark) p.hairline else p.border),
-                            shadowElevation = 0.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = MimoreSpacing.screenMargin)
-                                .mimoreSoftShadow(
-                                    shape = recentShape,
-                                    elevation = if (p.isDark) 1.dp else 4.dp,
-                                    isDark = p.isDark,
-                                    tint = p.primaryText,
-                                ),
-                        ) {
-                            Column {
-                                visibleRecents.forEachIndexed { idx, session ->
-                                    RecentTaskRow(
-                                        session = session,
-                                        onClick = { onOpenTaskDetail(session) },
+                    val recentShape = RoundedCornerShape(MimoreSpacing.cardRadius)
+                    Surface(
+                        color = p.surface,
+                        shape = recentShape,
+                        border = BorderStroke(0.6.dp, if (p.isDark) p.hairline else p.border),
+                        shadowElevation = 0.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = MimoreSpacing.screenMargin)
+                            .mimoreSoftShadow(
+                                shape = recentShape,
+                                elevation = if (p.isDark) 1.dp else 4.dp,
+                                isDark = p.isDark,
+                                tint = p.primaryText,
+                            ),
+                    ) {
+                        Column {
+                            visibleRecents.forEachIndexed { idx, session ->
+                                RecentTaskRow(
+                                    session = session,
+                                    onClick = { onOpenTaskDetail(session) },
+                                )
+                                if (idx < visibleRecents.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        thickness = 0.6.dp,
+                                        color = p.hairline,
                                     )
-                                    if (idx < visibleRecents.lastIndex) {
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            thickness = 0.6.dp,
-                                            color = p.hairline,
-                                        )
-                                    }
                                 }
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(8.dp))
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = MimoreSpacing.screenMargin, vertical = 6.dp),
-                    ) {
-                        item(key = "context_handle_chat") {
-                            val chipInteraction = remember { MutableInteractionSource() }
-                            val sage = contextSageInk(p.isDark)
-                            Surface(
-                                color = p.surface,
-                                shape = CircleShape,
-                                border = BorderStroke(0.7.dp, sage.copy(alpha = 0.35f)),
-                                shadowElevation = 0.dp,
-                                modifier = Modifier
-                                    .springyPressScale(chipInteraction, pressedScale = 0.95f)
-                                    .mimoreSoftShadow(
-                                        shape = CircleShape,
-                                        elevation = if (p.isDark) 0.dp else 3.dp,
-                                        isDark = p.isDark,
-                                        tint = p.primaryText,
-                                    )
-                                    .clickable(
-                                        interactionSource = chipInteraction,
-                                        indication = null,
-                                        onClick = {
-                                            focusManager.clearFocus()
-                                            onOpenContext()
-                                        },
-                                    ),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    ContextDualPulseMark(state = ContextPulseState.IDLE, size = 14.dp)
-                                    Text(
-                                        text = "Handle chat",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = p.primaryText,
-                                        maxLines = 1,
-                                    )
-                                }
+                    if (suggestedActions.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = MimoreSpacing.screenMargin, vertical = 6.dp),
+                        ) {
+                            items(suggestedActions, key = { "${it.label}:${it.prompt}" }) { item ->
+                                SuggestionPill(
+                                    item = item,
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        onRunGoal(item.prompt)
+                                    },
+                                )
                             }
-                        }
-                        items(suggestedActions, key = { "${it.label}:${it.prompt}" }) { item ->
-                            SuggestionPill(
-                                item = item,
-                                onClick = {
-                                    focusManager.clearFocus()
-                                    onRunGoal(item.prompt)
-                                },
-                            )
                         }
                     }
                 }

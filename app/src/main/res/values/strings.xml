@@ -6,5 +6,4 @@
     <string name="notification_listener_label">Mimore VIP Watch</string>
     <string name="voice_interaction_service_label">Mimore Voice Assistant</string>
     <string name="assist_activity_label">Ask Mimore</string>
-    <string name="context_tile_label">Mimore Context</string>
 </resources>

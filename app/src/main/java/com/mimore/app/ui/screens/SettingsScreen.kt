@@ -89,8 +89,6 @@ import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimorePrimaryButton
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.MimoreTextField
-import com.mimore.app.ui.components.contextSageInk
-import com.mimore.app.ui.components.contextSageSubtle
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.theme.NewsreaderFontFamily
@@ -119,8 +117,6 @@ fun SettingsScreen(
     onOpenPro: () -> Unit,
     onOpenPrivacy: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
-    onOpenContextStudio: () -> Unit = {},
-    contextBadgeText: String = "WhatsApp",
     onOpenNotificationListener: () -> Unit,
     onOpenMemory: () -> Unit = {},
     recentTelemetry: List<RunTelemetrySummary> = emptyList(),
@@ -960,15 +956,6 @@ fun SettingsScreen(
                             badgeTextColor = p.secondaryText,
                             badgeBgColor = p.secondaryBackground,
                             onClick = onOpenVoiceSettings,
-                        )
-                        SettingsHairline()
-                        SettingsEditorialRow(
-                            title = "Mimore Context · WhatsApp Stand-In",
-                            subtitle = "Texting DNA Studio, tone profiles & live sandbox.",
-                            badgeText = contextBadgeText,
-                            badgeTextColor = contextSageInk(p.isDark),
-                            badgeBgColor = contextSageSubtle(p.isDark),
-                            onClick = onOpenContextStudio,
                         )
                         SettingsHairline()
                         // Language 3-segment pill control

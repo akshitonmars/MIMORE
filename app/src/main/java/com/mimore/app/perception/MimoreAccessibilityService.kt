@@ -6,10 +6,8 @@ import android.graphics.Rect
 import android.content.Intent
 import android.os.Build
 import android.view.Display
-import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import com.mimore.app.context.MimoreContextEngine
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
@@ -22,24 +20,18 @@ class MimoreAccessibilityService : AccessibilityService() {
     @Inject
     lateinit var accessibilityBridge: AccessibilityBridge
 
-    @Inject
-    lateinit var mimoreContextEngine: MimoreContextEngine
-
     override fun onServiceConnected() {
         super.onServiceConnected()
         accessibilityBridge.attach(this)
-        mimoreContextEngine.attachAccessibilityService(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!accessibilityBridge.isConnected.value) {
             accessibilityBridge.attach(this)
         }
-        mimoreContextEngine.attachAccessibilityService(this)
         val pkg = event?.packageName?.toString()
             ?: rootInActiveWindow?.packageName?.toString()
             ?: return
-        mimoreContextEngine.onAccessibilityEvent(pkg)
         val signals = buildList {
             event?.text?.forEach { cs ->
                 cs?.toString()?.takeIf { it.isNotBlank() }?.let(::add)
@@ -60,27 +52,12 @@ class MimoreAccessibilityService : AccessibilityService() {
         // Keep connection clean; orchestrator listens to isConnected state.
     }
 
-    override fun onKeyEvent(event: KeyEvent?): Boolean {
-        if (event != null &&
-            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN &&
-            event.action == KeyEvent.ACTION_DOWN &&
-            event.repeatCount == 0
-        ) {
-            if (mimoreContextEngine.onVolumeDownPressed()) {
-                return true
-            }
-        }
-        return super.onKeyEvent(event)
-    }
-
     override fun onUnbind(intent: Intent?): Boolean {
-        mimoreContextEngine.detachAccessibilityService()
         accessibilityBridge.detach()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        mimoreContextEngine.detachAccessibilityService()
         accessibilityBridge.detach()
         super.onDestroy()
     }

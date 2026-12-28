@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -38,7 +37,6 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,8 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -56,24 +52,19 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mimore.app.context.ContextPulseState
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.ui.components.ChevronRightIcon
-import com.mimore.app.ui.components.ContextDualPulseMark
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimoreDiamondGemIcon
 import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimoreSearchIcon
 import com.mimore.app.ui.components.MimoreSlidersIcon
 import com.mimore.app.ui.components.MimoreSpacing
-import com.mimore.app.ui.components.contextSageInk
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.theme.NewsreaderFontFamily
@@ -97,10 +88,6 @@ private val drawerStarterPrompts = listOf(
 fun ActionsHistoryDrawer(
     sessions: List<TaskSessionUi>,
     preferences: AppPreferencesState,
-    sidebarOpen: Boolean = true,
-    isContextReady: Boolean = false,
-    isContextActive: Boolean = false,
-    onOpenContext: () -> Unit = {},
     onNewCommand: (String?) -> Unit,
     onClose: () -> Unit,
     onOpenTask: (TaskSessionUi) -> Unit,
@@ -110,30 +97,8 @@ fun ActionsHistoryDrawer(
     onOpenPro: () -> Unit,
 ) {
     val p = MimoreTheme.palette
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val searchFocusRequester = remember { FocusRequester() }
-    var searchExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var isSearchFocused by remember { mutableStateOf(false) }
-
-    // Swiping closed or dismissing sidebar while search is open immediately collapses & clears search + keyboard.
-    LaunchedEffect(sidebarOpen) {
-        if (!sidebarOpen) {
-            searchExpanded = false
-            searchQuery = ""
-            isSearchFocused = false
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
-        }
-    }
-
-    LaunchedEffect(searchExpanded) {
-        if (searchExpanded) {
-            searchFocusRequester.requestFocus()
-            keyboardController?.show()
-        }
-    }
 
     val filtered = remember(sessions, searchQuery) {
         val base = sessions.filter { !it.goal.startsWith("VIP Notification", ignoreCase = true) }
@@ -179,11 +144,8 @@ fun ActionsHistoryDrawer(
     )
 
     val closeInteraction = remember { MutableInteractionSource() }
-    val searchBtnInteraction = remember { MutableInteractionSource() }
-    val contextRowInteraction = remember { MutableInteractionSource() }
     val proInteraction = remember { MutableInteractionSource() }
     val settingsInteraction = remember { MutableInteractionSource() }
-    val sageInk = contextSageInk(p.isDark)
 
     Box(
         modifier = Modifier
@@ -197,212 +159,107 @@ fun ActionsHistoryDrawer(
                 .navigationBarsPadding()
                 .padding(horizontal = MimoreSpacing.screenMargin, vertical = 14.dp),
         ) {
-            // Morphing editorial brand header: [Mimore] + [Search] [«]  <->  inline search + [×]
-            androidx.compose.animation.AnimatedContent(
-                targetState = searchExpanded,
-                transitionSpec = {
-                    (fadeIn(tween(170)) + scaleIn(initialScale = 0.96f, animationSpec = tween(170)))
-                        .togetherWith(fadeOut(tween(120)))
-                },
-                label = "drawer_header_morph",
-            ) { expanded ->
-                if (!expanded) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(40.dp)
-                            .padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            MimorePorcupineMark(size = 36.dp, tint = p.accent)
-                            Text(
-                                text = "Mimore",
-                                fontFamily = NewsreaderFontFamily,
-                                fontWeight = FontWeight.Medium,
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontSize = 24.sp,
-                                    letterSpacing = (-0.3).sp,
-                                ),
-                                color = p.primaryText,
-                            )
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Surface(
-                                color = p.elevatedSurface,
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, p.hairline),
-                                shadowElevation = 0.dp,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .springyPressScale(searchBtnInteraction, pressedScale = 0.92f)
-                                    .clickable(
-                                        interactionSource = searchBtnInteraction,
-                                        indication = null,
-                                        onClick = { searchExpanded = true },
-                                    ),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    MimoreSearchIcon(tint = p.secondaryText, size = 16.dp)
-                                }
-                            }
-
-                            Surface(
-                                color = p.elevatedSurface,
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, p.hairline),
-                                shadowElevation = 0.dp,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .springyPressScale(closeInteraction, pressedScale = 0.92f)
-                                    .clickable(
-                                        interactionSource = closeInteraction,
-                                        indication = null,
-                                        onClick = {
-                                            searchExpanded = false
-                                            searchQuery = ""
-                                            focusManager.clearFocus(force = true)
-                                            keyboardController?.hide()
-                                            onClose()
-                                        },
-                                    ),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    SidebarCollapseIcon(tint = p.secondaryText, size = 16.dp)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    Surface(
-                        color = p.elevatedSurface,
-                        shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(0.9.dp, searchBorderColor),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(40.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 13.dp, end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                        ) {
-                            MimoreSearchIcon(tint = searchIconTint, size = 15.dp)
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (searchQuery.isEmpty()) {
-                                    Text(
-                                        text = "Search history…",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = p.mutedText,
-                                    )
-                                }
-                                BasicTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = p.primaryText),
-                                    cursorBrush = SolidColor(p.accent),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusRequester(searchFocusRequester)
-                                        .onFocusChanged { isSearchFocused = it.isFocused },
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(p.secondaryBackground)
-                                    .clickable {
-                                        searchQuery = ""
-                                        searchExpanded = false
-                                        focusManager.clearFocus(force = true)
-                                        keyboardController?.hide()
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                MimoreCloseIcon(tint = p.secondaryText, size = 11.dp)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-
-            // Lightweight Spaces section above History (neutral surface; ready for future Spaces rows)
-            Text(
-                text = "Spaces",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = p.secondaryText,
-                modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
-            )
-            Spacer(Modifier.height(6.dp))
-            Surface(
-                color = p.surface,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(0.65.dp, p.hairline),
-                modifier = Modifier.fillMaxWidth(),
+            // Editorial brand header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .springyPressScale(contextRowInteraction, pressedScale = 0.985f)
-                            .clickable(
-                                interactionSource = contextRowInteraction,
-                                indication = null,
-                                onClick = {
-                                    searchExpanded = false
-                                    searchQuery = ""
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                    onOpenContext()
-                                },
-                            )
-                            .padding(horizontal = 13.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ContextDualPulseMark(
-                            state = if (isContextActive) ContextPulseState.THINKING else ContextPulseState.IDLE,
-                            size = 18.dp,
-                        )
-                        Text(
-                            text = "Mimore Context",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = p.primaryText,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (isContextActive || isContextReady) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(sageInk),
-                            )
-                        }
-                        Text(
-                            text = "WhatsApp",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = p.mutedText,
-                        )
-                        ChevronRightIcon(tint = p.mutedText, size = 12.dp)
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    MimorePorcupineMark(size = 36.dp, tint = p.accent)
+                    Text(
+                        text = "Mimore",
+                        fontFamily = NewsreaderFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 24.sp,
+                            letterSpacing = (-0.3).sp,
+                        ),
+                        color = p.primaryText,
+                    )
+                }
+
+                Surface(
+                    color = p.surface,
+                    shape = CircleShape,
+                    border = BorderStroke(0.75.dp, p.hairline),
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .springyPressScale(closeInteraction, pressedScale = 0.90f)
+                        .clickable(
+                            interactionSource = closeInteraction,
+                            indication = null,
+                            onClick = onClose,
+                        ),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        SidebarCollapseIcon(tint = p.secondaryText, size = 16.dp)
                     }
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(20.dp))
+
+            // Elevated focus-aware search field
+            Surface(
+                color = p.elevatedSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.9.dp, searchBorderColor),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    MimoreSearchIcon(tint = searchIconTint, size = 15.dp)
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search history",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = p.mutedText,
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = p.primaryText),
+                            cursorBrush = SolidColor(p.accent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { isSearchFocused = it.isFocused },
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = searchQuery.isNotEmpty(),
+                        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.85f, animationSpec = tween(140)),
+                        exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f, animationSpec = tween(120)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(p.secondaryBackground)
+                                .clickable { searchQuery = "" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MimoreCloseIcon(tint = p.secondaryText, size = 11.dp)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
 
             // History header with live count pill + quiet clear action
             Row(
