@@ -1,9 +1,10 @@
 /**
- * Mimore Desk Backend Engine
- * - Authenticated standalone multi-tab AI browser & background task planner
- * - Zero-token watch evaluation helper (only invoked when client SHA-256 snapshot_hash changed)
+ * Desk Backend Engine
+ * - Multi-turn chat-first browser & research agent (/desk/chat)
+ * - Autonomous single-step action planner (/desk/act)
+ * - Zero-token watch evaluation helper (/desk/evaluate-watch)
  * - Fair quota accounting: NEVER charges 4xx/5xx, intermediate steps, or unchanged watches;
- *   charges at most ONCE per completed run idempotently via client_request_id = "desk:<run_id>".
+ *   charges at most ONCE per completed run/turn idempotently.
  *
  * Lives under _lib/ so Vercel Hobby stays within its 12-serverless-function limit.
  */
@@ -247,7 +248,7 @@ async function callDeskJsonLlm({ systemPrompt, userPrompt, maxTokens = 650, temp
   throw new Error(`Desk AI failed: ${errors.join(' | ')}`);
 }
 
-const DESK_ACT_SYSTEM_PROMPT = `You are Mimore Desk, an autonomous mobile browser & web research agent.
+const DESK_ACT_SYSTEM_PROMPT = `You are Desk, an autonomous mobile browser & web research agent.
 SAFETY BOUNDARY:
 - You may read, scroll, search, extract, compare, and summarize web pages.
 - NEVER submit payments, orders, checkouts, logins, OTPs, or public posts.
@@ -293,7 +294,7 @@ async function chargeCompletedDeskRunOnce(sql, userId, runId, goalPreview, timeZ
         user_id, client_request_id, goal_preview, local_date, timezone, status, steps_used, max_steps, started_at, finished_at
       )
       VALUES (
-        ${userId}::uuid, ${reqId}, ${String(goalPreview || 'Mimore Desk run').slice(0, 120)},
+        ${userId}::uuid, ${reqId}, ${String(goalPreview || 'Desk run').slice(0, 120)},
         ${localDate}::date, ${tz}, 'completed', 1, 15, now(), now()
       )
       ON CONFLICT (client_request_id) DO NOTHING
@@ -465,5 +466,210 @@ export async function handleDeskEvaluateWatch(req, res) {
   } catch (err) {
     console.error('[deskEngine] /desk/evaluate-watch failed:', err?.message || err);
     return res.status(503).json({ ok: false, error: 'Watch evaluation unavailable right now.' });
+  }
+}
+
+const VALID_CHAT_ACTIONS = new Set([
+  'open_url',
+  'click',
+  'type',
+  'scroll',
+  'read_page',
+  'create_watch',
+  'pause_for_user',
+  'done',
+]);
+
+const DESK_CHAT_SYSTEM_PROMPT = `You are Desk, a calm, sharp, chat-first web assistant inside Mimore.
+You hold continuous multi-turn conversations AND can drive an inline live browser when fresh web info, comparisons, stock/prices, or page actions are needed.
+
+DECIDE BETWEEN TWO MODES:
+1. "mode": "chat"
+   - Use when the user is chatting normally or asking a follow-up question already answerable from thread context without opening a website.
+   - Return "action": "done", "thinking_step": "", "reply": "<concise helpful answer>", "sources": [].
+2. "mode": "browser_action"
+   - Use when you need live web data, need to open/search/click/scroll/read a page, set up a price/page watch ("create_watch"), or finish browsing with a grounded reply ("done").
+   - Available actions: "open_url" | "click" | "type" | "scroll" | "read_page" | "create_watch" | "pause_for_user" | "done".
+   - Always include a crisp, human "thinking_step" (e.g. "Searching Flipkart for Moto Edge 60 Fusion…", "Reading product specs…").
+   - For "create_watch", set "url", "watch_condition", and "watch_interval_minutes" (60, 180, 360, or 1440), plus a reassuring "reply".
+   - SAFETY: NEVER submit payments, orders, logins, OTPs, or public posts. If a page shows CAPTCHA, login/OTP, or checkout, return "action": "pause_for_user" with a clear "pause_reason".
+   - When you have enough facts to answer the user's question, return "action": "done" with a clean markdown "reply" and relevant "sources".
+
+Return ONLY valid JSON:
+{
+  "mode": "chat | browser_action",
+  "action": "open_url | click | type | scroll | read_page | create_watch | pause_for_user | done",
+  "target_id": "#12",
+  "text": null,
+  "url": null,
+  "watch_condition": null,
+  "watch_interval_minutes": null,
+  "thinking_step": "Short human status",
+  "reply": "Clean conversational answer when ready",
+  "sources": [{"title": "...", "url": "..."}],
+  "pause_reason": null
+}`;
+
+export function normalizeDeskChatResponse(raw, { handoffReason = null, fallbackUrl = '' } = {}) {
+  if (handoffReason) {
+    return {
+      mode: 'browser_action',
+      action: 'pause_for_user',
+      target_id: null,
+      text: null,
+      url: null,
+      watch_condition: null,
+      watch_interval_minutes: null,
+      thinking_step: 'Paused — needs your tap',
+      reply: handoffReason,
+      sources: fallbackUrl && /^https?:\/\//i.test(fallbackUrl)
+        ? [{ title: safeHost(fallbackUrl), url: fallbackUrl }]
+        : [],
+      pause_reason: handoffReason,
+    };
+  }
+
+  const modeRaw = String(raw?.mode || '').trim().toLowerCase();
+  const mode = modeRaw === 'browser_action' ? 'browser_action' : 'chat';
+
+  let action = String(raw?.action || (mode === 'chat' ? 'done' : 'read_page')).trim().toLowerCase();
+  if (action === 'tap') action = 'click';
+  if (action === 'navigate') action = 'open_url';
+  if (!VALID_CHAT_ACTIONS.has(action)) action = 'done';
+
+  const targetId = raw?.target_id != null && String(raw.target_id).trim()
+    ? String(raw.target_id).trim()
+    : (raw?.node_id != null ? `#${String(raw.node_id).replace(/^#/, '')}` : null);
+  const text = raw?.text != null && String(raw.text).trim() ? String(raw.text).trim().slice(0, 400) : null;
+  const rawUrl = raw?.url != null && String(raw.url).trim() ? String(raw.url).trim() : null;
+  const safeUrl = rawUrl && /^https?:\/\//i.test(rawUrl) ? rawUrl : null;
+  const watchCondition = raw?.watch_condition != null && String(raw.watch_condition).trim()
+    ? String(raw.watch_condition).trim().slice(0, 240)
+    : null;
+  const watchIntervalRaw = Number(raw?.watch_interval_minutes);
+  const watchIntervalMinutes = Number.isFinite(watchIntervalRaw) && watchIntervalRaw >= 15
+    ? Math.min(1440, Math.round(watchIntervalRaw))
+    : (action === 'create_watch' ? 60 : null);
+
+  const sources = Array.isArray(raw?.sources)
+    ? raw.sources
+        .map((s) => ({
+          title: String(s?.title || s?.domain || s?.url || '').trim().slice(0, 80),
+          url: String(s?.url || '').trim(),
+        }))
+        .filter((s) => /^https?:\/\//i.test(s.url))
+        .slice(0, 6)
+    : [];
+  if (sources.length === 0 && action === 'done' && mode === 'browser_action' && fallbackUrl && /^https?:\/\//i.test(fallbackUrl)) {
+    sources.push({ title: safeHost(fallbackUrl), url: fallbackUrl });
+  }
+
+  return {
+    mode,
+    action: mode === 'chat' ? 'done' : action,
+    target_id: (action === 'click' || action === 'type') ? targetId : null,
+    text,
+    url: (action === 'open_url' || action === 'create_watch') ? safeUrl : null,
+    watch_condition: action === 'create_watch' ? watchCondition : null,
+    watch_interval_minutes: watchIntervalMinutes,
+    thinking_step: String(raw?.thinking_step || raw?.status_line || '').trim().slice(0, 100),
+    reply: String(raw?.reply || '').trim().slice(0, 3200),
+    sources,
+    pause_reason: action === 'pause_for_user'
+      ? String(raw?.pause_reason || 'Needs your tap — login, OTP, or CAPTCHA.').trim().slice(0, 180)
+      : null,
+  };
+}
+
+export async function handleDeskChat(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (!verifyClientAuth(req, res)) return;
+
+  const auth = await verifyNeonUser(req);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, configured: auth.configured, error: auth.error });
+
+  const body = req.body || {};
+  const messages = Array.isArray(body.messages) ? body.messages.slice(-16) : [];
+  if (messages.length === 0) {
+    return res.status(400).json({ ok: false, error: 'Missing required field: messages' });
+  }
+
+  const turnId = String(body.turnId || body.turn_id || '').trim().slice(0, 80);
+  const stepHistory = Array.isArray(body.stepHistory) ? body.stepHistory.slice(-10) : [];
+  const activeTab = body.activeTab && typeof body.activeTab === 'object' ? body.activeTab : null;
+  const openTabs = Array.isArray(body.openTabs) ? body.openTabs.slice(0, 8) : [];
+  const tz = normalizeTimezone(req.headers['x-mimore-timezone'] || body.timezone);
+  const lastUserMsg = [...messages].reverse().find((m) => String(m?.role || '').toLowerCase() === 'user')?.content || '';
+
+  const sql = getNeonSql();
+
+  // Only check daily limit at start of a fresh user turn (never mid-turn).
+  if (stepHistory.length === 0) {
+    const quota = await checkQuotaForNewDeskRun(sql, auth.user.id, turnId ? `turn_${turnId}` : '', tz);
+    if (!quota.allowed) {
+      return res.status(429).json({
+        ok: false,
+        code: 'QUOTA_EXCEEDED',
+        error: `You've reached your daily task limit (${quota.used}/${quota.limit}).`,
+        used: quota.used,
+        limit: quota.limit,
+        tier: quota.tier,
+      });
+    }
+  }
+
+  // Deterministic handoff brake when browsing a live tab with login / OTP / CAPTCHA / checkout.
+  const tabUrl = String(activeTab?.url || '').trim();
+  const tabTitle = String(activeTab?.title || '').trim();
+  const tabVisible = String(activeTab?.visibleText || '').trim();
+  if (activeTab && stepHistory.length > 0) {
+    const handoffReason = detectHumanHandoff({ url: tabUrl, title: tabTitle, visibleText: tabVisible });
+    if (handoffReason) {
+      return res.status(200).json({
+        ok: true,
+        provider_used: 'safety_brake',
+        ...normalizeDeskChatResponse(null, { handoffReason, fallbackUrl: tabUrl }),
+      });
+    }
+  }
+
+  try {
+    const threadText = messages
+      .map((m) => `${String(m?.role || 'user').toUpperCase()}: ${String(m?.content || '').trim().slice(0, 800)}`)
+      .join('\n');
+
+    const tabsText = openTabs.length > 0
+      ? openTabs.map((t, i) => `${i + 1}. ${String(t?.title || '').slice(0, 60)} — ${String(t?.url || '').slice(0, 140)}`).join('\n')
+      : '';
+
+    const userPrompt = [
+      `CONVERSATION:\n${threadText}`,
+      tabsText ? `OPEN_TABS:\n${tabsText}` : '',
+      stepHistory.length ? `STEPS_TAKEN_THIS_TURN:\n${stepHistory.map((s) => `- ${s}`).join('\n')}` : '',
+      activeTab ? `ACTIVE_TAB:\nURL: ${tabUrl}\nTITLE: ${tabTitle}\nDOM_NODES:\n${String(activeTab.domNodes || '').slice(0, 5000)}\nVISIBLE_TEXT:\n${tabVisible.slice(0, 3500)}` : '',
+    ].filter(Boolean).join('\n\n');
+
+    const llm = await callDeskJsonLlm({
+      systemPrompt: DESK_CHAT_SYSTEM_PROMPT,
+      userPrompt,
+      maxTokens: 780,
+      temperature: 0.2,
+    });
+
+    const normalized = normalizeDeskChatResponse(llm.parsed, { fallbackUrl: tabUrl });
+
+    // Charge idempotently at most ONCE per completed user turn when a final reply is delivered.
+    if (normalized.action === 'done' && normalized.reply && turnId) {
+      await chargeCompletedDeskRunOnce(sql, auth.user.id, `turn_${turnId}`, String(lastUserMsg).slice(0, 120), tz);
+    }
+
+    return res.status(200).json({
+      ok: true,
+      provider_used: llm.providerUsed,
+      ...normalized,
+    });
+  } catch (err) {
+    console.error('[deskEngine] /desk/chat failed:', err?.message || err);
+    return res.status(503).json({ ok: false, error: 'Desk is temporarily unavailable. Quota unchanged.' });
   }
 }

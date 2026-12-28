@@ -7,10 +7,14 @@ import androidx.work.WorkManager
 import com.mimore.app.data.auth.SessionManager
 import com.mimore.app.data.db.DeskBookmarkDao
 import com.mimore.app.data.db.DeskBookmarkEntity
+import com.mimore.app.data.db.DeskMessageDao
+import com.mimore.app.data.db.DeskMessageEntity
 import com.mimore.app.data.db.DeskTabDao
 import com.mimore.app.data.db.DeskTabEntity
 import com.mimore.app.data.db.DeskTaskDao
 import com.mimore.app.data.db.DeskTaskEntity
+import com.mimore.app.data.db.DeskThreadDao
+import com.mimore.app.data.db.DeskThreadEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -25,7 +29,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Owner-UID isolated repository for Mimore Desk tabs, bookmarks, and background/watch tasks.
+ * Owner-UID isolated repository for Desk tabs, bookmarks, threads, and background/watch tasks.
  * Atomic sign-out teardown cancels active WorkManager watches for that uid, stops running
  * foreground Desk jobs, clears in-memory state, and wipes WebView cookies/storage.
  */
@@ -37,6 +41,8 @@ class DeskRepository @Inject constructor(
     private val tabDao: DeskTabDao,
     private val bookmarkDao: DeskBookmarkDao,
     private val taskDao: DeskTaskDao,
+    private val threadDao: DeskThreadDao,
+    private val messageDao: DeskMessageDao,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -51,6 +57,14 @@ class DeskRepository @Inject constructor(
 
     val tasksFlow: Flow<List<DeskTaskEntity>> = sessionManager.activeUidFlow
         .flatMapLatest { uid -> if (uid.isBlank()) flowOf(emptyList()) else taskDao.observeTasks(uid) }
+
+    val threadsFlow: Flow<List<DeskThreadEntity>> = sessionManager.activeUidFlow
+        .flatMapLatest { uid -> if (uid.isBlank()) flowOf(emptyList()) else threadDao.observeThreads(uid) }
+
+    fun observeMessages(threadId: Long): Flow<List<DeskMessageEntity>> = sessionManager.activeUidFlow
+        .flatMapLatest { uid ->
+            if (uid.isBlank() || threadId <= 0L) flowOf(emptyList()) else messageDao.observeMessages(uid, threadId)
+        }
 
     private val _activeTabId = MutableStateFlow<Long?>(null)
     val activeTabId: StateFlow<Long?> = _activeTabId.asStateFlow()
@@ -194,10 +208,56 @@ class DeskRepository @Inject constructor(
         runCatching { WorkManager.getInstance(context).cancelUniqueWork(watchWorkName(uid, taskId)) }
     }
 
+    suspend fun createThread(title: String): DeskThreadEntity? {
+        val uid = sessionManager.currentUid ?: return null
+        val now = System.currentTimeMillis()
+        val entity = DeskThreadEntity(
+            ownerUid = uid,
+            title = title.trim().take(80).ifBlank { "New Desk chat" },
+            status = "RUNNING",
+            createdAt = now,
+            updatedAt = now,
+        )
+        val id = threadDao.insert(entity)
+        return entity.copy(id = id)
+    }
+
+    suspend fun getThread(ownerUid: String, threadId: Long): DeskThreadEntity? = threadDao.getById(ownerUid, threadId)
+
+    suspend fun updateThread(thread: DeskThreadEntity) {
+        threadDao.update(thread.copy(updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun deleteThread(threadId: Long) {
+        val uid = sessionManager.currentUid ?: return
+        messageDao.deleteByThread(uid, threadId)
+        threadDao.deleteById(uid, threadId)
+    }
+
+    suspend fun insertMessage(message: DeskMessageEntity): DeskMessageEntity {
+        val id = messageDao.insert(message)
+        return message.copy(id = id)
+    }
+
+    suspend fun updateMessage(message: DeskMessageEntity) {
+        messageDao.update(message)
+    }
+
+    suspend fun getMessages(ownerUid: String, threadId: Long): List<DeskMessageEntity> =
+        messageDao.getMessages(ownerUid, threadId)
+
+    fun encodeSteps(steps: List<DeskStepRecord>): String = json.encodeToString(steps)
+    fun decodeSteps(raw: String): List<DeskStepRecord> =
+        runCatching { json.decodeFromString<List<DeskStepRecord>>(raw) }.getOrDefault(emptyList())
+
+    fun encodeSources(sources: List<DeskSourceLink>): String = json.encodeToString(sources)
+
     suspend fun clearAllForDeletedAccount(uid: String) {
         tabDao.clearAll(uid)
         bookmarkDao.clearAll(uid)
         taskDao.clearAll(uid)
+        threadDao.clearAll(uid)
+        messageDao.clearAll(uid)
         runCatching { WorkManager.getInstance(context).cancelAllWorkByTag(watchTagForUid(uid)) }
         wipeWebSessionStorage()
     }

@@ -64,10 +64,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mimore.app.data.db.DeskThreadEntity
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.ui.components.ChevronRightIcon
+import com.mimore.app.ui.components.DeskIcon
 import com.mimore.app.ui.components.MimoreCloseIcon
-import com.mimore.app.ui.components.MimoreDeskIcon
 import com.mimore.app.ui.components.MimoreDiamondGemIcon
 import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimoreSearchIcon
@@ -92,14 +93,29 @@ private val drawerStarterPrompts = listOf(
     "Summarise my latest notifications",
 )
 
+private sealed interface SidebarHistoryItem {
+    val sortTimeMs: Long
+    val stableKey: String
+
+    data class Command(val session: TaskSessionUi) : SidebarHistoryItem {
+        override val sortTimeMs: Long get() = session.startedAtMs
+        override val stableKey: String get() = "cmd-${session.taskId}"
+    }
+
+    data class Desk(val thread: DeskThreadEntity) : SidebarHistoryItem {
+        override val sortTimeMs: Long get() = thread.updatedAt
+        override val stableKey: String get() = "desk-${thread.id}"
+    }
+}
+
 @Composable
 fun ActionsHistoryDrawer(
     sessions: List<TaskSessionUi>,
     preferences: AppPreferencesState,
     sidebarOpen: Boolean = true,
-    deskLiveCount: Int = 0,
-    deskWatchCount: Int = 0,
+    deskThreads: List<DeskThreadEntity> = emptyList(),
     onOpenDesk: () -> Unit = {},
+    onOpenDeskThread: (Long) -> Unit = {},
     onNewCommand: (String?) -> Unit,
     onClose: () -> Unit,
     onOpenTask: (TaskSessionUi) -> Unit,
@@ -133,15 +149,27 @@ fun ActionsHistoryDrawer(
         }
     }
 
-    val filtered = remember(sessions, searchQuery) {
-        val base = sessions.filter { !it.goal.startsWith("VIP Notification", ignoreCase = true) }
-        if (searchQuery.isBlank()) base
-        else base.filter {
-            it.goal.contains(searchQuery, ignoreCase = true) ||
-                it.summary.contains(searchQuery, ignoreCase = true)
-        }
+    val filtered = remember(sessions, deskThreads, searchQuery) {
+        val cmdItems = sessions
+            .filter { !it.goal.startsWith("VIP Notification", ignoreCase = true) }
+            .filter {
+                searchQuery.isBlank() ||
+                    it.goal.contains(searchQuery, ignoreCase = true) ||
+                    it.summary.contains(searchQuery, ignoreCase = true)
+            }
+            .map { SidebarHistoryItem.Command(it) }
+
+        val deskItems = deskThreads
+            .filter {
+                searchQuery.isBlank() ||
+                    it.title.contains(searchQuery, ignoreCase = true) ||
+                    it.summary.contains(searchQuery, ignoreCase = true)
+            }
+            .map { SidebarHistoryItem.Desk(it) }
+
+        (cmdItems + deskItems).sortedByDescending { it.sortTimeMs }
     }
-    val groupedSessions = remember(filtered) {
+    val groupedHistory = remember(filtered) {
         val now = System.currentTimeMillis()
         val today = Calendar.getInstance().apply {
             timeInMillis = now
@@ -153,16 +181,14 @@ fun ActionsHistoryDrawer(
         val yesterday = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
         val weekAgo = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -7) }
 
-        filtered
-            .sortedByDescending { it.startedAtMs }
-            .groupBy { session ->
-                when {
-                    session.startedAtMs >= today.timeInMillis -> "Today"
-                    session.startedAtMs >= yesterday.timeInMillis -> "Yesterday"
-                    session.startedAtMs >= weekAgo.timeInMillis -> "Previous 7 days"
-                    else -> "Earlier"
-                }
+        filtered.groupBy { item ->
+            when {
+                item.sortTimeMs >= today.timeInMillis -> "Today"
+                item.sortTimeMs >= yesterday.timeInMillis -> "Yesterday"
+                item.sortTimeMs >= weekAgo.timeInMillis -> "Previous 7 days"
+                else -> "Earlier"
             }
+        }
     }
 
     val searchBorderColor by animateColorAsState(
@@ -178,7 +204,6 @@ fun ActionsHistoryDrawer(
 
     val closeInteraction = remember { MutableInteractionSource() }
     val searchBtnInteraction = remember { MutableInteractionSource() }
-    val deskRowInteraction = remember { MutableInteractionSource() }
     val proInteraction = remember { MutableInteractionSource() }
     val settingsInteraction = remember { MutableInteractionSource() }
 
@@ -192,9 +217,10 @@ fun ActionsHistoryDrawer(
                 .fillMaxHeight()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = MimoreSpacing.screenMargin, vertical = 14.dp),
+                .padding(vertical = 14.dp),
         ) {
             // Morphing header: [Mimore] + [Search] [«]  <->  inline search input + [×]
+            Box(modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin)) {
             AnimatedContent(
                 targetState = searchExpanded,
                 transitionSpec = {
@@ -332,85 +358,49 @@ fun ActionsHistoryDrawer(
                     }
                 }
             }
-
-            Spacer(Modifier.height(16.dp))
-
-            // Slim flat Spaces section above History (neutral surface; Pro waitlist keeps green fill)
-            Text(
-                text = "Spaces",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = p.secondaryText,
-                modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
-            )
-            Spacer(Modifier.height(6.dp))
-            Surface(
-                color = p.surface,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(0.65.dp, p.hairline),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .springyPressScale(deskRowInteraction, pressedScale = 0.985f)
-                            .clickable(
-                                interactionSource = deskRowInteraction,
-                                indication = null,
-                                onClick = {
-                                    searchExpanded = false
-                                    searchQuery = ""
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                    onOpenDesk()
-                                },
-                            )
-                            .padding(horizontal = 13.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        MimoreDeskIcon(
-                            isActiveRunning = deskLiveCount > 0,
-                            tint = p.primaryText,
-                            size = 18.dp,
-                        )
-                        Text(
-                            text = "Mimore Desk",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = p.primaryText,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (deskLiveCount > 0 || deskWatchCount > 0) {
-                            val badgeText = if (deskLiveCount > 0) "$deskLiveCount live" else "$deskWatchCount watch"
-                            Surface(
-                                color = if (deskLiveCount > 0) p.accentSubtle else p.secondaryBackground,
-                                shape = CircleShape,
-                            ) {
-                                Text(
-                                    text = badgeText,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 10.sp,
-                                    ),
-                                    color = if (deskLiveCount > 0) p.accent else p.secondaryText,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                        ChevronRightIcon(tint = p.mutedText, size = 12.dp)
-                    }
-                }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
+
+            // Full-width flat Desk row spanning edge-to-edge above History (no card border, no dots)
+            HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        searchExpanded = false
+                        searchQuery = ""
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        onOpenDesk()
+                    }
+                    .padding(horizontal = MimoreSpacing.screenMargin + 2.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DeskIcon(
+                    tint = p.secondaryText,
+                    size = 19.dp,
+                )
+                Text(
+                    text = "Desk",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = p.primaryText,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                ChevronRightIcon(tint = p.mutedText, size = 12.dp)
+            }
+            HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+
+            Spacer(Modifier.height(16.dp))
 
             // History header with live count pill + quiet clear action
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
+                    .padding(horizontal = MimoreSpacing.screenMargin + 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -452,9 +442,11 @@ fun ActionsHistoryDrawer(
 
             Spacer(Modifier.height(8.dp))
 
-            // Scrollable grouped command history
+            // Scrollable unified history (Command runs + Desk threads)
             LazyColumn(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = MimoreSpacing.screenMargin),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (filtered.isEmpty() && searchQuery.isBlank()) {
@@ -489,7 +481,7 @@ fun ActionsHistoryDrawer(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "No matching commands",
+                                text = "No matching history",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 color = p.primaryText,
                             )
@@ -502,8 +494,8 @@ fun ActionsHistoryDrawer(
                     }
                 } else {
                     drawerSectionOrder.forEach { section ->
-                        val sectionSessions = groupedSessions[section].orEmpty()
-                        if (sectionSessions.isNotEmpty()) {
+                        val sectionItems = groupedHistory[section].orEmpty()
+                        if (sectionItems.isNotEmpty()) {
                             item(key = "section-$section") {
                                 Text(
                                     text = section,
@@ -515,11 +507,23 @@ fun ActionsHistoryDrawer(
                                     modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
                                 )
                             }
-                            items(sectionSessions, key = { it.taskId }) { session ->
-                                DrawerTaskRow(
-                                    session = session,
-                                    onClick = { onOpenTask(session) },
-                                )
+                            items(sectionItems, key = { it.stableKey }) { item ->
+                                when (item) {
+                                    is SidebarHistoryItem.Command -> DrawerTaskRow(
+                                        session = item.session,
+                                        onClick = { onOpenTask(item.session) },
+                                    )
+                                    is SidebarHistoryItem.Desk -> DrawerDeskThreadRow(
+                                        thread = item.thread,
+                                        onClick = {
+                                            searchExpanded = false
+                                            searchQuery = ""
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
+                                            onOpenDeskThread(item.thread.id)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -530,7 +534,9 @@ fun ActionsHistoryDrawer(
 
             // Pro Upgrade Banner & Settings Dock (profile accessible from top bar & Settings)
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = MimoreSpacing.screenMargin),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)
@@ -801,6 +807,70 @@ private fun DrawerTaskRow(
                 val stepCount = session.steps.size
                 Text(
                     text = "$timeText · ${if (stepCount == 1) "1 step" else "$stepCount steps"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = p.mutedText,
+                )
+            }
+            ChevronRightIcon(tint = p.mutedText.copy(alpha = 0.55f), size = 12.dp)
+        }
+    }
+}
+
+@Composable
+private fun DrawerDeskThreadRow(
+    thread: DeskThreadEntity,
+    onClick: () -> Unit,
+) {
+    val p = MimoreTheme.palette
+    val interaction = remember { MutableInteractionSource() }
+    val timeText = remember(thread.updatedAt) {
+        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(thread.updatedAt))
+    }
+
+    Surface(
+        color = p.elevatedSurface.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .springyPressScale(interaction, pressedScale = 0.98f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DeskIcon(tint = p.secondaryText, size = 14.dp)
+                    Text(
+                        text = thread.title.ifBlank { "Desk chat" },
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = p.primaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val count = thread.stepCount
+                Text(
+                    text = if (count > 0) {
+                        "$timeText · ${if (count == 1) "1 step" else "$count steps"}"
+                    } else {
+                        timeText
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = p.mutedText,
                 )

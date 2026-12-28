@@ -132,3 +132,83 @@ interface DeskTaskDao {
     @Query("DELETE FROM desk_tasks WHERE owner_uid = :ownerUid")
     suspend fun clearAll(ownerUid: String)
 }
+
+@Entity(
+    tableName = "desk_threads",
+    indices = [Index(value = ["owner_uid", "updatedAt"])],
+)
+data class DeskThreadEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    @ColumnInfo(name = "owner_uid", defaultValue = "'local_guest'")
+    val ownerUid: String = SessionManager.LOCAL_GUEST_UID,
+    val title: String,
+    val summary: String = "",
+    val status: String = "IDLE", // IDLE | RUNNING | NEEDS_USER | DONE | FAILED
+    val stepCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "desk_messages",
+    indices = [Index(value = ["owner_uid", "threadId", "createdAt"])],
+)
+data class DeskMessageEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    @ColumnInfo(name = "owner_uid", defaultValue = "'local_guest'")
+    val ownerUid: String = SessionManager.LOCAL_GUEST_UID,
+    val threadId: Long,
+    val role: String, // user | assistant | system
+    val content: String = "",
+    val stepsJson: String = "[]",
+    val sourcesJson: String = "[]",
+    val activeTabId: Long? = null,
+    val isRunning: Boolean = false,
+    val statusLine: String = "",
+    val pauseReason: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Dao
+interface DeskThreadDao {
+    @Query("SELECT * FROM desk_threads WHERE owner_uid = :ownerUid ORDER BY updatedAt DESC LIMIT 120")
+    fun observeThreads(ownerUid: String): Flow<List<DeskThreadEntity>>
+
+    @Query("SELECT * FROM desk_threads WHERE owner_uid = :ownerUid AND id = :threadId LIMIT 1")
+    suspend fun getById(ownerUid: String, threadId: Long): DeskThreadEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(thread: DeskThreadEntity): Long
+
+    @Update
+    suspend fun update(thread: DeskThreadEntity)
+
+    @Query("DELETE FROM desk_threads WHERE owner_uid = :ownerUid AND id = :threadId")
+    suspend fun deleteById(ownerUid: String, threadId: Long)
+
+    @Query("DELETE FROM desk_threads WHERE owner_uid = :ownerUid")
+    suspend fun clearAll(ownerUid: String)
+}
+
+@Dao
+interface DeskMessageDao {
+    @Query("SELECT * FROM desk_messages WHERE owner_uid = :ownerUid AND threadId = :threadId ORDER BY createdAt ASC, id ASC")
+    fun observeMessages(ownerUid: String, threadId: Long): Flow<List<DeskMessageEntity>>
+
+    @Query("SELECT * FROM desk_messages WHERE owner_uid = :ownerUid AND threadId = :threadId ORDER BY createdAt ASC, id ASC")
+    suspend fun getMessages(ownerUid: String, threadId: Long): List<DeskMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(message: DeskMessageEntity): Long
+
+    @Update
+    suspend fun update(message: DeskMessageEntity)
+
+    @Query("DELETE FROM desk_messages WHERE owner_uid = :ownerUid AND threadId = :threadId")
+    suspend fun deleteByThread(ownerUid: String, threadId: Long)
+
+    @Query("DELETE FROM desk_messages WHERE owner_uid = :ownerUid")
+    suspend fun clearAll(ownerUid: String)
+}

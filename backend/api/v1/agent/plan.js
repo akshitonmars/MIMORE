@@ -6,13 +6,16 @@ import {
   handleContextStatus,
   handleContextWhatsAppTurn,
 } from '../_lib/contextEngine.js';
-import { handleDeskAct, handleDeskEvaluateWatch } from '../_lib/deskEngine.js';
+import { handleDeskAct, handleDeskChat, handleDeskEvaluateWatch } from '../_lib/deskEngine.js';
 import { planIntentAndTier, warmSelfHostedGuiEndpoint } from '../_lib/providerRouter.js';
 import { handleIntentRoute, handleWebAnswer, handleWebStep } from '../_lib/webEngine.js';
 
 export default async function handler(req, res) {
   const route = String(req.query?._route || '').trim();
   const url = String(req.url || '');
+  if (route === 'desk-chat' || url.startsWith('/desk/chat') || url.startsWith('/v1/desk/chat')) {
+    return handleDeskChat(req, res);
+  }
   if (route === 'desk-act' || url.startsWith('/desk/act') || url.startsWith('/v1/desk/act')) {
     return handleDeskAct(req, res);
   }

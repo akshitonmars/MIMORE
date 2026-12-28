@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   detectHumanHandoff,
   normalizeDeskAction,
+  normalizeDeskChatResponse,
   normalizeWatchEvaluation,
 } from '../api/v1/_lib/deskEngine.js';
 
@@ -60,4 +61,34 @@ test('normalizeWatchEvaluation clamps fields cleanly', () => {
   });
   assert.equal(ev.triggered, true);
   assert.equal(ev.headline, 'Price dropped to ₹23,999');
+});
+
+test('normalizeDeskChatResponse handles chat, browser_action, create_watch, and pause_for_user', () => {
+  const chat = normalizeDeskChatResponse({
+    mode: 'chat',
+    reply: 'Moto Edge has the cleaner UI and IP68 rating.',
+  });
+  assert.equal(chat.mode, 'chat');
+  assert.equal(chat.action, 'done');
+  assert.equal(chat.target_id, null);
+
+  const watch = normalizeDeskChatResponse({
+    mode: 'browser_action',
+    action: 'create_watch',
+    url: 'https://www.flipkart.com/moto-edge',
+    watch_condition: 'Price drops below ₹20,000',
+    watch_interval_minutes: 180,
+    thinking_step: 'Setting up price watch…',
+    reply: 'Got it — watching Flipkart every 3h.',
+  });
+  assert.equal(watch.mode, 'browser_action');
+  assert.equal(watch.action, 'create_watch');
+  assert.equal(watch.watch_interval_minutes, 180);
+
+  const paused = normalizeDeskChatResponse(
+    { mode: 'browser_action', action: 'click', target_id: '#3' },
+    { handoffReason: 'Needs your tap — login, OTP, or CAPTCHA.', fallbackUrl: 'https://shop.example.com/login' },
+  );
+  assert.equal(paused.action, 'pause_for_user');
+  assert.equal(paused.target_id, null);
 });

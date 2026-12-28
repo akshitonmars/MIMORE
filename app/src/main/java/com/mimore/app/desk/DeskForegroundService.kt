@@ -27,7 +27,7 @@ import javax.inject.Inject
 
 /**
  * Compliant Android 14+ ForegroundService (`dataSync`) for one-shot background
- * Mimore Desk web research/comparison tasks using an off-screen WebView + mimore_dom_bridge.js.
+ * Desk web research/comparison tasks using an off-screen WebView + mimore_dom_bridge.js.
  */
 @AndroidEntryPoint
 class DeskForegroundService : LifecycleService() {
@@ -117,7 +117,7 @@ class DeskForegroundService : LifecycleService() {
                     )
 
                     val act = res.getOrElse { err ->
-                        val msg = err.message ?: "Unable to reach Mimore Desk backend."
+                        val msg = err.message ?: "Unable to reach Desk backend."
                         deskRepository.updateTaskResult(
                             taskId = taskId,
                             ownerUid = ownerUid,
@@ -125,7 +125,7 @@ class DeskForegroundService : LifecycleService() {
                             statusLine = "Stopped",
                             resultCard = DeskResultCard(title = "Desk run stopped", summary = msg),
                         )
-                        postCompletionNotification("Mimore Desk stopped", msg, taskId, openTab = false)
+                        postCompletionNotification("Desk stopped", msg, taskId, openTab = false)
                         stopSelf()
                         return@launch
                     }
@@ -144,7 +144,7 @@ class DeskForegroundService : LifecycleService() {
                                 statusLine = "Needs your tap",
                                 pauseReason = reason,
                             )
-                            postCompletionNotification("Mimore Desk needs your tap", reason, taskId, openTab = true)
+                            postCompletionNotification("Desk needs your tap", reason, taskId, openTab = true)
                             stopSelf()
                             return@launch
                         }
@@ -162,7 +162,7 @@ class DeskForegroundService : LifecycleService() {
                                 resultCard = card,
                             )
                             postCompletionNotification(
-                                card.title.ifBlank { "Mimore Desk finished" },
+                                card.title.ifBlank { "Desk finished" },
                                 card.summary.take(120).ifBlank { "Tap to view Result Card." },
                                 taskId,
                                 openTab = false,
@@ -209,7 +209,7 @@ class DeskForegroundService : LifecycleService() {
                     sources = listOf(DeskSourceLink(DeskUrlHelper.extractDomain(finalUrl), finalUrl)),
                 )
                 deskRepository.updateTaskResult(taskId, ownerUid, DeskTaskStatus.DONE, "Done", resultCard = card)
-                postCompletionNotification("Mimore Desk finished", card.summary, taskId, openTab = false)
+                postCompletionNotification("Desk finished", card.summary, taskId, openTab = false)
                 stopSelf()
             } catch (_: CancellationException) {
                 if (ownerUid.isNotBlank() && taskId > 0L) {
@@ -225,7 +225,7 @@ class DeskForegroundService : LifecycleService() {
                     statusLine = "Failed",
                     resultCard = DeskResultCard(title = "Desk run failed", summary = msg),
                 )
-                postCompletionNotification("Mimore Desk stopped", msg, taskId, openTab = false)
+                postCompletionNotification("Desk stopped", msg, taskId, openTab = false)
                 stopSelf()
             }
         }
@@ -282,8 +282,8 @@ class DeskForegroundService : LifecycleService() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentTitle("Mimore Desk")
-            .setContentText("Mimore Desk · $statusText")
+            .setContentTitle("Desk")
+            .setContentText("Desk · $statusText")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(viewIntent)
@@ -321,10 +321,10 @@ class DeskForegroundService : LifecycleService() {
             mgr.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
-                    "Mimore Desk Background Runs",
+                    "Desk Background Runs",
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
-                    description = "Shows progress and results for Mimore Desk web tasks and watchers"
+                    description = "Shows progress and results for Desk web tasks and watchers"
                 },
             )
         }

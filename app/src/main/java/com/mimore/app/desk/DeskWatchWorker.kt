@@ -31,7 +31,7 @@ import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
 /**
- * WorkManager worker for continuous WATCH & SCHEDULED Mimore Desk tasks.
+ * WorkManager worker for continuous WATCH & SCHEDULED Desk tasks.
  *
  * Implements the Zero-Token Diff Gate:
  * 1. Fast lightweight HTTP fetch + HTML text strip (no WebView overhead).
@@ -143,7 +143,7 @@ class DeskWatchWorker(
             )
             if (eval.triggered || !isWatch) {
                 postWatchNotification(
-                    title = eval.headline.ifBlank { "Mimore Desk update" },
+                    title = eval.headline.ifBlank { "Desk update" },
                     body = eval.summary.ifBlank { "Tap to view details." },
                     taskId = taskId,
                 )
@@ -202,7 +202,7 @@ class DeskWatchWorker(
             mgr.createNotificationChannel(
                 NotificationChannel(
                     DeskForegroundService.CHANNEL_ID,
-                    "Mimore Desk Background Runs",
+                    "Desk Background Runs",
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ),
             )

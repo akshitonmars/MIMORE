@@ -65,6 +65,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -273,6 +274,7 @@ fun CommandScreen(
     onDismissUsageLimit: () -> Unit,
     onOpenVoiceAssist: () -> Unit,
     bottomOverlayDp: Dp = 0.dp,
+    isSidebarOpen: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
@@ -280,6 +282,13 @@ fun CommandScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     var isComposerFocused by remember { mutableStateOf(false) }
     val isRunning = agentState is AgentRuntimeState.Running || agentState is AgentRuntimeState.WaitingConfirmation
+
+    LaunchedEffect(isSidebarOpen) {
+        if (isSidebarOpen) {
+            isComposerFocused = false
+            focusManager.clearFocus(force = true)
+        }
+    }
 
     LaunchedEffect(agentState) {
         if (agentState is AgentRuntimeState.Cancelled) {
@@ -864,7 +873,8 @@ fun CommandScreen(
                                 maxLines = 5,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onFocusChanged { isComposerFocused = it.isFocused },
+                                    .focusProperties { canFocus = !isSidebarOpen }
+                                    .onFocusChanged { isComposerFocused = it.isFocused && !isSidebarOpen },
                             )
                         }
 

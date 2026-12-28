@@ -69,6 +69,35 @@ data class DeskWatchEvalResponse(
     @SerialName("provider_used") val providerUsed: String = "",
 )
 
+@Serializable
+data class DeskChatMessageWire(
+    val role: String,
+    val content: String,
+)
+
+@Serializable
+data class DeskChatResponse(
+    val ok: Boolean = false,
+    val mode: String = "chat", // chat | browser_action
+    val action: String = "done", // open_url | click | type | scroll | read_page | create_watch | pause_for_user | done
+    @SerialName("target_id") val targetId: String? = null,
+    val text: String? = null,
+    val url: String? = null,
+    @SerialName("watch_condition") val watchCondition: String? = null,
+    @SerialName("watch_interval_minutes") val watchIntervalMinutes: Int? = null,
+    @SerialName("thinking_step") val thinkingStep: String = "",
+    val reply: String = "",
+    val sources: List<DeskSourceLink> = emptyList(),
+    @SerialName("pause_reason") val pauseReason: String? = null,
+    @SerialName("provider_used") val providerUsed: String = "",
+)
+
+@Serializable
+data class DeskStepRecord(
+    val label: String,
+    val url: String = "",
+)
+
 object DeskUrlHelper {
     private val DOMAIN_RE = Regex("""^(?:https?://)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:/.*)?$""", RegexOption.IGNORE_CASE)
 

@@ -7,8 +7,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.mimore.app.data.db.ContextSandboxDao
 import com.mimore.app.data.db.ContextStyleProfileDao
 import com.mimore.app.data.db.DeskBookmarkDao
+import com.mimore.app.data.db.DeskMessageDao
 import com.mimore.app.data.db.DeskTabDao
 import com.mimore.app.data.db.DeskTaskDao
+import com.mimore.app.data.db.DeskThreadDao
 import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.db.LocalUsageEventDao
 import com.mimore.app.data.db.MacroDao
@@ -277,6 +279,49 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_9_10: Migration = object : Migration(9, 10) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `desk_threads` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `owner_uid` TEXT NOT NULL DEFAULT 'local_guest',
+                    `title` TEXT NOT NULL,
+                    `summary` TEXT NOT NULL,
+                    `status` TEXT NOT NULL,
+                    `stepCount` INTEGER NOT NULL,
+                    `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_desk_threads_owner_uid_updatedAt` ON `desk_threads` (`owner_uid`, `updatedAt`)",
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `desk_messages` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `owner_uid` TEXT NOT NULL DEFAULT 'local_guest',
+                    `threadId` INTEGER NOT NULL,
+                    `role` TEXT NOT NULL,
+                    `content` TEXT NOT NULL,
+                    `stepsJson` TEXT NOT NULL,
+                    `sourcesJson` TEXT NOT NULL,
+                    `activeTabId` INTEGER,
+                    `isRunning` INTEGER NOT NULL,
+                    `statusLine` TEXT NOT NULL,
+                    `pauseReason` TEXT,
+                    `createdAt` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_desk_messages_owner_uid_threadId_createdAt` ON `desk_messages` (`owner_uid`, `threadId`, `createdAt`)",
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideMimoreDatabase(
@@ -287,7 +332,7 @@ object DatabaseModule {
             MimoreDatabase::class.java,
             "mimore_database.db",
         )
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
     }
@@ -324,4 +369,10 @@ object DatabaseModule {
 
     @Provides
     fun provideDeskTaskDao(db: MimoreDatabase): DeskTaskDao = db.deskTaskDao()
+
+    @Provides
+    fun provideDeskThreadDao(db: MimoreDatabase): DeskThreadDao = db.deskThreadDao()
+
+    @Provides
+    fun provideDeskMessageDao(db: MimoreDatabase): DeskMessageDao = db.deskMessageDao()
 }

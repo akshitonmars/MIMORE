@@ -20,14 +20,18 @@ import com.mimore.app.data.auth.NeonAuthClient
 import com.mimore.app.data.auth.SessionManager
 import com.mimore.app.data.auth.UserSession
 import com.mimore.app.data.db.DeskBookmarkEntity
+import com.mimore.app.data.db.DeskMessageEntity
 import com.mimore.app.data.db.DeskTabEntity
 import com.mimore.app.data.db.DeskTaskEntity
+import com.mimore.app.data.db.DeskThreadEntity
 import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.desk.DeskBrowserController
+import com.mimore.app.desk.DeskChatEngine
 import com.mimore.app.desk.DeskCommandMatcher
 import com.mimore.app.desk.DeskForegroundService
 import com.mimore.app.desk.DeskRepository
 import com.mimore.app.desk.DeskSourceLink
+import com.mimore.app.desk.DeskStepRecord
 import com.mimore.app.desk.DeskTaskStatus
 import com.mimore.app.desk.DeskTaskType
 import com.mimore.app.desk.DeskUrlHelper
@@ -163,6 +167,7 @@ class MimoreMainViewModel @Inject constructor(
     private val taskLogSink: RoomTaskLogSink,
     private val deskRepository: DeskRepository,
     val deskBrowserController: DeskBrowserController,
+    val deskChatEngine: DeskChatEngine,
 ) : ViewModel() {
 
     val sessionState: StateFlow<AuthState> = sessionManager.authState
@@ -271,19 +276,23 @@ class MimoreMainViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val deskTasks: StateFlow<List<DeskTaskEntity>> = deskRepository.tasksFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val deskThreads: StateFlow<List<DeskThreadEntity>> = deskRepository.threadsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val activeDeskThreadId: StateFlow<Long?> = deskChatEngine.activeThreadId
+    val deskTurnRunning: StateFlow<Boolean> = deskChatEngine.isTurnRunning
+    val deskMessages: StateFlow<List<DeskMessageEntity>> = activeDeskThreadId
+        .flatMapLatest { threadId ->
+            if (threadId == null || threadId <= 0L) flowOf(emptyList())
+            else deskRepository.observeMessages(threadId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val deskActiveTabId: StateFlow<Long?> = deskRepository.activeTabId
-    val deskLiveCount: StateFlow<Int> = deskTasks
-        .map { list -> list.count { it.status == DeskTaskStatus.RUNNING.wire } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-    val deskWatchCount: StateFlow<Int> = deskTasks
-        .map { list -> list.count { it.status == DeskTaskStatus.WATCHING.wire } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     private val _pendingDeskOpenUrl = MutableStateFlow<String?>(null)
     val pendingDeskOpenUrl: StateFlow<String?> = _pendingDeskOpenUrl.asStateFlow()
 
-    private val _pendingDeskOpenHub = MutableStateFlow(false)
-    val pendingDeskOpenHub: StateFlow<Boolean> = _pendingDeskOpenHub.asStateFlow()
+    private val _pendingDeskOpen = MutableStateFlow(false)
+    val pendingDeskOpen: StateFlow<Boolean> = _pendingDeskOpen.asStateFlow()
 
     init {
         sessionManager.registerClearStateHook {
@@ -292,7 +301,7 @@ class MimoreMainViewModel @Inject constructor(
             _liveWebAnswer.value = null
             _liveWebLoading.value = false
             _pendingDeskOpenUrl.value = null
-            _pendingDeskOpenHub.value = false
+            _pendingDeskOpen.value = false
             internalBrowserAgent.closeSheet()
             internalBrowserAgent.clearSessionCookies()
             lastGoalSubmitKey = ""
@@ -419,16 +428,11 @@ class MimoreMainViewModel @Inject constructor(
         // Seamless Command -> Desk handoff for "open Desk", page watches, and background web research.
         DeskCommandMatcher.match(goal)?.let { deskMatch ->
             if (deskMatch.type == null) {
-                _pendingDeskOpenHub.value = true
+                _pendingDeskOpen.value = true
             } else {
-                startDeskTask(
-                    type = deskMatch.type,
-                    goal = deskMatch.goal,
-                    targetUrl = "",
-                    condition = deskMatch.goal,
-                    intervalMinutes = if (deskMatch.type == DeskTaskType.SCHEDULED) 1440 else 60,
-                )
-                _pendingDeskOpenHub.value = true
+                deskChatEngine.startFreshThread()
+                deskChatEngine.sendUserPrompt(deskMatch.goal)
+                _pendingDeskOpen.value = true
             }
             return
         }
@@ -1167,9 +1171,31 @@ class MimoreMainViewModel @Inject constructor(
         }
     }
 
-    fun consumePendingDeskOpenHub() {
-        _pendingDeskOpenHub.value = false
+    fun consumePendingDeskOpen() {
+        _pendingDeskOpen.value = false
     }
+
+    fun openDeskThread(threadId: Long) {
+        deskChatEngine.selectThread(threadId)
+    }
+
+    fun startNewDeskChat() {
+        deskChatEngine.startFreshThread()
+    }
+
+    fun sendDeskPrompt(prompt: String, seedUrl: String? = null) {
+        deskChatEngine.sendUserPrompt(prompt, seedUrl)
+    }
+
+    fun stopDeskTurn() {
+        deskChatEngine.stopActiveTurn()
+    }
+
+    fun openDeskTabById(tabId: Long) {
+        deskRepository.selectTab(tabId)
+    }
+
+    fun decodeDeskSteps(raw: String): List<DeskStepRecord> = deskRepository.decodeSteps(raw)
 
     fun consumePendingDeskOpenUrl() {
         _pendingDeskOpenUrl.value = null

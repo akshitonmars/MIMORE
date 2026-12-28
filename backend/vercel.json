@@ -8,6 +8,8 @@
   "rewrites": [
     { "source": "/auth/action", "destination": "/auth/action.html" },
     { "source": "/api/send-verify", "destination": "/api/v1/account/me?_route=send-verify" },
+    { "source": "/desk/chat", "destination": "/api/v1/agent/plan?_route=desk-chat" },
+    { "source": "/v1/desk/chat", "destination": "/api/v1/agent/plan?_route=desk-chat" },
     { "source": "/desk/act", "destination": "/api/v1/agent/plan?_route=desk-act" },
     { "source": "/desk/evaluate-watch", "destination": "/api/v1/agent/plan?_route=desk-evaluate-watch" },
     { "source": "/v1/desk/act", "destination": "/api/v1/agent/plan?_route=desk-act" },

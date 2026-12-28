@@ -39,8 +39,14 @@ class DeskBrowserController @Inject constructor(
     private val sessionManager: SessionManager,
     private val deskRepository: DeskRepository,
     private val deskApiClient: DeskApiClient,
+    private val webViewManager: DeskWebViewManager,
 ) {
-    val webViewController = MimoreWebViewController(context)
+    private val fallbackWebViewController = MimoreWebViewController(context)
+    @Volatile
+    private var attachedWebViewController: MimoreWebViewController? = null
+    val webViewController: MimoreWebViewController
+        get() = attachedWebViewController ?: fallbackWebViewController
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _pillState = MutableStateFlow(DeskBrowserPillState())
@@ -51,8 +57,19 @@ class DeskBrowserController @Inject constructor(
     init {
         sessionManager.registerClearStateHook {
             stop()
-            webViewController.clearSessionCookies()
+            attachedWebViewController = null
+            fallbackWebViewController.clearSessionCookies()
         }
+    }
+
+    fun attachTab(tabId: Long?): MimoreWebViewController {
+        val target = if (tabId != null && tabId > 0L) {
+            webViewManager.getOrCreate(tabId)
+        } else {
+            fallbackWebViewController
+        }
+        attachedWebViewController = target
+        return target
     }
 
     fun askOrActOnActiveTab(

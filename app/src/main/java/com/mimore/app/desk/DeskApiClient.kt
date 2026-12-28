@@ -32,6 +32,90 @@ class DeskApiClient @Inject constructor(
         explicitNulls = false
     }
 
+    suspend fun chat(
+        threadId: Long,
+        turnId: String,
+        messages: List<DeskChatMessageWire>,
+        activeUrl: String = "",
+        activeTitle: String = "",
+        domNodes: String = "",
+        visibleText: String = "",
+        openTabs: List<Pair<Long, Pair<String, String>>> = emptyList(),
+        stepHistory: List<String> = emptyList(),
+    ): Result<DeskChatResponse> = withContext(Dispatchers.IO) {
+        val (baseUrl, token, clientToken) = resolveAuth()
+            ?: return@withContext Result.failure(IllegalStateException("Sign in to chat with Desk."))
+        val tz = ZoneId.systemDefault().id
+        val payload = buildJsonObject {
+            put("threadId", threadId)
+            put("turnId", turnId)
+            put("timezone", tz)
+            put(
+                "messages",
+                JsonArray(
+                    messages.takeLast(16).map { m ->
+                        buildJsonObject {
+                            put("role", m.role)
+                            put("content", m.content)
+                        }
+                    },
+                ),
+            )
+            if (openTabs.isNotEmpty()) {
+                put(
+                    "openTabs",
+                    JsonArray(
+                        openTabs.take(8).map { (id, pair) ->
+                            buildJsonObject {
+                                put("id", id)
+                                put("title", pair.first)
+                                put("url", pair.second)
+                            }
+                        },
+                    ),
+                )
+            }
+            if (stepHistory.isNotEmpty()) {
+                put("stepHistory", JsonArray(stepHistory.takeLast(10).map { JsonPrimitive(it) }))
+            }
+            if (activeUrl.isNotBlank() || domNodes.isNotBlank() || visibleText.isNotBlank()) {
+                put(
+                    "activeTab",
+                    buildJsonObject {
+                        put("url", activeUrl)
+                        put("title", activeTitle)
+                        put("domNodes", domNodes.take(5000))
+                        put("visibleText", visibleText.take(3500))
+                    },
+                )
+            }
+        }
+        runCatching {
+            val req = Request.Builder()
+                .url("$baseUrl/desk/chat")
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("X-Mimore-Timezone", tz)
+                .apply {
+                    if (clientToken.isNotEmpty()) {
+                        addHeader("X-Mimore-Client-Token", clientToken)
+                        addHeader("X-Mimore-Client-Key", clientToken)
+                    }
+                }
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val err = runCatching {
+                        json.parseToJsonElement(body).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()
+                    throw IllegalStateException(err ?: "Desk request failed (HTTP ${resp.code})")
+                }
+                json.decodeFromString<DeskChatResponse>(body)
+            }
+        }
+    }
+
     suspend fun act(
         runId: String,
         goal: String,
@@ -43,7 +127,7 @@ class DeskApiClient @Inject constructor(
         openTabsSummary: String = "",
     ): Result<DeskActResponse> = withContext(Dispatchers.IO) {
         val (baseUrl, token, clientToken) = resolveAuth()
-            ?: return@withContext Result.failure(IllegalStateException("Sign in to run Mimore Desk."))
+            ?: return@withContext Result.failure(IllegalStateException("Sign in to run Desk."))
         val tz = ZoneId.systemDefault().id
         val payload = buildJsonObject {
             put("run_id", runId)

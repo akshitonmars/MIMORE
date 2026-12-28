@@ -61,9 +61,9 @@ import com.mimore.app.desk.DeskBrowserController
 import com.mimore.app.desk.DeskUrlHelper
 import com.mimore.app.desk.DeskWatchInterval
 import com.mimore.app.ui.components.ArrowUpwardIcon
+import com.mimore.app.ui.components.DeskIcon
 import com.mimore.app.ui.components.MimoreBackIcon
 import com.mimore.app.ui.components.MimoreCloseIcon
-import com.mimore.app.ui.components.MimoreDeskIcon
 import com.mimore.app.ui.components.MimorePlusIcon
 import com.mimore.app.ui.components.MimoreTextField
 import com.mimore.app.ui.theme.MimoreTheme
@@ -85,13 +85,15 @@ fun DeskBrowserScreen(
     onBackToHub: () -> Unit,
 ) {
     val p = MimoreTheme.palette
-    val wvController = controller.webViewController
-    val webState by wvController.state.collectAsState()
     val pillState by controller.pillState.collectAsState()
 
     val activeTab = remember(tabs, activeTabId) {
         tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
     }
+    val wvController = remember(activeTab?.id) {
+        controller.attachTab(activeTab?.id)
+    }
+    val webState by wvController.state.collectAsState()
 
     var addressText by remember(activeTab?.id) { mutableStateOf(activeTab?.url.orEmpty()) }
     var editingAddress by remember { mutableStateOf(false) }
@@ -343,7 +345,7 @@ fun DeskBrowserScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MimoreDeskIcon(isActiveRunning = pillState.isRunning, tint = p.primaryText, size = 19.dp)
+                    DeskIcon(tint = p.primaryText, size = 19.dp)
                     Text(
                         text = "Ask or act on this tab",
                         fontFamily = NewsreaderFontFamily,
@@ -397,7 +399,7 @@ fun DeskBrowserScreen(
                         Box(modifier = Modifier.weight(1f)) {
                             if (aiInput.isEmpty()) {
                                 Text(
-                                    text = "Ask Mimore Desk to read, find, or compare…",
+                                    text = "Ask Desk to read, find, or compare…",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = p.mutedText,
                                 )
@@ -594,17 +596,19 @@ fun DeskBrowserScreen(
 
         // Live WebView + Floating "Ask / Act" AI Pill
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val webView = remember { wvController.ensureWebView() }
-            AndroidView(
-                factory = {
-                    (webView.parent as? ViewGroup)?.removeView(webView)
-                    webView
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-            DisposableEffect(Unit) {
-                onDispose {
-                    (webView.parent as? ViewGroup)?.removeView(webView)
+            val webView = remember(wvController) { wvController.ensureWebView() }
+            androidx.compose.runtime.key(webView) {
+                AndroidView(
+                    factory = {
+                        (webView.parent as? ViewGroup)?.removeView(webView)
+                        webView
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                DisposableEffect(webView) {
+                    onDispose {
+                        (webView.parent as? ViewGroup)?.removeView(webView)
+                    }
                 }
             }
 
@@ -634,7 +638,7 @@ fun DeskBrowserScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                MimoreDeskIcon(isActiveRunning = true, tint = p.primaryText, size = 16.dp)
+                                DeskIcon(tint = p.primaryText, size = 16.dp)
                                 Text(
                                     text = pillState.statusLine.ifBlank { "Working on page…" },
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
@@ -734,7 +738,7 @@ fun DeskBrowserScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.clickable { showAiSheet = true },
                             ) {
-                                MimoreDeskIcon(isActiveRunning = false, tint = p.accent, size = 16.dp)
+                                DeskIcon(tint = p.accent, size = 16.dp)
                                 Text(
                                     text = "Ask or act on this page…",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),

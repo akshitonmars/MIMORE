@@ -16,8 +16,10 @@ import androidx.room.RoomDatabase
         DeskTabEntity::class,
         DeskBookmarkEntity::class,
         DeskTaskEntity::class,
+        DeskThreadEntity::class,
+        DeskMessageEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class MimoreDatabase : RoomDatabase() {
@@ -32,4 +34,6 @@ abstract class MimoreDatabase : RoomDatabase() {
     abstract fun deskTabDao(): DeskTabDao
     abstract fun deskBookmarkDao(): DeskBookmarkDao
     abstract fun deskTaskDao(): DeskTaskDao
+    abstract fun deskThreadDao(): DeskThreadDao
+    abstract fun deskMessageDao(): DeskMessageDao
 }
