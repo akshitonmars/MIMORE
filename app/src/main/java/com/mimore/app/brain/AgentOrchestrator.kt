@@ -490,21 +490,8 @@ class AgentOrchestrator @Inject constructor(
 
             for (step in 1..maxSteps) {
                 if (!currentCoroutineContext().isActive) break
-                while (isPausedByUser && currentCoroutineContext().isActive) {
-                    delay(120L)
-                }
+                awaitPauseAndConsumeSteer(step, tracker)?.let { lastActionSummary = it }
                 if (!currentCoroutineContext().isActive) break
-                pendingSteerHint?.let { hint ->
-                    pendingSteerHint = null
-                    lastActionSummary = "USER STEERING INSTRUCTION: $hint"
-                    tracker.recordExternalNavigation(
-                        step = step,
-                        actionSignature = "user_steer",
-                        targetPackageOrUrl = "",
-                        succeeded = true,
-                        detail = "USER STEERING INSTRUCTION (prioritize immediately): $hint",
-                    )
-                }
                 lastStepExecuted = step
 
                 // 1. OBSERVE LIVE SCREEN (always fresh so nodeIds & bounds never go stale after app animations/loads)
@@ -647,63 +634,40 @@ class AgentOrchestrator @Inject constructor(
                 // Pure search-only goal completion (Log #3157 fix): finish cleanly once matching search results show.
                 if (goalContract.isSearchOnlySatisfied(screen, alreadyTypedSearch)) {
                     val summary = "Searched for \"${goalContract.itemQuery}\" in $activeAppLabel."
+                    completeGoalWithStep(taskId, goal, step, screen.packageName, "Results ready", "search_done", summary, "SearchGuard-Local")
                     lastInterruptedContext = null
-                    updateState(AgentRuntimeState.Completed(taskId, goal, summary, summary))
-                    taskLogSink.recordStep(
-                        taskId, step, screen.packageName, "Results ready",
-                        "Search-only goal satisfied on nav=search_results",
-                        "search_done", summary, "SearchGuard-Local",
-                    )
-                    taskLogSink.finishTask(taskId, "COMPLETED", summary)
                     lastProviderUsed = "SearchGuard-Local"
                     emitTelemetryOnce("COMPLETED")
                     return
                 }
 
-                // Universal install-in-progress detection (Pending…, Downloading, Installing, %, or Cancel + disabled Open/Uninstall).
-                // Never scroll away from an active download/install screen on an app store page.
-                if ((tappedStoreInstall || screen.packageName == DeepLinkRegistry.PKG_PLAY_STORE) &&
-                    isInstallInProgressScreen(screen)
+                // Universal install-in-progress detection. Never scroll away from an active download/install screen.
+                when (
+                    val installGuard = handleInstallInProgress(
+                        tappedStoreInstall = tappedStoreInstall,
+                        screen = screen,
+                        lastInstalledTargetPkg = lastInstalledTargetPkg,
+                        fallbackTargetPkg = tempContext.targetPackage,
+                        redactedGoal = redactedGoal,
+                        goal = goal,
+                        taskId = taskId,
+                        step = step,
+                        maxSteps = maxSteps,
+                        stepSettleMs = stepSettleMs,
+                    )
                 ) {
-                    val installPkg = lastInstalledTargetPkg
-                        ?: tempContext.targetPackage?.takeIf { it != DeepLinkRegistry.PKG_PLAY_STORE }
-                    val appLabel = installPkg?.let(::shortAppLabel) ?: "app"
-                    val wantsOpenOrUse = OPEN_AFTER_INSTALL_REGEX.containsMatchIn(redactedGoal)
-                    if (!wantsOpenOrUse) {
-                        val summary = "Started installing $appLabel."
+                    is InstallGuardOutcome.Completed -> {
                         lastInterruptedContext = null
-                        updateState(AgentRuntimeState.Completed(taskId, goal, summary, summary))
-                        taskLogSink.recordStep(
-                            taskId, step, screen.packageName, "Install in progress",
-                            "Detected active install state; completed install-only goal",
-                            "install_started", summary, "InstallGuard-Local",
-                        )
-                        taskLogSink.finishTask(taskId, "COMPLETED", summary)
                         lastProviderUsed = "InstallGuard-Local"
                         emitTelemetryOnce("COMPLETED")
                         return
                     }
-                    if (packageInstallWaiter != null) {
-                        val waitResult = packageInstallWaiter.waitAndLaunch(
-                            targetPackage = installPkg,
-                            appDisplayName = appLabel,
-                            onStatus = { status ->
-                                updateState(
-                                    AgentRuntimeState.Running(
-                                        taskId = taskId, goal = redactedGoal, step = step, maxSteps = maxSteps,
-                                        statusLabel = status, lastThought = "Waiting for active install to complete",
-                                        activeProvider = "InstallWaiter-Local", currentApp = "Play Store",
-                                    ),
-                                )
-                            },
-                        )
-                        lastActionSummary = waitResult.detail
+                    is InstallGuardOutcome.Continued -> {
+                        lastActionSummary = installGuard.detail
                         tappedStoreInstall = false
-                        if (waitResult.launched && stepSettleMs > 0L) {
-                            waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
-                        }
                         continue
                     }
+                    InstallGuardOutcome.NotHandled -> Unit
                 }
 
                 // Wait briefly if screen shows pure loading state (or sparse post-search loading screen)
@@ -1148,35 +1112,8 @@ class AgentOrchestrator @Inject constructor(
                     }
                 }
 
-                // Guard: never let the model waste steps tapping or typing inside Mimore's own UI
-                // when executing an external app task.
-                val isSelfAppTask = Regex("""\b(mimore|privacy|library|memory|profile|theme|dark mode|light mode)\b""", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(goal)
-                if (!isSelfAppTask &&
-                    screen.packageName == "com.mimore.app" &&
-                    decision.actionType != AgentActionType.OPEN_APP &&
-                    decision.actionType != AgentActionType.DEEP_LINK &&
-                    decision.actionType != AgentActionType.DONE &&
-                    decision.actionType != AgentActionType.ASK_USER &&
-                    decision.actionType != AgentActionType.HOME
-                ) {
-                    val launchPkg = tempContext.targetPackage
-                    decision = if (!launchPkg.isNullOrBlank()) {
-                        AgentDecision(
-                            shortLabel = "Opening ${shortAppLabel(launchPkg)}",
-                            thought = "Leave Mimore and launch target app directly",
-                            action = "open_app",
-                            appName = shortAppLabel(launchPkg),
-                            text = launchPkg,
-                        )
-                    } else {
-                        AgentDecision(
-                            shortLabel = "Going Home",
-                            thought = "Avoid interacting with Mimore's own interface during task",
-                            action = "home",
-                        )
-                    }
-                }
+                // Guard: never let the model waste steps inside Mimore's own UI on external app tasks.
+                decision = applySelfAppGuard(goal, screen, tempContext.targetPackage, decision)
 
                 decision = ActionPreconditionGuard.enforce(
                     contract = goalContract,
@@ -1321,18 +1258,7 @@ class AgentOrchestrator @Inject constructor(
                     preScreen = screen,
                     isCartTask = goalContract.isCartTask,
                 )
-                val targetAppName = if (decision.actionType == AgentActionType.OPEN_APP) {
-                    val raw = (decision.appName ?: decision.text).orEmpty().trim()
-                    if (raw.contains('.')) shortAppLabel(raw) else raw.ifBlank { activeAppLabel }
-                } else {
-                    activeAppLabel
-                }
-                val humanStepTitle = AppLabelResolver.formatStepTitle(
-                    actionType = decision.actionType.name,
-                    appLabel = targetAppName,
-                    targetText = targetNode?.text?.takeIf { it.isNotBlank() } ?: targetNode?.desc,
-                    queryText = if (decision.actionType == AgentActionType.TYPE) decision.text else null,
-                )
+                val humanStepTitle = resolveRunningStepTitle(decision, targetNode, activeAppLabel)
                 updateState(
                     AgentRuntimeState.Running(
                         taskId = taskId,
@@ -1923,6 +1849,149 @@ class AgentOrchestrator @Inject constructor(
     private fun updateState(newState: AgentRuntimeState) {
         _state.value = newState
         hudGateway.publishState(newState)
+    }
+
+    private sealed interface InstallGuardOutcome {
+        data object NotHandled : InstallGuardOutcome
+        data class Continued(val detail: String) : InstallGuardOutcome
+        data object Completed : InstallGuardOutcome
+    }
+
+    private suspend fun awaitPauseAndConsumeSteer(
+        step: Int,
+        tracker: ExecutionStateTracker,
+    ): String? {
+        while (isPausedByUser && currentCoroutineContext().isActive) {
+            delay(120L)
+        }
+        val hint = pendingSteerHint ?: return null
+        pendingSteerHint = null
+        tracker.recordExternalNavigation(
+            step = step,
+            actionSignature = "user_steer",
+            targetPackageOrUrl = "",
+            succeeded = true,
+            detail = "USER STEERING INSTRUCTION (prioritize immediately): $hint",
+        )
+        return "USER STEERING INSTRUCTION: $hint"
+    }
+
+    private suspend fun completeGoalWithStep(
+        taskId: Long,
+        goal: String,
+        step: Int,
+        packageName: String,
+        shortLabel: String,
+        actionSig: String,
+        summary: String,
+        provider: String,
+    ) {
+        updateState(AgentRuntimeState.Completed(taskId, goal, summary, summary))
+        taskLogSink.recordStep(taskId, step, packageName, shortLabel, summary, actionSig, summary, provider)
+        taskLogSink.finishTask(taskId, "COMPLETED", summary)
+    }
+
+    private suspend fun handleInstallInProgress(
+        tappedStoreInstall: Boolean,
+        screen: PrunedScreen,
+        lastInstalledTargetPkg: String?,
+        fallbackTargetPkg: String?,
+        redactedGoal: String,
+        goal: String,
+        taskId: Long,
+        step: Int,
+        maxSteps: Int,
+        stepSettleMs: Long,
+    ): InstallGuardOutcome {
+        if ((!tappedStoreInstall && screen.packageName != DeepLinkRegistry.PKG_PLAY_STORE) ||
+            !isInstallInProgressScreen(screen)
+        ) {
+            return InstallGuardOutcome.NotHandled
+        }
+        val installPkg = lastInstalledTargetPkg ?: fallbackTargetPkg?.takeIf { it != DeepLinkRegistry.PKG_PLAY_STORE }
+        val appLabel = installPkg?.let(::shortAppLabel) ?: "app"
+        if (!OPEN_AFTER_INSTALL_REGEX.containsMatchIn(redactedGoal)) {
+            completeGoalWithStep(
+                taskId, goal, step, screen.packageName, "Install in progress",
+                "install_started", "Started installing $appLabel.", "InstallGuard-Local",
+            )
+            return InstallGuardOutcome.Completed
+        }
+        val waiter = packageInstallWaiter ?: return InstallGuardOutcome.NotHandled
+        val waitResult = waiter.waitAndLaunch(
+            targetPackage = installPkg,
+            appDisplayName = appLabel,
+            onStatus = { status ->
+                updateState(
+                    AgentRuntimeState.Running(
+                        taskId = taskId, goal = redactedGoal, step = step, maxSteps = maxSteps,
+                        statusLabel = status, lastThought = "Waiting for active install to complete",
+                        activeProvider = "InstallWaiter-Local", currentApp = "Play Store",
+                    ),
+                )
+            },
+        )
+        if (waitResult.launched && stepSettleMs > 0L) {
+            waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+        }
+        return InstallGuardOutcome.Continued(waitResult.detail)
+    }
+
+    private fun applySelfAppGuard(
+        goal: String,
+        screen: PrunedScreen,
+        targetPackage: String?,
+        decision: AgentDecision,
+    ): AgentDecision {
+        val isSelfAppTask = Regex(
+            """\b(mimore|privacy|library|memory|profile|theme|dark mode|light mode)\b""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(goal)
+        if (isSelfAppTask || screen.packageName != "com.mimore.app") return decision
+        if (decision.actionType in setOf(
+                AgentActionType.OPEN_APP,
+                AgentActionType.DEEP_LINK,
+                AgentActionType.DONE,
+                AgentActionType.ASK_USER,
+                AgentActionType.HOME,
+            )
+        ) {
+            return decision
+        }
+        return if (!targetPackage.isNullOrBlank()) {
+            AgentDecision(
+                shortLabel = "Opening ${shortAppLabel(targetPackage)}",
+                thought = "Leave Mimore and launch target app directly",
+                action = "open_app",
+                appName = shortAppLabel(targetPackage),
+                text = targetPackage,
+            )
+        } else {
+            AgentDecision(
+                shortLabel = "Going Home",
+                thought = "Avoid interacting with Mimore's own interface during task",
+                action = "home",
+            )
+        }
+    }
+
+    private fun resolveRunningStepTitle(
+        decision: AgentDecision,
+        targetNode: PrunedUiNode?,
+        activeAppLabel: String,
+    ): String {
+        val targetAppName = if (decision.actionType == AgentActionType.OPEN_APP) {
+            val raw = (decision.appName ?: decision.text).orEmpty().trim()
+            if (raw.contains('.')) shortAppLabel(raw) else raw.ifBlank { activeAppLabel }
+        } else {
+            activeAppLabel
+        }
+        return AppLabelResolver.formatStepTitle(
+            actionType = decision.actionType.name,
+            appLabel = targetAppName,
+            targetText = targetNode?.text?.takeIf { it.isNotBlank() } ?: targetNode?.desc,
+            queryText = if (decision.actionType == AgentActionType.TYPE) decision.text else null,
+        )
     }
 
     private fun shortAppLabel(packageName: String): String {
