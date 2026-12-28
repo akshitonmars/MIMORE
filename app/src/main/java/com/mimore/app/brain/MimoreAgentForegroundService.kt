@@ -50,6 +50,18 @@ class MimoreAgentForegroundService : LifecycleService() {
                 orchestrator.killSwitch()
                 stopSelf()
             }
+            ACTION_PAUSE -> {
+                orchestrator.pauseTask()
+            }
+            ACTION_RESUME -> {
+                orchestrator.resumePausedTask()
+            }
+            ACTION_STEER -> {
+                val hint = intent.getStringExtra(EXTRA_STEER_TEXT).orEmpty().trim()
+                if (hint.isNotBlank()) {
+                    orchestrator.steerTask(hint)
+                }
+            }
             ACTION_RUN_GOAL -> {
                 // Refuse task execution outside an authenticated session.
                 if (sessionManager.authState.value !is AuthState.SignedIn) {
@@ -163,7 +175,11 @@ class MimoreAgentForegroundService : LifecycleService() {
         private const val NOTIFICATION_ID = 1001
         const val ACTION_RUN_GOAL = "com.mimore.app.action.RUN_GOAL"
         const val ACTION_KILL = "com.mimore.app.action.KILL"
+        const val ACTION_PAUSE = "com.mimore.app.action.PAUSE"
+        const val ACTION_RESUME = "com.mimore.app.action.RESUME"
+        const val ACTION_STEER = "com.mimore.app.action.STEER"
         const val EXTRA_GOAL = "extra_goal"
+        const val EXTRA_STEER_TEXT = "extra_steer_text"
         const val EXTRA_VIP_AUTO = "extra_vip_auto"
         const val EXTRA_INPUT_MODE = "extra_input_mode"
         const val EXTRA_MAX_STEPS = "extra_max_steps"
@@ -188,6 +204,28 @@ class MimoreAgentForegroundService : LifecycleService() {
         fun stopAgent(context: Context) {
             val intent = Intent(context, MimoreAgentForegroundService::class.java).apply {
                 action = ACTION_KILL
+            }
+            context.startService(intent)
+        }
+
+        fun pauseAgent(context: Context) {
+            val intent = Intent(context, MimoreAgentForegroundService::class.java).apply {
+                action = ACTION_PAUSE
+            }
+            context.startService(intent)
+        }
+
+        fun resumeAgent(context: Context) {
+            val intent = Intent(context, MimoreAgentForegroundService::class.java).apply {
+                action = ACTION_RESUME
+            }
+            context.startService(intent)
+        }
+
+        fun steerAgent(context: Context, instruction: String) {
+            val intent = Intent(context, MimoreAgentForegroundService::class.java).apply {
+                action = ACTION_STEER
+                putExtra(EXTRA_STEER_TEXT, instruction)
             }
             context.startService(intent)
         }

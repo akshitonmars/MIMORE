@@ -123,7 +123,13 @@ class ExecutionStateTracker(
         }
 
         val sig = buildActionSignature(decision)
-        loopDetector.evaluateLoop(screen, decision, sig, goal)?.let { return it }
+        loopDetector.evaluateLoop(screen, decision, sig, goal)?.let { loopDecision ->
+            if (loopDecision !is LoopDecision.Proceed) {
+                loopGuardTriggerCount++
+                blockAction(screen.screenHash, sig)
+            }
+            return loopDecision
+        }
         val blockedSet = blockedActionsByScreen[screen.screenHash]
 
         if (act == AgentActionType.OPEN_APP || act == AgentActionType.OPEN_SETTINGS || act == AgentActionType.DEEP_LINK) {

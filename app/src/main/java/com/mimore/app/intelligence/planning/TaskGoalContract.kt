@@ -18,12 +18,32 @@ data class TaskGoalContract(
     val itemQuery: String = "",
     val targetItemCount: Int = 0,
     val distinctVariantsRequired: Boolean = false,
+    val isSearchOnlyGoal: Boolean = false,
 ) {
     val isNavigationGoal: Boolean
         get() = kind == TaskIntentKind.NAVIGATE_APP || kind == TaskIntentKind.NAVIGATE_WEBSITE
 
     val isCartTask: Boolean
         get() = kind == TaskIntentKind.ACQUIRE_ITEMS_TO_CART && targetItemCount > 0
+
+    /**
+     * Pure search/browse goal completion check (Log #3157 fix):
+     * When the user only asked to search/find X with no follow-up action verb
+     * (add/buy/order/cart/open/play/click/cheapest), complete immediately once
+     * nav=search_results displays results matching the query.
+     */
+    fun isSearchOnlySatisfied(screen: PrunedScreen, alreadyTypedSearch: Boolean): Boolean {
+        if (kind != TaskIntentKind.SEARCH_IN_APP || !isSearchOnlyGoal || !alreadyTypedSearch) return false
+        if (screen.isLoading || screen.dialogKind != ScreenDialogKind.NONE) return false
+        if (screen.navigationState != ScreenNavigationState.SEARCH_RESULTS) return false
+        val tokens = normalizedItemTokens(itemQuery)
+        if (tokens.isEmpty()) return screen.nodes.count { it.clickable } >= 3
+        val visible = normalizedItemText(screen.compactText)
+        val hasQueryEvidence = tokens.any { tok -> visible.contains(tok) }
+        val hasEmptyCue = listOf("no results found", "no results for", "didn't match any", "nothing found")
+            .any { cue -> visible.contains(cue) }
+        return hasQueryEvidence && !hasEmptyCue && screen.nodes.count { it.clickable } >= 3
+    }
 
     fun matchesRequestedItemTitle(title: String): Boolean {
         val requestedTokens = normalizedItemTokens(itemQuery)
@@ -102,6 +122,12 @@ data class TaskGoalContract(
                     "RULE=Preserve the original category and exact quantity. Once quota is met, never add another item; open the cart and verify its contents. Do not checkout or pay unless explicitly requested.",
                 ).joinToString("\n")
             }
+            TaskIntentKind.SEARCH_IN_APP ->
+                if (isSearchOnlyGoal) {
+                    "GOAL_TYPE=SEARCH_ONLY\nQUERY=$itemQuery\nOBSERVED_SCREEN=$observed\nRULE=Once nav=search_results displays matching results for $itemQuery, return done immediately; do NOT tap into product details or re-search."
+                } else {
+                    "GOAL_TYPE=SEARCH_IN_APP\nQUERY=$itemQuery\nOBSERVED_SCREEN=$observed"
+                }
             else -> "GOAL_TYPE=GENERAL\nOBSERVED_SCREEN=$observed"
         }
     }
@@ -112,6 +138,29 @@ data class TaskGoalContract(
             RegexOption.IGNORE_CASE,
         )
         private val numberWords = mapOf("one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5, "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9, "ten" to 10)
+        private val FOLLOWUP_ACTION_VERB_REGEX = Regex(
+            """\b(?:add|buy|order|cart|play|watch|click|tap|open|cheapest|compare|select|send|share|message|call|install|download|book|reserve|checkout|pay)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val APP_THEN_SEARCH_REGEX = Regex(
+            """^(?:please\s+)?(?:go\s+to|open|launch|start)\s+([a-z0-9\s._-]{2,28}?)(?:,|\s+and|\s+then)\s+(?:search|find|look\s+up)(?:\s+for)?\s+(.+)$""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val SEARCH_ON_APP_REGEX = Regex(
+            """^(?:please\s+)?(?:search|find|look\s+up)(?:\s+for)?\s+(.+?)\s+(?:on|in)\s+([a-z0-9\s._-]{2,28})$""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val BARE_SEARCH_REGEX = Regex(
+            """^(?:please\s+)?(?:search|find|look\s+up)(?:\s+for)?\s+(.+)$""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private fun cleanSearchQuery(raw: String): String =
+            raw.trim().trim('.', ',', '!', '?', '"', '\'')
+
+        private fun isPureSearchOnly(trailingText: String): Boolean {
+            return !FOLLOWUP_ACTION_VERB_REGEX.containsMatchIn(trailingText)
+        }
 
         fun parse(goal: String): TaskGoalContract {
             val text = goal.trim()
@@ -149,14 +198,46 @@ data class TaskGoalContract(
                 }
             }
 
+            // Recognize "go to zepto and search for chocolate" / "search chocolate on zepto" / "search for X"
+            APP_THEN_SEARCH_REGEX.find(text)?.let { match ->
+                val app = match.groupValues[1].trim()
+                val queryPart = cleanSearchQuery(match.groupValues[2])
+                if (queryPart.isNotBlank() && isPureSearchOnly(queryPart)) {
+                    return TaskGoalContract(
+                        kind = TaskIntentKind.SEARCH_IN_APP,
+                        destinationLabel = app,
+                        itemQuery = queryPart,
+                        isSearchOnlyGoal = true,
+                    )
+                }
+            }
+
+            SEARCH_ON_APP_REGEX.find(text)?.let { match ->
+                val queryPart = cleanSearchQuery(match.groupValues[1])
+                val app = match.groupValues[2].trim()
+                if (queryPart.isNotBlank() && isPureSearchOnly(queryPart)) {
+                    return TaskGoalContract(
+                        kind = TaskIntentKind.SEARCH_IN_APP,
+                        destinationLabel = app,
+                        itemQuery = queryPart,
+                        isSearchOnlyGoal = true,
+                    )
+                }
+            }
+
             val navigationVerb = Regex("""^(?:please\s+)?(?:open|launch|start|visit|go to|navigate to)\b""").containsMatchIn(lower)
             if (navigationVerb && !multiIntent) {
                 val label = text.replaceFirst(Regex("""^(?:please\s+)?(?:open|launch|start|visit|go to|navigate to)\s+""", RegexOption.IGNORE_CASE), "")
                     .replace(Regex("""\s+app\.?$""", RegexOption.IGNORE_CASE), "").trim().trim('.', '!', '?')
                 return TaskGoalContract(TaskIntentKind.NAVIGATE_APP, label)
             }
-            if (Regex("""^(?:please\s+)?(?:search|find|look up)\b""").containsMatchIn(lower)) {
-                return TaskGoalContract(TaskIntentKind.SEARCH_IN_APP, itemQuery = text.replaceFirst(Regex("""^(?:please\s+)?(?:search|find|look up)\s+(?:for\s+)?""", RegexOption.IGNORE_CASE), "").trim())
+            BARE_SEARCH_REGEX.find(text)?.let { match ->
+                val queryPart = cleanSearchQuery(match.groupValues[1])
+                return TaskGoalContract(
+                    kind = TaskIntentKind.SEARCH_IN_APP,
+                    itemQuery = queryPart,
+                    isSearchOnlyGoal = isPureSearchOnly(queryPart),
+                )
             }
             return TaskGoalContract(TaskIntentKind.GENERAL)
         }

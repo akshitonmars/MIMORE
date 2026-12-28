@@ -4,6 +4,7 @@ import com.mimore.app.data.prefs.BackendConfigSource
 import com.mimore.app.debug.TraceRecorder
 import com.mimore.app.debug.VisualTraceStep
 import com.mimore.app.deeplink.DeepLinkRegistry
+import com.mimore.app.overlay.AppLabelResolver
 import com.mimore.app.reflex.DialogReflex
 import com.mimore.app.reflex.OtpHelper
 import com.mimore.app.reflex.PackageInstallWaiter
@@ -80,6 +81,7 @@ class AgentOrchestrator @Inject constructor(
     private val packageInstallWaiter: PackageInstallWaiter? = null,
     private val otpHelper: OtpHelper? = null,
     private val localSecretVault: LocalSecretVault? = null,
+    private val appLabelResolver: AppLabelResolver? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val learningScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -101,6 +103,12 @@ class AgentOrchestrator @Inject constructor(
 
     @Volatile
     private var lastDeviceObserveAtMs: Long = 0L
+
+    @Volatile
+    private var isPausedByUser: Boolean = false
+
+    @Volatile
+    private var pendingSteerHint: String? = null
 
     @Volatile
     var lastInterruptedContext: TemporaryTaskContext? = null
@@ -153,9 +161,28 @@ class AgentOrchestrator @Inject constructor(
     }
 
     fun killSwitch() {
+        isPausedByUser = false
+        pendingSteerHint = null
         activeJob?.cancel()
         activeJob = null
         updateState(AgentRuntimeState.Cancelled("Kill switch activated"))
+    }
+
+    fun pauseTask() {
+        if (activeJob?.isActive == true) {
+            isPausedByUser = true
+        }
+    }
+
+    fun resumePausedTask() {
+        isPausedByUser = false
+    }
+
+    fun steerTask(instruction: String) {
+        val clean = instruction.trim()
+        if (clean.isEmpty()) return
+        pendingSteerHint = clean
+        isPausedByUser = false
     }
 
     fun dismissResult() {
@@ -463,6 +490,21 @@ class AgentOrchestrator @Inject constructor(
 
             for (step in 1..maxSteps) {
                 if (!currentCoroutineContext().isActive) break
+                while (isPausedByUser && currentCoroutineContext().isActive) {
+                    delay(120L)
+                }
+                if (!currentCoroutineContext().isActive) break
+                pendingSteerHint?.let { hint ->
+                    pendingSteerHint = null
+                    lastActionSummary = "USER STEERING INSTRUCTION: $hint"
+                    tracker.recordExternalNavigation(
+                        step = step,
+                        actionSignature = "user_steer",
+                        targetPackageOrUrl = "",
+                        succeeded = true,
+                        detail = "USER STEERING INSTRUCTION (prioritize immediately): $hint",
+                    )
+                }
                 lastStepExecuted = step
 
                 // 1. OBSERVE LIVE SCREEN (always fresh so nodeIds & bounds never go stale after app animations/loads)
@@ -601,6 +643,22 @@ class AgentOrchestrator @Inject constructor(
                 }
 
                 val activeAppLabel = shortAppLabel(screen.packageName)
+
+                // Pure search-only goal completion (Log #3157 fix): finish cleanly once matching search results show.
+                if (goalContract.isSearchOnlySatisfied(screen, alreadyTypedSearch)) {
+                    val summary = "Searched for \"${goalContract.itemQuery}\" in $activeAppLabel."
+                    lastInterruptedContext = null
+                    updateState(AgentRuntimeState.Completed(taskId, goal, summary, summary))
+                    taskLogSink.recordStep(
+                        taskId, step, screen.packageName, "Results ready",
+                        "Search-only goal satisfied on nav=search_results",
+                        "search_done", summary, "SearchGuard-Local",
+                    )
+                    taskLogSink.finishTask(taskId, "COMPLETED", summary)
+                    lastProviderUsed = "SearchGuard-Local"
+                    emitTelemetryOnce("COMPLETED")
+                    return
+                }
 
                 // Universal install-in-progress detection (Pending…, Downloading, Installing, %, or Cancel + disabled Open/Uninstall).
                 // Never scroll away from an active download/install screen on an app store page.
@@ -1096,19 +1154,24 @@ class AgentOrchestrator @Inject constructor(
                     .containsMatchIn(goal)
                 if (!isSelfAppTask &&
                     screen.packageName == "com.mimore.app" &&
-                    (decision.actionType == AgentActionType.TAP || decision.actionType == AgentActionType.TYPE)
+                    decision.actionType != AgentActionType.OPEN_APP &&
+                    decision.actionType != AgentActionType.DEEP_LINK &&
+                    decision.actionType != AgentActionType.DONE &&
+                    decision.actionType != AgentActionType.ASK_USER &&
+                    decision.actionType != AgentActionType.HOME
                 ) {
                     val launchPkg = tempContext.targetPackage
                     decision = if (!launchPkg.isNullOrBlank()) {
                         AgentDecision(
-                            shortLabel = "Opened ${shortAppLabel(launchPkg)}",
+                            shortLabel = "Opening ${shortAppLabel(launchPkg)}",
                             thought = "Leave Mimore and launch target app directly",
                             action = "open_app",
+                            appName = shortAppLabel(launchPkg),
                             text = launchPkg,
                         )
                     } else {
                         AgentDecision(
-                            shortLabel = "Left Mimore",
+                            shortLabel = "Going Home",
                             thought = "Avoid interacting with Mimore's own interface during task",
                             action = "home",
                         )
@@ -1258,13 +1321,25 @@ class AgentOrchestrator @Inject constructor(
                     preScreen = screen,
                     isCartTask = goalContract.isCartTask,
                 )
+                val targetAppName = if (decision.actionType == AgentActionType.OPEN_APP) {
+                    val raw = (decision.appName ?: decision.text).orEmpty().trim()
+                    if (raw.contains('.')) shortAppLabel(raw) else raw.ifBlank { activeAppLabel }
+                } else {
+                    activeAppLabel
+                }
+                val humanStepTitle = AppLabelResolver.formatStepTitle(
+                    actionType = decision.actionType.name,
+                    appLabel = targetAppName,
+                    targetText = targetNode?.text?.takeIf { it.isNotBlank() } ?: targetNode?.desc,
+                    queryText = if (decision.actionType == AgentActionType.TYPE) decision.text else null,
+                )
                 updateState(
                     AgentRuntimeState.Running(
                         taskId = taskId,
                         goal = goal,
                         step = step,
                         maxSteps = maxSteps,
-                        statusLabel = "${decision.actionType.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }} in $activeAppLabel",
+                        statusLabel = humanStepTitle,
                         lastThought = expectation.description.ifBlank { decision.thought },
                         activeProvider = providerUsed,
                         currentApp = activeAppLabel,
@@ -1715,6 +1790,23 @@ class AgentOrchestrator @Inject constructor(
                         if (stepSettleMs > 0L) {
                             waitForNonEmptyScreen(maxWaitMs = SPLASH_POLL_MAX_MS, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
                         }
+                        // Foreground recovery guard (Log #3157): verify launch actually left com.mimore.app.
+                        if (currentPackage == "com.mimore.app" && !target.equals("com.mimore.app", ignoreCase = true)) {
+                            var fgState = perceptionGateway.captureScreen()
+                            var fgPkg = (fgState as? PerceptionState.Ready)?.screen?.packageName.orEmpty()
+                            if (fgPkg == "com.mimore.app") {
+                                delay(250L)
+                                val retryOutcome = tier0Gateway.launchApp(target)
+                                if (retryOutcome.success && stepSettleMs > 0L) {
+                                    waitForNonEmptyScreen(maxWaitMs = 1800L, pollIntervalMs = SPLASH_POLL_INTERVAL_MS)
+                                }
+                                fgState = perceptionGateway.captureScreen()
+                                fgPkg = (fgState as? PerceptionState.Ready)?.screen?.packageName.orEmpty()
+                            }
+                            if (fgPkg == "com.mimore.app") {
+                                return ExecutionOutcome(false, "App launch did not leave Mimore (foreground still com.mimore.app)")
+                            }
+                        }
                         ExecutionOutcome(true, outcome.detail)
                     } else {
                         ExecutionOutcome(false, "App '$target' is not installed")
@@ -1834,16 +1926,8 @@ class AgentOrchestrator @Inject constructor(
     }
 
     private fun shortAppLabel(packageName: String): String {
-        if (packageName.isBlank()) return "phone"
-        return when {
-            packageName.contains("zomato", ignoreCase = true) -> "Zomato"
-            packageName.contains("whatsapp", ignoreCase = true) -> "WhatsApp"
-            packageName.contains("swiggy", ignoreCase = true) -> "Swiggy"
-            packageName.contains("chrome", ignoreCase = true) -> "Chrome"
-            else -> packageName.substringAfterLast('.')
-                .replaceFirstChar { it.uppercase() }
-                .take(14)
-        }
+        if (packageName.isBlank()) return "Phone"
+        return appLabelResolver?.resolve(packageName) ?: AppLabelResolver.fallbackHumanLabel(packageName)
     }
 
     private data class PendingStepVerification(

@@ -99,6 +99,42 @@ class ExecutionStateTrackerTest {
     }
 
     @Test
+    fun `detects 2-step ping-pong cycle and blocks repeat of tried action`() {
+        val tracker = ExecutionStateTracker()
+        val screenA = screen(fingerprint = "fp-a", hash = "hash-a")
+        val screenB = screen(fingerprint = "fp-b", hash = "hash-b")
+        val tap1 = AgentDecision(thought = "Tap item", action = "tap", nodeId = 1)
+        val goBack = AgentDecision(thought = "Back", action = "back")
+
+        tracker.onScreenObserved(screenA)
+        tracker.recordOutcome(1, screenA, tap1, succeeded = true, "Opened detail")
+        tracker.onScreenObserved(screenB)
+        tracker.recordOutcome(2, screenB, goBack, succeeded = true, "Went back")
+        tracker.onScreenObserved(screenA)
+
+        val eval = tracker.evaluateProposedAction(screenA, tap1)
+        assertTrue(eval is LoopDecision.ForceRecovery)
+        assertTrue(tracker.loopGuardTriggerCount >= 1)
+        assertEquals(AgentActionType.SCROLL, (eval as LoopDecision.ForceRecovery).fallbackAction?.actionType)
+    }
+
+    @Test
+    fun `formats app labels cleanly and detects search-only goals`() {
+        assertEquals("Zepto", com.mimore.app.overlay.AppLabelResolver.fallbackHumanLabel("com.zeptoconsumerapp"))
+        assertEquals("Home", com.mimore.app.overlay.AppLabelResolver.fallbackHumanLabel("com.android.systemui"))
+        assertEquals("Zepto", com.mimore.app.overlay.AppLabelResolver.sanitizeLabelText("Zeptoconsumera"))
+
+        val searchOnly = com.mimore.app.intelligence.planning.TaskGoalContract.parse("go to zepto and search for chocolate")
+        assertEquals(com.mimore.app.intelligence.planning.TaskIntentKind.SEARCH_IN_APP, searchOnly.kind)
+        assertTrue(searchOnly.isSearchOnlyGoal)
+        assertEquals("chocolate", searchOnly.itemQuery)
+
+        val cartGoal = com.mimore.app.intelligence.planning.TaskGoalContract.parse("go to zepto and add chocolate to cart")
+        assertEquals(com.mimore.app.intelligence.planning.TaskIntentKind.ACQUIRE_ITEMS_TO_CART, cartGoal.kind)
+        assertFalse(cartGoal.isSearchOnlyGoal)
+    }
+
+    @Test
     fun `resets stall counter when screen structural fingerprint changes`() {
         val tracker = ExecutionStateTracker()
         val scr1 = screen(fingerprint = "fp-1", hash = "h-1")

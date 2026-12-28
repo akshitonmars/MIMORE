@@ -20,6 +20,8 @@ class LoopDetectionEngine {
     private val recentHashes = ArrayDeque<String>()
     private val actionsTriedPerHash = HashMap<String, MutableSet<String>>()
     private val forcedRecoveryTargetsByHash = HashMap<String, MutableSet<String>>()
+    var pingPongLoopCount: Int = 0
+        private set
 
     fun recordObservedScreen(screen: PrunedScreen) {
         recentHashes.addLast(screen.screenHash)
@@ -158,19 +160,40 @@ class LoopDetectionEngine {
             }
         }
 
-        // 2. A -> B -> A screen oscillation detection
+        // 2. 2-step ping-pong cycle guard (A -> B -> A repeating an already-tried action on A)
+        val n = recentHashes.size
+        val isImmediatePingPong = n >= 3 &&
+            recentHashes[n - 1] == screen.screenHash &&
+            recentHashes[n - 3] == screen.screenHash &&
+            recentHashes[n - 2] != screen.screenHash
         val hashOccurrences = recentHashes.count { it == screen.screenHash }
         val triedHere = actionsTriedPerHash[screen.screenHash].orEmpty()
-        if (hashOccurrences >= OSCILLATION_THRESHOLD && actionSignature in triedHere) {
-            return if (hashOccurrences >= MAX_OSCILLATION_STOP) {
-                LoopDecision.GracefulStop("Stopped gracefully: navigation oscillated across repeated screens.")
+
+        if ((isImmediatePingPong || hashOccurrences >= OSCILLATION_THRESHOLD) && actionSignature in triedHere) {
+            pingPongLoopCount++
+            if (hashOccurrences >= MAX_OSCILLATION_STOP) {
+                return LoopDecision.GracefulStop("Stopped gracefully: navigation oscillated across repeated screens.")
+            }
+            val alt = when {
+                act != AgentActionType.SCROLL && "scroll:down" !in triedHere && screen.nodes.any { it.scrollable } ->
+                    AgentDecision(
+                        shortLabel = "Scrolled to break loop",
+                        thought = "Ping-pong cycle detected; scrolling instead of repeating $actionSignature",
+                        action = "scroll",
+                        direction = "down",
+                    )
+                act != AgentActionType.BACK && "back" !in triedHere ->
+                    AgentDecision(
+                        shortLabel = "Navigated back",
+                        thought = "Ping-pong cycle detected; backing out instead of repeating $actionSignature",
+                        action = "back",
+                    )
+                else -> null
+            }
+            return if (alt != null) {
+                LoopDecision.ForceRecovery("2-step ping-pong cycle blocked repeat of $actionSignature", alt)
             } else {
-                val alt = if (act != AgentActionType.SCROLL && screen.nodes.any { it.scrollable }) {
-                    AgentDecision(shortLabel = "Scrolled to break loop", thought = "Oscillation detected; scrolling instead", action = "scroll", direction = "down")
-                } else {
-                    AgentDecision(shortLabel = "Navigated back", thought = "Oscillation detected; backing out", action = "back")
-                }
-                LoopDecision.ForceRecovery("Screen oscillation detected for $actionSignature", alt)
+                LoopDecision.GracefulStop("Stopped gracefully: 2-step cycle exhausted untried actions on this screen.")
             }
         }
 

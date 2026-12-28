@@ -18,7 +18,7 @@ import kotlin.math.roundToInt
 
 /**
  * Coordinates smart bottom-to-top tap-collision avoidance so Mimore's bottom-anchored
- * floating HUD pill never blocks composers, checkout buttons, or bottom nav bars.
+ * Living Capsule never blocks composers, checkout buttons, or bottom nav bars.
  */
 @Singleton
 class HudCollisionController @Inject constructor(
@@ -41,7 +41,7 @@ class HudCollisionController @Inject constructor(
     val isDodgedToTop: StateFlow<Boolean> = _isDodgedToTop.asStateFlow()
 
     private val bufferPx: Int
-        get() = (24f * context.resources.displayMetrics.density).roundToInt()
+        get() = (BUFFER_DP * context.resources.displayMetrics.density).roundToInt()
 
     fun setDodgeCallbacks(
         dodgeToTop: () -> Unit,
@@ -66,10 +66,12 @@ class HudCollisionController @Inject constructor(
 
     fun getCurrentHudBounds(): Rect = Rect(currentBounds)
 
+    fun getHudScreenRect(): Rect = Rect(currentBounds)
+
     /**
-     * Checks whether [targetBounds] intersects the HUD bounds (expanded by a 24dp safety buffer).
-     * If intersecting while at bottom, repositions HUD to top, waits 160ms to settle, and
-     * schedules a debounced 1800ms return to bottom so rapid bottom taps never flicker.
+     * Checks whether [targetBounds] intersects the HUD's real screen rect (expanded by 20dp).
+     * If intersecting while anchored at bottom, moves the collapsed pill to top, waits 150ms,
+     * and schedules a debounced 2000ms return to bottom so rapid bottom taps never flicker.
      */
     suspend fun ensureClearForTarget(targetBounds: Rect?) {
         if (targetBounds == null || targetBounds.isEmpty) return
@@ -91,14 +93,10 @@ class HudCollisionController @Inject constructor(
             }
             scheduleDebouncedReturn()
         } else if (_isDodgedToTop.value) {
-            // Keep debounced timer refreshed while target moves away from bottom zone.
             scheduleDebouncedReturn()
         }
     }
 
-    /**
-     * Forces immediate return to bottom anchor (e.g., on task completion or manual expand).
-     */
     fun returnToBottomNow() {
         returnTimerJob?.cancel()
         returnTimerJob = null
@@ -120,7 +118,8 @@ class HudCollisionController @Inject constructor(
     }
 
     companion object {
-        const val SETTLE_DELAY_MS = 160L
-        const val RETURN_IDLE_MS = 1800L
+        const val BUFFER_DP = 20f
+        const val SETTLE_DELAY_MS = 150L
+        const val RETURN_IDLE_MS = 2000L
     }
 }

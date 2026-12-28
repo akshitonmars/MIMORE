@@ -26,11 +26,26 @@ data class HudQuickChip(
 )
 
 @Immutable
+data class HudStepEntry(
+    val stepNumber: Int,
+    val label: String,
+    val appLabel: String = "",
+    val isCurrent: Boolean = false,
+)
+
+@Immutable
 data class HudLiveOverlayData(
     val hudState: MimoreHudState = MimoreHudState.HIDDEN,
     val orbMode: HudOrbMode = HudOrbMode.IDLE,
     val tickerText: String = "Working…",
     val tickerKey: String = "",
+    val currentStep: Int = 0,
+    val maxSteps: Int = 15,
+    val taskStartedAtMs: Long = 0L,
+    val isPaused: Boolean = false,
+    val goalText: String = "",
+    val currentAppLabel: String = "",
+    val stepTimeline: List<HudStepEntry> = emptyList(),
     val stepHistory: List<String> = emptyList(),
     val transcript: String = "",
     val micAmplitude: Float = 0.08f,
