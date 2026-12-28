@@ -81,6 +81,7 @@ class AccessibilityBridge @Inject constructor(
 
     fun onForegroundPackageChanged(packageName: String, signals: List<String> = emptyList()) {
         _activePackage.value = packageName
+        floatingHudManager?.updateForegroundPackage(packageName)
         val check = hardBlockGuard.evaluate(
             packageName = packageName,
             screenSignals = signals,

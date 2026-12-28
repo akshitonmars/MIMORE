@@ -1,9 +1,11 @@
 package com.mimore.app.perception
 
+import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import com.mimore.app.brain.UiActionGateway
 import com.mimore.app.data.prefs.BackendConfigSource
+import com.mimore.app.overlay.HudCollisionController
 import com.mimore.app.security.LocalSecretVault
 import kotlinx.coroutines.delay
 import javax.inject.Inject
@@ -26,6 +28,7 @@ class ActionExecutor @Inject constructor(
     private val hardBlockGuard: HardBlockGuard,
     private val configSource: BackendConfigSource,
     private val localSecretVault: LocalSecretVault? = null,
+    private val hudCollisionController: HudCollisionController? = null,
 ) : UiActionGateway {
     @Volatile
     var lastTapNormalizedXY: Pair<Float, Float>? = null
@@ -47,6 +50,8 @@ class ActionExecutor @Inject constructor(
 
         // Virtual OCR nodes bypass live AccessibilityNodeInfo lookup and tap center via gesture.
         if (preTarget?.isVirtualOcr == true && preTarget.bounds.isValidArea) {
+            val targetRect = preTarget.bounds.toAndroidRect()
+            hudCollisionController?.ensureClearForTarget(targetRect)
             val cx = preTarget.bounds.centerX.toFloat()
             val cy = preTarget.bounds.centerY.toFloat()
             lastTapNormalizedXY = (cx / screenW.coerceAtLeast(1)) to (cy / screenH.coerceAtLeast(1))
@@ -87,6 +92,11 @@ class ActionExecutor @Inject constructor(
         if (target != null && target.bounds.isValidArea) {
             lastTapNormalizedXY = (target.bounds.centerX.toFloat() / screenW.coerceAtLeast(1)) to
                 (target.bounds.centerY.toFloat() / screenH.coerceAtLeast(1))
+            hudCollisionController?.ensureClearForTarget(target.bounds.toAndroidRect())
+        } else if (liveNode != null) {
+            val liveRect = Rect()
+            liveNode.getBoundsInScreen(liveRect)
+            hudCollisionController?.ensureClearForTarget(liveRect)
         }
 
         // Click Fallback Cascade:
@@ -173,6 +183,9 @@ class ActionExecutor @Inject constructor(
         val (width, height) = accessibilityBridge.getScreenDimensions()
         val x = (xPct.coerceIn(0.02f, 0.98f) * width)
         val y = (yPct.coerceIn(0.02f, 0.98f) * height)
+        hudCollisionController?.ensureClearForTarget(
+            Rect((x - 16f).toInt(), (y - 16f).toInt(), (x + 16f).toInt(), (y + 16f).toInt()),
+        )
         lastTapNormalizedXY = xPct.coerceIn(0.02f, 0.98f) to yPct.coerceIn(0.02f, 0.98f)
         val tapped = accessibilityBridge.dispatchTapGesture(x, y, durationMs = 70L)
         return if (tapped) {
@@ -196,6 +209,10 @@ class ActionExecutor @Inject constructor(
 
         val targetNode = accessibilityBridge.getLiveNode(resolvedId)
             ?: return ActionResult.Failed("Input target #$resolvedId is no longer on the observed screen")
+
+        val inputRect = Rect()
+        targetNode.getBoundsInScreen(inputRect)
+        hudCollisionController?.ensureClearForTarget(inputRect)
 
         // A real editable descendant is acceptable only when it belongs to the selected target.
         // Otherwise open the selected search/container control and require a focused input.
@@ -297,6 +314,9 @@ class ActionExecutor @Inject constructor(
         checkBlocked()?.let { return it }
         val editableNode = accessibilityBridge.findFirstFocusedEditableNode()
             ?: return ActionResult.Failed("No focused or visible editable field found for type#null")
+        val focusedRect = Rect()
+        editableNode.getBoundsInScreen(focusedRect)
+        hudCollisionController?.ensureClearForTarget(focusedRect)
         if (!editableNode.isVisibleToUser || !editableNode.isEnabled || !editableNode.isEditable) {
             return ActionResult.Failed("Focused input target is not an enabled editable field")
         }
@@ -370,6 +390,9 @@ class ActionExecutor @Inject constructor(
             ScrollDirection.DOWN -> (height * 0.75f) to (height * 0.28f)
             ScrollDirection.UP -> (height * 0.28f) to (height * 0.75f)
         }
+        hudCollisionController?.ensureClearForTarget(
+            Rect((x - 24f).toInt(), (startY - 24f).toInt(), (x + 24f).toInt(), (startY + 24f).toInt()),
+        )
         val swiped = accessibilityBridge.dispatchSwipeGesture(x, startY, x, endY, durationMs = SCROLL_SWIPE_DURATION_MS)
         return if (swiped) {
             ActionResult.Success("Swiped $direction")
@@ -437,6 +460,8 @@ class ActionExecutor @Inject constructor(
             )
         }
     }
+
+    private fun NodeBounds.toAndroidRect(): Rect = Rect(left, top, right, bottom)
 
     private fun checkBlocked(): ActionResult.Blocked? {
         val pkg = accessibilityBridge.activePackage.value
