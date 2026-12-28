@@ -19,6 +19,17 @@ import com.mimore.app.data.auth.AvatarImageCache
 import com.mimore.app.data.auth.NeonAuthClient
 import com.mimore.app.data.auth.SessionManager
 import com.mimore.app.data.auth.UserSession
+import com.mimore.app.context.ContextCommandMatcher
+import com.mimore.app.context.ContextIntentRoute
+import com.mimore.app.context.ContextLaunchRequest
+import com.mimore.app.context.ContextOverlaySnapshot
+import com.mimore.app.context.ContextProfileRecord
+import com.mimore.app.context.ContextRepository
+import com.mimore.app.context.ContextStatusSnapshot
+import com.mimore.app.context.ContextTone
+import com.mimore.app.context.MimoreContextEngine
+import com.mimore.app.context.TextingStyleProfile
+import com.mimore.app.data.db.ContextSandboxMessageEntity
 import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.db.LibraryItemEntity
 import com.mimore.app.data.db.MemoryCategory
@@ -149,6 +160,8 @@ class MimoreMainViewModel @Inject constructor(
     private val webClient: MimoreWebClient,
     val internalBrowserAgent: InternalBrowserAgent,
     private val taskLogSink: RoomTaskLogSink,
+    private val contextRepository: ContextRepository,
+    private val contextEngine: MimoreContextEngine,
 ) : ViewModel() {
 
     val sessionState: StateFlow<AuthState> = sessionManager.authState
@@ -251,12 +264,27 @@ class MimoreMainViewModel @Inject constructor(
 
     val browserState: StateFlow<BrowserSheetState> = internalBrowserAgent.state
 
+    val contextStatus: StateFlow<ContextStatusSnapshot> = contextRepository.status
+    val contextEnabled: StateFlow<Boolean> = contextRepository.contextEnabled
+    val contextLoading: StateFlow<Boolean> = contextRepository.loading
+    val contextSandboxLoading: StateFlow<Boolean> = contextRepository.sandboxLoading
+    val contextError: StateFlow<String?> = contextRepository.lastError
+    val contextEngineState: StateFlow<ContextOverlaySnapshot> = contextEngine.state
+    val contextProfiles: StateFlow<List<ContextProfileRecord>> = contextRepository.profilesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val contextSandboxMessages: StateFlow<List<ContextSandboxMessageEntity>> = contextRepository.sandboxMessagesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _pendingContextRoute = MutableStateFlow<ContextIntentRoute?>(null)
+    val pendingContextRoute: StateFlow<ContextIntentRoute?> = _pendingContextRoute.asStateFlow()
+
     init {
         sessionManager.registerClearStateHook {
             _goalInput.value = ""
             _usageLimitNotice.value = null
             _liveWebAnswer.value = null
             _liveWebLoading.value = false
+            _pendingContextRoute.value = null
             internalBrowserAgent.closeSheet()
             internalBrowserAgent.clearSessionCookies()
             lastGoalSubmitKey = ""
@@ -280,7 +308,11 @@ class MimoreMainViewModel @Inject constructor(
                     return@collectLatest
                 }
                 usageManager.onActiveAccountChanged(uid)
+                contextRepository.onActiveAccountChanged(uid)
                 val userScope = sessionManager.userScope
+                userScope.launch {
+                    contextRepository.refreshStatus()
+                }
                 userScope.launch {
                     if (vipRuleDao.count(uid) == 0) {
                         vipRuleDao.insert(
@@ -379,6 +411,13 @@ class MimoreMainViewModel @Inject constructor(
         // Clear input field immediately on submit so the composer resets cleanly;
         // the submitted query remains visible in the result card header and Recent list.
         _goalInput.value = ""
+
+        // Route natural Mimore Context commands ("handle Rohan's chat on WhatsApp", "reply to Mom live", "open Mimore Context")
+        // directly into the Context flow instead of OS_AGENT.
+        ContextCommandMatcher.match(goal)?.let { ctxRoute ->
+            _pendingContextRoute.value = ctxRoute
+            return
+        }
 
         // Three-lane intent router: LIVE_INFO and INTERNAL_BROWSER bypass AccessibilityService completely.
         val route = LocalIntentRouter.classify(goal)
@@ -707,6 +746,7 @@ class MimoreMainViewModel @Inject constructor(
                 onSuccess = {
                     taskLogDao.clearAll(deletedUid)
                     libraryDao.clearAll(deletedUid)
+                    contextRepository.clearAllForDeletedAccount(deletedUid)
                     vipRuleDao.getAllEnabled(deletedUid).forEach { vipRuleDao.deleteById(deletedUid, it.id) }
                     _authUiState.value = AuthUiState(infoMessage = "Account deleted.")
                     onDone()
@@ -1111,6 +1151,79 @@ class MimoreMainViewModel @Inject constructor(
             runCatching { macroCache.clearAll() }
             onDone(if (count > 0) "Cleared $count cached shortcut${if (count == 1) "" else "s"}." else "No cached shortcuts to clear.")
         }
+    }
+
+    fun consumePendingContextRoute() {
+        _pendingContextRoute.value = null
+    }
+
+    fun refreshContextStatus() {
+        sessionManager.userScope.launch {
+            contextRepository.refreshStatus()
+        }
+    }
+
+    fun toggleContextEnabled(enabled: Boolean) {
+        contextRepository.setContextEnabled(enabled)
+    }
+
+    fun clearContextError() {
+        contextRepository.clearError()
+    }
+
+    fun calibrateContext(
+        sampleReplies: List<String> = emptyList(),
+        pastedSamples: List<String> = emptyList(),
+        refinement: String? = null,
+        profileName: String? = null,
+        profileId: String? = null,
+        relationshipTone: String = "friend",
+        existingProfile: TextingStyleProfile? = null,
+        onSuccess: () -> Unit = {},
+    ) {
+        sessionManager.userScope.launch {
+            val res = contextRepository.calibrateOrRefine(
+                sampleReplies = sampleReplies,
+                pastedSamples = pastedSamples,
+                refinement = refinement,
+                profileName = profileName,
+                profileId = profileId,
+                relationshipTone = relationshipTone,
+                existingProfile = existingProfile,
+            )
+            if (res.isSuccess) {
+                viewModelScope.launch(Dispatchers.Main.immediate) { onSuccess() }
+            }
+        }
+    }
+
+    fun deleteContextProfile(profileId: String) {
+        sessionManager.userScope.launch {
+            contextRepository.deleteRelationshipProfile(profileId)
+        }
+    }
+
+    fun sendContextSandbox(incomingText: String) {
+        sessionManager.userScope.launch {
+            contextRepository.sendSandboxIncoming(
+                incomingText = incomingText,
+                tone = ContextTone.FRIEND,
+            )
+        }
+    }
+
+    fun clearContextSandbox() {
+        sessionManager.userScope.launch {
+            contextRepository.clearSandbox()
+        }
+    }
+
+    fun startContextEngine(request: ContextLaunchRequest) {
+        contextEngine.start(request)
+    }
+
+    fun stopContextEngine() {
+        contextEngine.stop()
     }
 
     companion object {

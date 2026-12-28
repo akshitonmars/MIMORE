@@ -54,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mimore.app.brain.AgentRuntimeState
+import com.mimore.app.context.MimoreContextTileService
 import com.mimore.app.data.auth.AuthState
 import com.mimore.app.tier0.NotificationHelper
 import com.mimore.app.updates.MimoreInstallResult
@@ -70,6 +71,9 @@ import com.mimore.app.ui.screens.ActionsHistoryDrawer
 import com.mimore.app.ui.screens.AppOnboardingScreen
 import com.mimore.app.ui.screens.AuthScreen
 import com.mimore.app.ui.screens.CommandScreen
+import com.mimore.app.ui.screens.ContextCalibrationScreen
+import com.mimore.app.ui.screens.ContextLaunchSheet
+import com.mimore.app.ui.screens.ContextStudioScreen
 import com.mimore.app.ui.screens.LibraryScreen
 import com.mimore.app.ui.screens.LibrarySection
 import com.mimore.app.ui.screens.PrivacyScreen
@@ -96,17 +100,21 @@ private enum class MimoreSubpage {
     AUTH,
     VOICE_SETTINGS,
     VOICE_ONBOARDING,
+    CONTEXT_STUDIO,
+    CONTEXT_CALIBRATION,
 }
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private val pendingOAuthCallback = MutableStateFlow<Uri?>(null)
+    private val pendingTileContextLaunch = MutableStateFlow(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         captureOAuthCallback(intent)
+        captureContextTileLaunch(intent)
         enableEdgeToEdge()
 
         setContent {
@@ -135,6 +143,16 @@ class MainActivity : ComponentActivity() {
                 val liveWebAnswer by viewModel.liveWebAnswer.collectAsStateWithLifecycle()
                 val liveWebLoading by viewModel.liveWebLoading.collectAsStateWithLifecycle()
                 val browserState by viewModel.browserState.collectAsStateWithLifecycle()
+                val contextStatus by viewModel.contextStatus.collectAsStateWithLifecycle()
+                val contextEnabled by viewModel.contextEnabled.collectAsStateWithLifecycle()
+                val contextProfiles by viewModel.contextProfiles.collectAsStateWithLifecycle()
+                val contextSandboxMessages by viewModel.contextSandboxMessages.collectAsStateWithLifecycle()
+                val contextLoading by viewModel.contextLoading.collectAsStateWithLifecycle()
+                val contextSandboxLoading by viewModel.contextSandboxLoading.collectAsStateWithLifecycle()
+                val contextError by viewModel.contextError.collectAsStateWithLifecycle()
+                val contextEngineState by viewModel.contextEngineState.collectAsStateWithLifecycle()
+                val pendingContextRoute by viewModel.pendingContextRoute.collectAsStateWithLifecycle()
+                val tileContextTrigger by pendingTileContextLaunch.collectAsStateWithLifecycle()
                 val authState by viewModel.authUiState.collectAsStateWithLifecycle()
                 val isSessionSignedIn = sessionState is AuthState.SignedIn
                 val voiceEnrollment by viewModel.voiceEnrollment.collectAsStateWithLifecycle()
@@ -155,6 +173,12 @@ class MainActivity : ComponentActivity() {
                 var updateCheckAt by remember { mutableStateOf(0L) }
                 var installingUpdate by remember { mutableStateOf(false) }
                 var updateInstallMessage by remember { mutableStateOf<String?>(null) }
+                var showContextLaunchSheet by remember { mutableStateOf(false) }
+                var contextLaunchContactHint by remember { mutableStateOf<String?>(null) }
+                var contextLaunchGoal by remember { mutableStateOf("") }
+                var contextLaunchUseOpenChat by remember { mutableStateOf(false) }
+                var calibrationProfileName by remember { mutableStateOf<String?>(null) }
+                var calibrationTone by remember { mutableStateOf("friend") }
 
                 fun pushSubpage(page: MimoreSubpage) {
                     if (subpageStack.lastOrNull() != page) {
@@ -168,13 +192,51 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Unified routing rule across Sidebar, Handle chat chip, natural command routing & QS tile:
+                // - If Texting DNA profile does not exist yet (or Context disabled), open Studio.
+                // - Once set up, open the compact Context Launch Sheet.
+                fun openContextEntry(
+                    contactHint: String? = null,
+                    goal: String = "",
+                    fromTile: Boolean = false,
+                ) {
+                    sidebarOpen = false
+                    viewModel.refreshContextStatus()
+                    if (!contextEnabled || contextProfiles.isEmpty()) {
+                        pushSubpage(MimoreSubpage.CONTEXT_STUDIO)
+                    } else {
+                        contextLaunchContactHint = contactHint
+                        contextLaunchGoal = goal
+                        contextLaunchUseOpenChat = fromTile || contactHint.isNullOrBlank()
+                        showContextLaunchSheet = true
+                    }
+                }
+
                 // Clear navigation back-stack and close sidebar atomically whenever session signs out.
                 LaunchedEffect(sessionState) {
                     if (sessionState is AuthState.SignedOut) {
                         subpageStack.clear()
                         selectedTaskDetail = null
+                        showContextLaunchSheet = false
                         activeTab = MimoreTab.COMMANDS
                         sidebarOpen = false
+                    }
+                }
+
+                LaunchedEffect(pendingContextRoute) {
+                    val route = pendingContextRoute ?: return@LaunchedEffect
+                    viewModel.consumePendingContextRoute()
+                    openContextEntry(
+                        contactHint = route.contactHint,
+                        goal = route.suggestedGoal,
+                        fromTile = route.contactHint.isNullOrBlank(),
+                    )
+                }
+
+                LaunchedEffect(tileContextTrigger, isSessionSignedIn) {
+                    if (tileContextTrigger && isSessionSignedIn) {
+                        pendingTileContextLaunch.value = false
+                        openContextEntry(fromTile = true)
                     }
                 }
 
@@ -333,6 +395,29 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                if (showContextLaunchSheet) {
+                    ContextLaunchSheet(
+                        status = contextStatus,
+                        profiles = contextProfiles,
+                        initialContactHint = contextLaunchContactHint,
+                        initialGoal = contextLaunchGoal,
+                        defaultUseOpenChat = contextLaunchUseOpenChat,
+                        onStart = { req ->
+                            showContextLaunchSheet = false
+                            viewModel.startContextEngine(req)
+                            // Minimize Mimore so user sees WhatsApp cleanly when launched from chat/tile.
+                            if (req.useOpenChat) {
+                                moveTaskToBack(true)
+                            }
+                        },
+                        onEditDna = {
+                            showContextLaunchSheet = false
+                            pushSubpage(MimoreSubpage.CONTEXT_STUDIO)
+                        },
+                        onDismiss = { showContextLaunchSheet = false },
+                    )
+                }
+
                 val density = LocalDensity.current
                 val imeBottomPx = WindowInsets.ime.getBottom(density)
                 val navBottomPx = WindowInsets.navigationBars.getBottom(density)
@@ -354,6 +439,10 @@ class MainActivity : ComponentActivity() {
                             ActionsHistoryDrawer(
                                 sessions = taskSessions,
                                 preferences = preferences,
+                                sidebarOpen = sidebarOpen,
+                                isContextReady = contextEnabled && contextProfiles.isNotEmpty(),
+                                isContextActive = contextEngineState.isActive,
+                                onOpenContext = { openContextEntry() },
                                 onNewCommand = { prompt ->
                                     sidebarOpen = false
                                     activeTab = MimoreTab.COMMANDS
@@ -442,6 +531,7 @@ class MainActivity : ComponentActivity() {
                                             onDismissProBanner = viewModel::dismissProBanner,
                                             onDismissUsageLimit = viewModel::dismissUsageLimitNotice,
                                             onOpenVoiceAssist = viewModel::openAssistSheet,
+                                            onOpenContext = { openContextEntry() },
                                             bottomOverlayDp = effectiveBottomDp,
                                         )
                                         MimoreTab.LIBRARY -> LibraryScreen(
@@ -597,6 +687,16 @@ class MainActivity : ComponentActivity() {
                                     activeTab = MimoreTab.PRIVACY
                                 },
                                 onOpenVoiceSettings = { pushSubpage(MimoreSubpage.VOICE_SETTINGS) },
+                                onOpenContextStudio = {
+                                    viewModel.refreshContextStatus()
+                                    pushSubpage(MimoreSubpage.CONTEXT_STUDIO)
+                                },
+                                contextBadgeText = when {
+                                    contextEngineState.isActive -> "Active"
+                                    contextProfiles.isNotEmpty() && contextEnabled -> "Ready"
+                                    !contextEnabled -> "Off"
+                                    else -> "Setup"
+                                },
                                 onOpenNotificationListener = viewModel::openNotificationListenerSettings,
                                 onOpenMemory = {
                                     subpageStack.clear()
@@ -687,6 +787,55 @@ class MainActivity : ComponentActivity() {
                                     popSubpage()
                                 },
                             )
+                            MimoreSubpage.CONTEXT_STUDIO -> ContextStudioScreen(
+                                contextEnabled = contextEnabled,
+                                status = contextStatus,
+                                profiles = contextProfiles,
+                                sandboxMessages = contextSandboxMessages,
+                                loading = contextLoading,
+                                sandboxLoading = contextSandboxLoading,
+                                errorMessage = contextError,
+                                onToggleEnabled = viewModel::toggleContextEnabled,
+                                onStartCalibration = { name, tone ->
+                                    calibrationProfileName = name
+                                    calibrationTone = tone
+                                    viewModel.clearContextError()
+                                    pushSubpage(MimoreSubpage.CONTEXT_CALIBRATION)
+                                },
+                                onRefine = { refinement, existing ->
+                                    viewModel.calibrateContext(
+                                        refinement = refinement,
+                                        existingProfile = existing,
+                                    )
+                                },
+                                onDeleteProfile = viewModel::deleteContextProfile,
+                                onSendSandbox = viewModel::sendContextSandbox,
+                                onClearSandbox = viewModel::clearContextSandbox,
+                                onOpenLaunchSheet = {
+                                    openContextEntry()
+                                },
+                                onOpenPro = {
+                                    viewModel.refreshProWaitlistStatus()
+                                    pushSubpage(MimoreSubpage.PRO)
+                                },
+                                onBack = ::popSubpage,
+                            )
+                            MimoreSubpage.CONTEXT_CALIBRATION -> ContextCalibrationScreen(
+                                loading = contextLoading,
+                                errorMessage = contextError,
+                                profileName = calibrationProfileName,
+                                relationshipTone = calibrationTone,
+                                onSubmitSamples = { replies, pasted ->
+                                    viewModel.calibrateContext(
+                                        sampleReplies = replies,
+                                        pastedSamples = pasted,
+                                        profileName = calibrationProfileName,
+                                        relationshipTone = calibrationTone,
+                                        onSuccess = ::popSubpage,
+                                    )
+                                },
+                                onBack = ::popSubpage,
+                            )
                             null -> Unit
                         }
                     }
@@ -759,12 +908,20 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureOAuthCallback(intent)
+        captureContextTileLaunch(intent)
     }
 
     private fun captureOAuthCallback(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme == "mimore" && data.host == "auth" && data.path?.startsWith("/callback") == true) {
             pendingOAuthCallback.value = data
+        }
+    }
+
+    private fun captureContextTileLaunch(intent: Intent?) {
+        if (intent?.getBooleanExtra(MimoreContextTileService.EXTRA_OPEN_CONTEXT_FROM_TILE, false) == true) {
+            intent.removeExtra(MimoreContextTileService.EXTRA_OPEN_CONTEXT_FROM_TILE)
+            pendingTileContextLaunch.value = true
         }
     }
 }

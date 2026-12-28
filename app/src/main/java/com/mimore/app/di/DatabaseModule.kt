@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.mimore.app.data.db.ContextSandboxDao
+import com.mimore.app.data.db.ContextStyleProfileDao
 import com.mimore.app.data.db.LibraryDao
 import com.mimore.app.data.db.LocalUsageEventDao
 import com.mimore.app.data.db.MacroDao
@@ -170,6 +172,45 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `context_style_profiles` (
+                    `owner_uid` TEXT NOT NULL DEFAULT 'local_guest',
+                    `profileId` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `relationshipTone` TEXT NOT NULL,
+                    `isDefault` INTEGER NOT NULL,
+                    `profileJson` TEXT NOT NULL,
+                    `samplesJson` TEXT NOT NULL,
+                    `updatedAtMs` INTEGER NOT NULL,
+                    PRIMARY KEY(`owner_uid`, `profileId`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_context_style_profiles_owner_uid_isDefault_updatedAtMs` ON `context_style_profiles` (`owner_uid`, `isDefault`, `updatedAtMs`)",
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `context_sandbox_messages` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `owner_uid` TEXT NOT NULL DEFAULT 'local_guest',
+                    `speaker` TEXT NOT NULL,
+                    `text` TEXT NOT NULL,
+                    `safetyFlag` TEXT,
+                    `reason` TEXT,
+                    `createdAtMs` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_context_sandbox_messages_owner_uid_createdAtMs` ON `context_sandbox_messages` (`owner_uid`, `createdAtMs`)",
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideMimoreDatabase(
@@ -180,7 +221,7 @@ object DatabaseModule {
             MimoreDatabase::class.java,
             "mimore_database.db",
         )
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
     }
@@ -202,4 +243,10 @@ object DatabaseModule {
 
     @Provides
     fun provideMacroDao(db: MimoreDatabase): MacroDao = db.macroDao()
+
+    @Provides
+    fun provideContextStyleProfileDao(db: MimoreDatabase): ContextStyleProfileDao = db.contextStyleProfileDao()
+
+    @Provides
+    fun provideContextSandboxDao(db: MimoreDatabase): ContextSandboxDao = db.contextSandboxDao()
 }

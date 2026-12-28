@@ -1,16 +1,39 @@
 import { verifyClientAuth } from '../_lib/auth.js';
+import {
+  handleContextCalibrate,
+  handleContextConfirmSent,
+  handleContextSandboxTurn,
+  handleContextStatus,
+  handleContextWhatsAppTurn,
+} from '../_lib/contextEngine.js';
 import { planIntentAndTier, warmSelfHostedGuiEndpoint } from '../_lib/providerRouter.js';
 import { handleIntentRoute, handleWebAnswer, handleWebStep } from '../_lib/webEngine.js';
 
 export default async function handler(req, res) {
   const route = String(req.query?._route || '').trim();
-  if (route === 'web-answer' || String(req.url || '').startsWith('/web/answer') || String(req.url || '').startsWith('/v1/web/answer')) {
+  const url = String(req.url || '');
+  if (route === 'context-status' || url.startsWith('/context/status') || url.startsWith('/v1/context/status')) {
+    return handleContextStatus(req, res);
+  }
+  if (route === 'context-calibrate' || url.startsWith('/context/calibrate') || url.startsWith('/v1/context/calibrate')) {
+    return handleContextCalibrate(req, res);
+  }
+  if (route === 'context-sandbox-turn' || url.startsWith('/context/sandbox/turn') || url.startsWith('/v1/context/sandbox/turn')) {
+    return handleContextSandboxTurn(req, res);
+  }
+  if (route === 'context-whatsapp-turn' || url.startsWith('/context/whatsapp/turn') || url.startsWith('/v1/context/whatsapp/turn')) {
+    return handleContextWhatsAppTurn(req, res);
+  }
+  if (route === 'context-confirm-sent' || url.startsWith('/context/whatsapp/confirm-sent') || url.startsWith('/v1/context/whatsapp/confirm-sent')) {
+    return handleContextConfirmSent(req, res);
+  }
+  if (route === 'web-answer' || url.startsWith('/web/answer') || url.startsWith('/v1/web/answer')) {
     return handleWebAnswer(req, res);
   }
-  if (route === 'web-step' || String(req.url || '').startsWith('/web/step') || String(req.url || '').startsWith('/v1/web/step')) {
+  if (route === 'web-step' || url.startsWith('/web/step') || url.startsWith('/v1/web/step')) {
     return handleWebStep(req, res);
   }
-  if (route === 'intent-route' || String(req.url || '').startsWith('/v1/agent/route')) {
+  if (route === 'intent-route' || url.startsWith('/v1/agent/route')) {
     return handleIntentRoute(req, res);
   }
 

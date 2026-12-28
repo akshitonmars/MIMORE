@@ -11,8 +11,10 @@ import androidx.room.RoomDatabase
         MemoryRecordEntity::class,
         LocalUsageEventEntity::class,
         MacroRecordEntity::class,
+        ContextStyleProfileEntity::class,
+        ContextSandboxMessageEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class MimoreDatabase : RoomDatabase() {
@@ -22,4 +24,6 @@ abstract class MimoreDatabase : RoomDatabase() {
     abstract fun memoryDao(): MemoryDao
     abstract fun localUsageEventDao(): LocalUsageEventDao
     abstract fun macroDao(): MacroDao
+    abstract fun contextStyleProfileDao(): ContextStyleProfileDao
+    abstract fun contextSandboxDao(): ContextSandboxDao
 }
