@@ -51,6 +51,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -68,13 +69,13 @@ import com.mimore.app.data.db.DeskThreadEntity
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.ui.components.ChevronRightIcon
 import com.mimore.app.ui.components.DeskGlobeIcon
-import com.mimore.app.ui.components.DeskIcon
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimoreDiamondGemIcon
 import com.mimore.app.ui.components.MimorePorcupineMark
 import com.mimore.app.ui.components.MimoreSearchIcon
 import com.mimore.app.ui.components.MimoreSlidersIcon
 import com.mimore.app.ui.components.MimoreSpacing
+import com.mimore.app.ui.components.NorthEastArrowIcon
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.theme.NewsreaderFontFamily
@@ -364,100 +365,42 @@ fun ActionsHistoryDrawer(
 
             Spacer(Modifier.height(14.dp))
 
-            // Elevated Desk Workspace Card
-            val deskCardInteraction = remember { MutableInteractionSource() }
-            Box(modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin)) {
-                Surface(
-                    color = p.elevatedSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (deskRunning) p.accent.copy(alpha = 0.45f)
-                        else p.accent.copy(alpha = if (p.isDark) 0.22f else 0.20f),
-                    ),
-                    shadowElevation = 0.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .springyPressScale(deskCardInteraction, pressedScale = 0.975f)
-                        .clickable(
-                            interactionSource = deskCardInteraction,
-                            indication = null,
-                        ) {
-                            searchExpanded = false
-                            searchQuery = ""
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
-                            onOpenDesk()
-                        },
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 13.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(11.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(p.accentSubtle),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            DeskGlobeIcon(
-                                tint = p.primaryText,
-                                accentTint = p.accent,
-                                size = 19.dp,
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = "Desk",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = p.primaryText,
-                                    maxLines = 1,
-                                )
-                                if (deskRunning) {
-                                    Surface(
-                                        color = p.accent.copy(alpha = 0.16f),
-                                        shape = CircleShape,
-                                    ) {
-                                        Text(
-                                            text = "LIVE",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                letterSpacing = 0.4.sp,
-                                            ),
-                                            color = p.accent,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                        )
-                                    }
-                                }
-                            }
-                            Text(
-                                text = "Live browser & deep research",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = p.secondaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        ChevronRightIcon(tint = p.mutedText, size = 13.dp)
+            // Full-width flat Desk bar with only a globe icon and no extra details
+            HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        searchExpanded = false
+                        searchQuery = ""
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        onOpenDesk()
                     }
-                }
+                    .padding(horizontal = MimoreSpacing.screenMargin + 2.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DeskGlobeIcon(
+                    tint = p.secondaryText,
+                    accentTint = p.accent,
+                    size = 19.dp,
+                )
+                Text(
+                    text = "Desk",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = p.primaryText,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                NorthEastArrowIcon(tint = p.mutedText, size = 13.dp)
             }
+            HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
 
             Spacer(Modifier.height(16.dp))
 
-            // History header with live count pill + quiet clear action
+            // History header: "History" on left, plain numeric count on right (no Clear button, no pill)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -465,158 +408,164 @@ fun ActionsHistoryDrawer(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
+                Text(
+                    text = "History",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = p.secondaryText,
+                )
+                if (filtered.isNotEmpty()) {
                     Text(
-                        text = "History",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = p.secondaryText,
-                    )
-                    if (filtered.isNotEmpty()) {
-                        Surface(
-                            color = p.secondaryBackground,
-                            shape = CircleShape,
-                        ) {
-                            Text(
-                                text = filtered.size.toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = p.mutedText,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-                if (searchQuery.isBlank() && filtered.isNotEmpty()) {
-                    Text(
-                        text = "Clear",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        text = filtered.size.toString(),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = p.mutedText,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onClearHistory)
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
                     )
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
 
-            // Scrollable unified history (Command runs + Desk threads)
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = MimoreSpacing.screenMargin),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (filtered.isEmpty() && searchQuery.isBlank()) {
-                    item(key = "empty-state") {
-                        Column(
-                            modifier = Modifier.padding(start = 2.dp, end = 8.dp, top = 16.dp, bottom = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "A fresh start.",
-                                fontFamily = NewsreaderFontFamily,
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
-                                color = p.primaryText,
-                            )
-                            Text(
-                                text = "Try one of these commands to get going.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = p.mutedText,
-                            )
-                        }
-                    }
-                    items(drawerStarterPrompts, key = { "starter-$it" }) { prompt ->
-                        DrawerSuggestionRow(
-                            prompt = prompt,
-                            onClick = { onNewCommand(prompt) },
-                        )
-                    }
-                } else if (filtered.isEmpty()) {
-                    item(key = "no-results") {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 20.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "No matching history",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = p.primaryText,
-                            )
-                            Text(
-                                text = "Try a different keyword or clear the search.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = p.mutedText,
-                            )
-                        }
-                    }
-                } else {
-                    drawerSectionOrder.forEach { section ->
-                        val sectionItems = groupedHistory[section].orEmpty()
-                        if (sectionItems.isNotEmpty()) {
-                            item(key = "section-$section") {
+            // History list scrolls behind bottom Pro/Settings dock with a smooth bottom vignette (no hard bg band!)
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        top = 2.dp,
+                        bottom = 146.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (filtered.isEmpty() && searchQuery.isBlank()) {
+                        item(key = "empty-state") {
+                            Column(
+                                modifier = Modifier.padding(
+                                    start = MimoreSpacing.screenMargin + 2.dp,
+                                    end = MimoreSpacing.screenMargin + 8.dp,
+                                    top = 16.dp,
+                                    bottom = 10.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Text(
-                                    text = section,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.3.sp,
-                                    ),
+                                    text = "A fresh start.",
+                                    fontFamily = NewsreaderFontFamily,
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = p.primaryText,
+                                )
+                                Text(
+                                    text = "Try one of these commands to get going.",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = p.mutedText,
-                                    modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
                                 )
                             }
-                            items(sectionItems, key = { it.stableKey }) { item ->
-                                when (item) {
-                                    is SidebarHistoryItem.Command -> DrawerTaskRow(
-                                        session = item.session,
-                                        onClick = { onOpenTask(item.session) },
+                        }
+                        items(drawerStarterPrompts, key = { "starter-$it" }) { prompt ->
+                            Box(modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin)) {
+                                DrawerSuggestionRow(
+                                    prompt = prompt,
+                                    onClick = { onNewCommand(prompt) },
+                                )
+                            }
+                        }
+                    } else if (filtered.isEmpty()) {
+                        item(key = "no-results") {
+                            Column(
+                                modifier = Modifier.padding(
+                                    horizontal = MimoreSpacing.screenMargin + 4.dp,
+                                    vertical = 20.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "No matching history",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = p.primaryText,
+                                )
+                                Text(
+                                    text = "Try a different keyword or clear the search.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = p.mutedText,
+                                )
+                            }
+                        }
+                    } else {
+                        drawerSectionOrder.forEach { section ->
+                            val sectionItems = groupedHistory[section].orEmpty()
+                            if (sectionItems.isNotEmpty()) {
+                                item(key = "section-$section") {
+                                    Text(
+                                        text = section,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = 0.3.sp,
+                                        ),
+                                        color = p.mutedText,
+                                        modifier = Modifier.padding(
+                                            start = MimoreSpacing.screenMargin + 2.dp,
+                                            top = 10.dp,
+                                            bottom = 2.dp,
+                                        ),
                                     )
-                                    is SidebarHistoryItem.Desk -> DrawerDeskThreadRow(
-                                        thread = item.thread,
-                                        onClick = {
-                                            searchExpanded = false
-                                            searchQuery = ""
-                                            focusManager.clearFocus(force = true)
-                                            keyboardController?.hide()
-                                            onOpenDeskThread(item.thread.id)
-                                        },
-                                    )
+                                }
+                                items(sectionItems, key = { it.stableKey }) { item ->
+                                    when (item) {
+                                        is SidebarHistoryItem.Command -> DrawerTaskRow(
+                                            session = item.session,
+                                            onClick = { onOpenTask(item.session) },
+                                        )
+                                        is SidebarHistoryItem.Desk -> DrawerDeskThreadRow(
+                                            thread = item.thread,
+                                            onClick = {
+                                                searchExpanded = false
+                                                searchQuery = ""
+                                                focusManager.clearFocus(force = true)
+                                                keyboardController?.hide()
+                                                onOpenDeskThread(item.thread.id)
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            Spacer(Modifier.height(10.dp))
-
-            // Pro Upgrade Banner & Settings Dock (profile accessible from top bar & Settings)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = MimoreSpacing.screenMargin),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)
-                Surface(
-                    color = p.successSubtle,
-                    shape = RoundedCornerShape(16.dp),
+                // Bottom linear vignette scrim fading scrolled history items smoothly behind Pro & Settings
+                Box(
                     modifier = Modifier
+                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .springyPressScale(proInteraction, pressedScale = 0.975f)
-                        .clickable(
-                            interactionSource = proInteraction,
-                            indication = null,
-                            onClick = onOpenPro,
+                        .height(168.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to Color.Transparent,
+                                0.36f to p.background.copy(alpha = 0.72f),
+                                0.68f to p.background.copy(alpha = 0.94f),
+                                1.00f to p.background,
+                            ),
                         ),
+                )
+
+                // Floating Pro Upgrade & Settings dock (zero opaque container bg behind it — sits over vignette!)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = MimoreSpacing.screenMargin)
+                        .padding(bottom = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .clip(RoundedCornerShape(16.dp))
+                            .springyPressScale(proInteraction, pressedScale = 0.975f)
+                            .clickable(
+                                interactionSource = proInteraction,
+                                indication = null,
+                                onClick = onOpenPro,
+                            )
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -665,35 +614,35 @@ fun ActionsHistoryDrawer(
                             }
                         }
                     }
-                }
 
-                Surface(
-                    color = p.surface,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .springyPressScale(settingsInteraction, pressedScale = 0.975f)
-                        .clickable(
-                            interactionSource = settingsInteraction,
-                            indication = null,
-                            onClick = onOpenSettings,
-                        ),
-                ) {
-                    Row(
+                    Surface(
+                        color = p.surface,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .springyPressScale(settingsInteraction, pressedScale = 0.975f)
+                            .clickable(
+                                interactionSource = settingsInteraction,
+                                indication = null,
+                                onClick = onOpenSettings,
+                            ),
                     ) {
-                        MimoreSlidersIcon(tint = p.secondaryText, size = 18.dp)
-                        Text(
-                            text = "Settings",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = p.primaryText,
-                            modifier = Modifier.weight(1f),
-                        )
-                        ChevronRightIcon(tint = p.mutedText, size = 13.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            MimoreSlidersIcon(tint = p.secondaryText, size = 18.dp)
+                            Text(
+                                text = "Settings",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = p.primaryText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            ChevronRightIcon(tint = p.mutedText, size = 13.dp)
+                        }
                     }
                 }
             }
@@ -823,6 +772,24 @@ private fun DrawerSuggestionRow(
     }
 }
 
+private fun formatRelativeTimeAgo(timestampMs: Long): String {
+    val diffMs = (System.currentTimeMillis() - timestampMs).coerceAtLeast(0L)
+    val mins = diffMs / 60_000L
+    val hours = diffMs / 3_600_000L
+    val days = diffMs / 86_400_000L
+    return when {
+        mins < 1L -> "Just now"
+        mins < 60L -> "${mins}m ago"
+        hours < 24L -> "${hours}h ago"
+        days == 1L -> "1 day ago"
+        days < 30L -> "$days days ago"
+        else -> {
+            val months = (days / 30L).coerceAtLeast(1L)
+            if (months == 1L) "1 mo ago" else "$months mo ago"
+        }
+    }
+}
+
 @Composable
 private fun DrawerTaskRow(
     session: TaskSessionUi,
@@ -830,50 +797,40 @@ private fun DrawerTaskRow(
 ) {
     val p = MimoreTheme.palette
     val interaction = remember { MutableInteractionSource() }
-    val timeText = remember(session.startedAtMs) {
-        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(session.startedAtMs))
-    }
+    val relTime = remember(session.startedAtMs) { formatRelativeTimeAgo(session.startedAtMs) }
 
-    Surface(
-        color = p.elevatedSurface.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(14.dp),
-        shadowElevation = 0.dp,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .springyPressScale(interaction, pressedScale = 0.98f)
+            .springyPressScale(interaction, pressedScale = 0.985f)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
-            ),
+            )
+            .padding(horizontal = MimoreSpacing.screenMargin + 2.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = session.goal,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = p.primaryText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val stepCount = session.steps.size
-                Text(
-                    text = "$timeText · ${if (stepCount == 1) "1 step" else "$stepCount steps"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = p.mutedText,
-                )
-            }
-            ChevronRightIcon(tint = p.mutedText.copy(alpha = 0.55f), size = 12.dp)
+            Text(
+                text = session.goal,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = p.primaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = relTime,
+                style = MaterialTheme.typography.labelSmall,
+                color = p.mutedText,
+                maxLines = 1,
+            )
         }
+        NorthEastArrowIcon(tint = p.mutedText.copy(alpha = 0.65f), size = 13.dp)
     }
 }
 
@@ -884,113 +841,39 @@ private fun DrawerDeskThreadRow(
 ) {
     val p = MimoreTheme.palette
     val interaction = remember { MutableInteractionSource() }
-    val timeText = remember(thread.updatedAt) {
-        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(thread.updatedAt))
-    }
-    val isDeep = thread.lastMode.equals("deep", ignoreCase = true)
+    val relTime = remember(thread.updatedAt) { formatRelativeTimeAgo(thread.updatedAt) }
 
-    Surface(
-        color = p.elevatedSurface.copy(alpha = if (p.isDark) 0.52f else 0.72f),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.6.dp, p.accent.copy(alpha = 0.14f)),
-        shadowElevation = 0.dp,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .springyPressScale(interaction, pressedScale = 0.98f)
+            .springyPressScale(interaction, pressedScale = 0.985f)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
-            ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(androidx.compose.foundation.layout.IntrinsicSize.Min),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Subtle warm left accent bar distinguishing Desk threads from OS automation
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 10.dp)
-                    .size(width = 2.5.dp, height = 30.dp)
-                    .clip(RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp))
-                    .background(p.accent.copy(alpha = 0.85f)),
             )
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 10.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(p.accent.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    DeskGlobeIcon(tint = p.primaryText, accentTint = p.accent, size = 16.dp)
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = thread.title.ifBlank { "Desk chat" },
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = p.primaryText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Surface(
-                            color = p.accent.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(4.dp),
-                        ) {
-                            Text(
-                                text = "DESK",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 0.3.sp,
-                                ),
-                                color = p.accent,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                        if (isDeep) {
-                            Text(
-                                text = "Deep ·",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = p.secondaryText,
-                            )
-                        }
-                        val meta = if (thread.totalSourcesCount > 0) {
-                            "${thread.totalSourcesCount} pages · $timeText"
-                        } else if (thread.stepCount > 0) {
-                            "${thread.stepCount} steps · $timeText"
-                        } else {
-                            timeText
-                        }
-                        Text(
-                            text = meta,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = p.mutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                ChevronRightIcon(tint = p.mutedText.copy(alpha = 0.6f), size = 12.dp)
-            }
+            .padding(horizontal = MimoreSpacing.screenMargin + 2.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = thread.title.ifBlank { "Desk chat" },
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = p.primaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Desk · $relTime",
+                style = MaterialTheme.typography.labelSmall,
+                color = p.mutedText,
+                maxLines = 1,
+            )
         }
+        NorthEastArrowIcon(tint = p.mutedText.copy(alpha = 0.65f), size = 13.dp)
     }
 }

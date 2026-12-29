@@ -130,22 +130,17 @@ fun DeskTaskModeSheet(
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(
-                                    if (isSelected) p.accent.copy(alpha = 0.18f)
-                                    else p.secondaryBackground,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (mode == DeskTaskMode.QUICK) {
-                                DeskBoltIcon(
-                                    tint = if (isSelected) p.accent else p.secondaryText,
-                                    size = 17.dp,
-                                )
-                            } else {
+                        if (mode == DeskTaskMode.DEEP) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(
+                                        if (isSelected) p.accent.copy(alpha = 0.18f)
+                                        else p.secondaryBackground,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 DeskGlobeIcon(
                                     tint = if (isSelected) p.primaryText else p.secondaryText,
                                     accentTint = p.accent,

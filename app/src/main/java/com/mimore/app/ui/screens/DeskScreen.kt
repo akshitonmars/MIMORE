@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
@@ -24,6 +26,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,9 +60,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -77,15 +80,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
@@ -96,9 +100,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.mimore.app.data.db.DeskMessageEntity
 import com.mimore.app.desk.DeskLiveFrame
 import com.mimore.app.desk.DeskSourceLink
@@ -109,16 +114,12 @@ import com.mimore.app.desk.DeskVisitedTab
 import com.mimore.app.ui.components.ArrowUpwardIcon
 import com.mimore.app.ui.components.DeskActivityCard
 import com.mimore.app.ui.components.DeskArrowDownIcon
-import com.mimore.app.ui.components.DeskBoltIcon
 import com.mimore.app.ui.components.DeskCheckIcon
 import com.mimore.app.ui.components.DeskChevronDownIcon
 import com.mimore.app.ui.components.DeskCopyIcon
 import com.mimore.app.ui.components.DeskEditIcon
 import com.mimore.app.ui.components.DeskFullscreenImageViewer
 import com.mimore.app.ui.components.DeskGlobeIcon
-import com.mimore.app.ui.components.DeskIcon
-import com.mimore.app.ui.components.DeskLinkIcon
-import com.mimore.app.ui.components.DeskPasteUrlDialog
 import com.mimore.app.ui.components.DeskRefreshIcon
 import com.mimore.app.ui.components.DeskRichMarkdown
 import com.mimore.app.ui.components.DeskShareIcon
@@ -143,6 +144,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private data class DeskAttachedImage(
+    val id: Long,
+    val uri: Uri,
+    val name: String,
+    val isLoading: Boolean = true,
+    val bitmap: Bitmap? = null,
+)
 
 private val DESK_STARTERS = listOf(
     "Compare small local LLMs",
@@ -190,13 +199,12 @@ fun DeskScreen(
 
     var input by remember { mutableStateOf("") }
     var isComposerFocused by remember { mutableStateOf(false) }
-    var quickMenuExpanded by remember { mutableStateOf(false) }
     var editingMessageId by remember { mutableStateOf<Long?>(null) }
-    var attachedImageName by remember { mutableStateOf<String?>(null) }
+    var attachedImages by remember { mutableStateOf<List<DeskAttachedImage>>(emptyList()) }
+    var nextImageId by remember { mutableLongStateOf(1L) }
 
     var showTabsSheet by remember { mutableStateOf(false) }
     var showModeSheet by remember { mutableStateOf(false) }
-    var showPasteUrlDialog by remember { mutableStateOf(false) }
     var activeSourcesSheet by remember { mutableStateOf<List<DeskSourceLink>?>(null) }
     var fullscreenFrame by remember { mutableStateOf<DeskLiveFrame?>(null) }
 
@@ -254,9 +262,25 @@ fun DeskScreen(
         contract = ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->
         if (uri != null) {
-            attachedImageName = resolveDisplayName(context, uri) ?: "Screenshot attached"
+            val id = nextImageId++
+            val name = resolveDisplayName(context, uri) ?: "Image"
+            attachedImages = attachedImages + DeskAttachedImage(
+                id = id,
+                uri = uri,
+                name = name,
+                isLoading = true,
+                bitmap = null,
+            )
+            scope.launch {
+                val bmp = withContext(Dispatchers.IO) { decodeUriThumbnail(context, uri, maxDim = 320) }
+                attachedImages = attachedImages.map { item ->
+                    if (item.id == id) item.copy(isLoading = false, bitmap = bmp) else item
+                }
+            }
         }
     }
+
+    val isExpanded = isComposerFocused || input.isNotBlank() || attachedImages.isNotEmpty()
 
     val showScrollToBottom by remember {
         derivedStateOf { messages.isNotEmpty() && listState.canScrollForward }
@@ -273,15 +297,17 @@ fun DeskScreen(
 
     fun submitPrompt(rawText: String, seedUrl: String? = null) {
         val cleaned = rawText.trim()
-        if (cleaned.isEmpty() && seedUrl.isNullOrBlank()) return
+        if (cleaned.isEmpty() && seedUrl.isNullOrBlank() && attachedImages.isEmpty()) return
         val editId = editingMessageId
         editingMessageId = null
-        val displayText = if (attachedImageName != null && cleaned.isNotEmpty()) {
-            "$cleaned\n[Attached: $attachedImageName]"
-        } else {
-            cleaned.ifBlank { "Open and summarize ${DeskUrlHelper.extractDomain(seedUrl.orEmpty())}" }
-        }
-        attachedImageName = null
+        val imageSuffix = if (attachedImages.isNotEmpty()) {
+            "\n" + attachedImages.joinToString("\n") { "[Attached: ${it.name}]" }
+        } else ""
+        val displayText = (cleaned.ifBlank {
+            if (attachedImages.isNotEmpty()) "Analyze attached image"
+            else "Open and summarize ${DeskUrlHelper.extractDomain(seedUrl.orEmpty())}"
+        }) + imageSuffix
+        attachedImages = emptyList()
         input = ""
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
@@ -315,12 +341,6 @@ fun DeskScreen(
             onDismiss = { activeSourcesSheet = null },
         )
     }
-    if (showPasteUrlDialog) {
-        DeskPasteUrlDialog(
-            onInspect = { url -> submitPrompt("Open and summarize $url", url) },
-            onDismiss = { showPasteUrlDialog = false },
-        )
-    }
     fullscreenFrame?.let { frame ->
         DeskFullscreenImageViewer(
             frame = frame,
@@ -351,12 +371,12 @@ fun DeskScreen(
                     DottedGlobeCanvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(460.dp)
+                            .height(440.dp)
                             .align(Alignment.TopCenter)
-                            .offset(y = 24.dp),
+                            .offset(y = 56.dp),
                         backgroundFadeColor = p.background,
-                        radiusFraction = 0.56f,
-                        centerYFraction = 0.46f,
+                        radiusFraction = 0.44f,
+                        centerYFraction = 0.48f,
                     )
 
                     Column(
@@ -364,7 +384,7 @@ fun DeskScreen(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .padding(horizontal = MimoreSpacing.screenMargin)
-                            .padding(bottom = 18.dp),
+                            .padding(bottom = 24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -378,34 +398,41 @@ fun DeskScreen(
                             color = p.primaryText,
                             textAlign = TextAlign.Center,
                         )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        // Hide extra starter pills smoothly the first time input becomes active
+                        AnimatedVisibility(
+                            visible = !isExpanded,
+                            enter = fadeIn(tween(200)),
+                            exit = fadeOut(tween(150)),
                         ) {
-                            DESK_STARTERS.forEach { starter ->
-                                val chipInteraction = remember { MutableInteractionSource() }
-                                Surface(
-                                    color = p.elevatedSurface.copy(alpha = if (p.isDark) 0.86f else 0.94f),
-                                    shape = CircleShape,
-                                    border = BorderStroke(0.75.dp, p.border),
-                                    modifier = Modifier
-                                        .springyPressScale(chipInteraction, pressedScale = 0.94f)
-                                        .clickable(
-                                            interactionSource = chipInteraction,
-                                            indication = null,
-                                        ) { submitPrompt(starter) },
-                                ) {
-                                    Text(
-                                        text = starter,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        ),
-                                        color = p.secondaryText,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                                    )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                DESK_STARTERS.forEach { starter ->
+                                    val chipInteraction = remember { MutableInteractionSource() }
+                                    Surface(
+                                        color = p.elevatedSurface.copy(alpha = if (p.isDark) 0.86f else 0.94f),
+                                        shape = CircleShape,
+                                        border = BorderStroke(0.75.dp, p.border),
+                                        modifier = Modifier
+                                            .springyPressScale(chipInteraction, pressedScale = 0.94f)
+                                            .clickable(
+                                                interactionSource = chipInteraction,
+                                                indication = null,
+                                            ) { submitPrompt(starter) },
+                                    ) {
+                                        Text(
+                                            text = starter,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            color = p.secondaryText,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -462,21 +489,44 @@ fun DeskScreen(
                 }
             }
 
-            // Strong Top Navbar Vignette Scrim (0..116dp: 0-48% 96%, 48-75% 72%, 75-100% 0%)
+            // Strong Top Navbar Vignette Scrim (smooth linear falloff to 0% matching p.background)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(116.dp)
+                    .height(112.dp)
                     .background(
                         Brush.verticalGradient(
-                            0.00f to p.background.copy(alpha = 0.96f),
-                            0.48f to p.background.copy(alpha = 0.96f),
-                            0.75f to p.background.copy(alpha = 0.72f),
+                            0.00f to p.background,
+                            0.45f to p.background.copy(alpha = 0.90f),
+                            0.78f to p.background.copy(alpha = 0.45f),
                             1.00f to Color.Transparent,
                         ),
                     ),
             )
+
+            // Bottom linear vignette above composer when input becomes active or thread scrolls
+            val bottomVignetteAlpha by animateFloatAsState(
+                targetValue = if (isExpanded || messages.isNotEmpty()) 1f else 0f,
+                animationSpec = tween(220),
+                label = "desk_bottom_vignette",
+            )
+            if (bottomVignetteAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .graphicsLayer { alpha = bottomVignetteAlpha }
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to Color.Transparent,
+                                0.55f to p.background.copy(alpha = 0.72f),
+                                1.00f to p.background,
+                            ),
+                        ),
+                )
+            }
 
             // Minimal Top Bar: [←]   Desk   [+] (n)
             Box(
@@ -538,7 +588,7 @@ fun DeskScreen(
                                 indication = ripple(bounded = true),
                                 onClick = {
                                     editingMessageId = null
-                                    attachedImageName = null
+                                    attachedImages = emptyList()
                                     lastAutoScrolledUserMsgId = -1L
                                     onNewChat()
                                 },
@@ -546,7 +596,7 @@ fun DeskScreen(
                             .semantics { contentDescription = "New Desk chat" },
                         contentAlignment = Alignment.Center,
                     ) {
-                        MimorePlusIcon(tint = p.primaryText, size = 17.dp)
+                        DeskEditIcon(tint = p.primaryText, size = 17.dp)
                     }
 
                     Box(
@@ -615,7 +665,6 @@ fun DeskScreen(
         }
 
         // Exact CommandScreen morphing Layout composer with bubbly spring physics & clean shadow!
-        val isExpanded = isComposerFocused || input.isNotBlank() || attachedImageName != null
         val expandProgress by animateFloatAsState(
             targetValue = if (isExpanded) 1f else 0f,
             animationSpec = spring(
@@ -624,26 +673,8 @@ fun DeskScreen(
             ),
             label = "desk_composer_morph",
         )
-        val plusRotation by animateFloatAsState(
-            targetValue = if (quickMenuExpanded) 45f else 0f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium,
-            ),
-            label = "desk_composer_plus_rotation",
-        )
-        val plusBg by animateColorAsState(
-            targetValue = if (quickMenuExpanded) p.accentSubtle else p.secondaryBackground,
-            animationSpec = tween(160),
-            label = "desk_composer_plus_bg",
-        )
-        val plusTint by animateColorAsState(
-            targetValue = if (quickMenuExpanded) p.accent else p.secondaryText,
-            animationSpec = tween(160),
-            label = "desk_composer_plus_tint",
-        )
 
-        val canSubmit = isTurnRunning || input.isNotBlank()
+        val canSubmit = isTurnRunning || input.isNotBlank() || attachedImages.isNotEmpty()
         val sendBg by animateColorAsState(
             targetValue = when {
                 isTurnRunning -> p.danger
@@ -674,74 +705,99 @@ fun DeskScreen(
                 .imePadding()
                 .padding(horizontal = MimoreSpacing.screenMargin)
                 .padding(top = 6.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Optional edit / attachment context pill above composer
-            AnimatedVisibility(visible = editingMessageId != null || attachedImageName != null) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            // Optional edit indicator pill
+            AnimatedVisibility(visible = editingMessageId != null) {
+                Surface(
+                    color = p.accentSubtle,
+                    shape = CircleShape,
+                    border = BorderStroke(0.7.dp, p.accent.copy(alpha = 0.35f)),
                 ) {
-                    if (editingMessageId != null) {
-                        Surface(
-                            color = p.accentSubtle,
-                            shape = CircleShape,
-                            border = BorderStroke(0.7.dp, p.accent.copy(alpha = 0.35f)),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        DeskEditIcon(tint = p.accent, size = 12.dp)
+                        Text(
+                            text = "Editing message",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = p.accent,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    editingMessageId = null
+                                    input = ""
+                                },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                DeskEditIcon(tint = p.accent, size = 12.dp)
-                                Text(
-                                    text = "Editing message",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = p.accent,
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            editingMessageId = null
-                                            input = ""
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    MimoreCloseIcon(tint = p.accent, size = 9.dp)
-                                }
-                            }
+                            MimoreCloseIcon(tint = p.accent, size = 9.dp)
                         }
                     }
-                    attachedImageName?.let { name ->
-                        Surface(
-                            color = p.surface,
-                            shape = CircleShape,
-                            border = BorderStroke(0.7.dp, p.hairline),
+                }
+            }
+
+            // Attached image previews with loading spinner & rounded thumbnails
+            AnimatedVisibility(visible = attachedImages.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    attachedImages.forEach { img ->
+                        Box(
+                            modifier = Modifier
+                                .size(62.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(p.surface)
+                                .border(0.8.dp, p.border, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = p.secondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 180.dp),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .clickable { attachedImageName = null },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    MimoreCloseIcon(tint = p.mutedText, size = 9.dp)
+                            when {
+                                img.isLoading -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = p.accent,
+                                    )
                                 }
+                                img.bitmap != null -> {
+                                    Image(
+                                        bitmap = img.bitmap.asImageBitmap(),
+                                        contentDescription = img.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                else -> {
+                                    Text(
+                                        text = img.name.take(8),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        color = p.mutedText,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(4.dp),
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xCC161513))
+                                    .clickable {
+                                        attachedImages = attachedImages.filterNot { it.id == img.id }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                MimoreCloseIcon(tint = Color(0xFFF2EFE9), size = 9.dp)
                             }
                         }
                     }
@@ -802,153 +858,22 @@ fun DeskScreen(
                             )
                         }
 
-                        // Slot 1: + button with rotating bubbly spring & CommandScreen-matched DropdownMenu
-                        Box {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(plusBg)
-                                    .springyPressScale(addInteraction, pressedScale = 0.90f)
-                                    .clickable(
-                                        interactionSource = addInteraction,
-                                        indication = null,
-                                        onClick = { quickMenuExpanded = true },
-                                    )
-                                    .semantics { contentDescription = "Desk actions" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(modifier = Modifier.rotate(plusRotation)) {
-                                    MimorePlusIcon(tint = plusTint, size = 15.dp)
-                                }
-                            }
-
-                            DropdownMenu(
-                                expanded = quickMenuExpanded,
-                                onDismissRequest = { quickMenuExpanded = false },
-                                offset = DpOffset(0.dp, (-8).dp),
-                                shape = RoundedCornerShape(18.dp),
-                                containerColor = p.elevatedSurface,
-                                border = BorderStroke(0.8.dp, p.hairline),
-                                shadowElevation = 0.dp,
-                                tonalElevation = 0.dp,
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .width(248.dp)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    val isDeep = selectedTaskMode == DeskTaskMode.DEEP
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (isDeep) p.accentSubtle.copy(alpha = 0.45f) else Color.Transparent)
-                                            .clickable {
-                                                quickMenuExpanded = false
-                                                onSelectTaskMode(if (isDeep) DeskTaskMode.QUICK else DeskTaskMode.DEEP)
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background(if (isDeep) p.accentSubtle else p.surface),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            if (isDeep) DeskGlobeIcon(tint = p.primaryText, accentTint = p.accent, size = 15.dp)
-                                            else DeskBoltIcon(tint = p.accent, size = 15.dp)
-                                        }
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                            Text(
-                                                text = "Deep Research",
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = p.primaryText,
-                                            )
-                                            Text(
-                                                text = if (isDeep) "40–80+ pages · 2–3 min" else "Quick sweep · 20–30 sec",
-                                                fontSize = 11.5.sp,
-                                                color = p.secondaryText,
-                                            )
-                                        }
-                                        Text(
-                                            text = if (isDeep) "On" else "Off",
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (isDeep) p.accent else p.mutedText,
-                                        )
-                                    }
-
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
-                                        thickness = 0.6.dp,
-                                        color = p.hairline,
-                                    )
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                quickMenuExpanded = false
-                                                showPasteUrlDialog = true
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background(p.surface),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            DeskLinkIcon(tint = p.secondaryText, size = 15.dp)
-                                        }
-                                        Text(
-                                            text = "Paste URL to inspect",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = p.primaryText,
-                                        )
-                                    }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                quickMenuExpanded = false
-                                                imagePicker.launch("image/*")
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background(p.surface),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            DeskIcon(tint = p.secondaryText, size = 15.dp)
-                                        }
-                                        Text(
-                                            text = "Attach image",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = p.primaryText,
-                                        )
-                                    }
-                                }
-                            }
+                        // Slot 1: + button directly picks images only (no menu)
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(p.secondaryBackground)
+                                .springyPressScale(addInteraction, pressedScale = 0.90f)
+                                .clickable(
+                                    interactionSource = addInteraction,
+                                    indication = null,
+                                    onClick = { imagePicker.launch("image/*") },
+                                )
+                                .semantics { contentDescription = "Add image" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MimorePlusIcon(tint = p.secondaryText, size = 15.dp)
                         }
 
                         // Slot 2: mic + send controls with bouncy press scales & smooth Crossfade
@@ -1006,7 +931,7 @@ fun DeskScreen(
                             }
                         }
 
-                        // Slot 3: cross button clears typed text, clears focus, and dismisses IME
+                        // Slot 3: cross button clears typed text, images, focus, and IME
                         Box(
                             modifier = Modifier
                                 .size(32.dp)
@@ -1025,7 +950,7 @@ fun DeskScreen(
                                     onClick = {
                                         input = ""
                                         editingMessageId = null
-                                        attachedImageName = null
+                                        attachedImages = emptyList()
                                         keyboardController?.hide()
                                         focusManager.clearFocus(force = true)
                                     },
@@ -1036,7 +961,7 @@ fun DeskScreen(
                             MimoreCloseIcon(tint = p.mutedText, size = 13.dp)
                         }
 
-                        // Slot 4: subtle Quick/Deep selector pill smoothly fading beside + when expanded
+                        // Slot 4: Mode selector pill matching exact 36dp height & 18dp corner radius of +/mic/send buttons; no icon/emoji on Quick!
                         Surface(
                             color = if (selectedTaskMode == DeskTaskMode.DEEP) p.accentSubtle else p.secondaryBackground,
                             shape = CircleShape,
@@ -1045,6 +970,7 @@ fun DeskScreen(
                                 if (selectedTaskMode == DeskTaskMode.DEEP) p.accent.copy(alpha = 0.42f) else p.hairline,
                             ),
                             modifier = Modifier
+                                .height(36.dp)
                                 .graphicsLayer {
                                     alpha = expandProgress
                                     val s = 0.90f + 0.10f * expandProgress
@@ -1060,20 +986,18 @@ fun DeskScreen(
                                 ),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                if (selectedTaskMode == DeskTaskMode.QUICK) {
-                                    DeskBoltIcon(tint = p.accent, size = 12.dp)
-                                } else {
+                                if (selectedTaskMode == DeskTaskMode.DEEP) {
                                     DeskGlobeIcon(tint = p.primaryText, accentTint = p.accent, size = 13.dp)
                                 }
                                 Text(
                                     text = selectedTaskMode.label,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.SemiBold,
-                                        fontSize = 12.sp,
+                                        fontSize = 12.5.sp,
                                     ),
                                     color = if (selectedTaskMode == DeskTaskMode.DEEP) p.accent else p.primaryText,
                                 )
@@ -1483,7 +1407,6 @@ private fun DeskAssistantBlock(
                     ) {
                         DropdownMenuItem(
                             text = { Text("Regenerate (Quick)", color = p.primaryText) },
-                            leadingIcon = { DeskBoltIcon(tint = p.secondaryText, size = 15.dp) },
                             onClick = {
                                 regenMenuOpen = false
                                 onRegenerate(DeskTaskMode.QUICK)
@@ -1604,4 +1527,15 @@ private fun resolveDisplayName(context: Context, uri: Uri): String? = runCatchin
     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
         if (c.moveToFirst()) c.getString(0) else null
     }
+}.getOrNull()
+
+private fun decodeUriThumbnail(context: Context, uri: Uri, maxDim: Int = 320): Bitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= maxDim || bounds.outHeight / (sample * 2) >= maxDim) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
 }.getOrNull()

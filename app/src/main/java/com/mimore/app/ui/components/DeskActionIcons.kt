@@ -180,7 +180,7 @@ fun DeskArrowDownIcon(tint: Color, size: Dp = 16.dp, modifier: Modifier = Modifi
 @Composable
 fun DeskEditIcon(tint: Color, size: Dp = 16.dp, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier.size(size)) {
-        val stroke = Stroke(width = 1.45.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val stroke = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         val w = this.size.width
         val h = this.size.height
         val pen = Path().apply {
@@ -192,6 +192,13 @@ fun DeskEditIcon(tint: Color, size: Dp = 16.dp, modifier: Modifier = Modifier) {
             close()
         }
         drawPath(pen, color = tint, style = stroke)
+        drawLine(
+            color = tint.copy(alpha = 0.75f),
+            start = Offset(w * 0.59f, h * 0.23f),
+            end = Offset(w * 0.77f, h * 0.41f),
+            strokeWidth = 1.3.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
     }
 }
 
