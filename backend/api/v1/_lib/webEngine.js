@@ -506,9 +506,10 @@ export async function searchWithGeminiGrounding(
   return null;
 }
 
-async function searchWithTavily(query, env) {
+async function searchWithTavily(query, env, { maxSources = 5, timeoutMs = 8000 } = {}) {
   const apiKey = String(env.TAVILY_API_KEY || '').trim();
   if (!apiKey) return null;
+  const maxResults = Math.max(1, Math.min(10, Number(maxSources) || 5));
   try {
     const res = await fetchJsonWithTimeout(
       'https://api.tavily.com/search',
@@ -520,24 +521,28 @@ async function searchWithTavily(query, env) {
           query,
           search_depth: 'basic',
           include_answer: true,
-          max_results: 5,
+          max_results: maxResults,
         }),
       },
-      6000,
+      timeoutMs,
     );
-    if (!res.ok || !res.json) return null;
-    const sources = (res.json.results || []).slice(0, 5).map((r) => ({
+    if (!res.ok || !res.json) {
+      console.warn(`[webEngine] Tavily HTTP ${res.status}:`, (res.text || '').slice(0, 160));
+      return null;
+    }
+    const sources = (res.json.results || []).slice(0, maxResults).map((r) => ({
       title: String(r.title || safeDomain(r.url)).slice(0, 80),
       url: r.url,
       domain: safeDomain(r.url),
-      snippet: String(r.content || '').slice(0, 280),
+      snippet: String(r.content || '').slice(0, 360),
     })).filter((s) => s.url);
     return {
       provider: 'tavily',
       summary: String(res.json.answer || '').trim(),
       sources,
     };
-  } catch {
+  } catch (err) {
+    console.warn('[webEngine] Tavily err:', err?.message || err);
     return null;
   }
 }
@@ -674,10 +679,11 @@ async function searchWithWikipedia(query) {
 export async function runFastWebSearch(rawQuery, env = process.env, { maxSources = 5, concise = true, timeoutMs = 9500 } = {}) {
   const query = normalizeQueryTypos(String(rawQuery || '').trim());
   if (!query) return null;
+  // Prefer Tavily first when configured (avoids Gemini grounding 429 quota latency on every search).
   return (
-    (await searchWithGeminiGrounding(query, env, { maxSources, concise, timeoutMs })) ||
-    (await searchWithTavily(query, env)) ||
+    (await searchWithTavily(query, env, { maxSources, timeoutMs })) ||
     (await searchWithBrave(query, env)) ||
+    (await searchWithGeminiGrounding(query, env, { maxSources, concise, timeoutMs })) ||
     (await searchWithDuckDuckGoIaOnly(query)) ||
     (await searchWithWikipedia(query))
   );
@@ -862,12 +868,12 @@ export async function handleWebAnswer(req, res) {
     }
   }
 
-  // 2. Live Web Search priority: Gemini Grounding -> Tavily -> Brave -> DuckDuckGo -> Wikipedia
+  // 2. Live Web Search priority: Tavily -> Brave -> Gemini Grounding -> DuckDuckGo -> Wikipedia
   const normalizedQuery = normalizeQueryTypos(query);
   const searchResult =
-    (await searchWithGeminiGrounding(normalizedQuery, env)) ||
-    (await searchWithTavily(normalizedQuery, env)) ||
+    (await searchWithTavily(normalizedQuery, env, { maxSources: 5 })) ||
     (await searchWithBrave(normalizedQuery, env)) ||
+    (await searchWithGeminiGrounding(normalizedQuery, env)) ||
     (await searchWithDuckDuckGo(normalizedQuery)) ||
     (await searchWithWikipedia(normalizedQuery));
 
