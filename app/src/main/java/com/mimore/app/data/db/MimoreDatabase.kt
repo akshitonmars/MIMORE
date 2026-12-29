@@ -19,7 +19,7 @@ import androidx.room.RoomDatabase
         DeskThreadEntity::class,
         DeskMessageEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = false,
 )
 abstract class MimoreDatabase : RoomDatabase() {

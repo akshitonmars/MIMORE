@@ -2,12 +2,14 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/v1/**/*.js": {
-      "maxDuration": 30
+      "maxDuration": 60
     }
   },
   "rewrites": [
     { "source": "/auth/action", "destination": "/auth/action.html" },
     { "source": "/api/send-verify", "destination": "/api/v1/account/me?_route=send-verify" },
+    { "source": "/desk/chat/stream", "destination": "/api/v1/agent/plan?_route=desk-chat-stream" },
+    { "source": "/v1/desk/chat/stream", "destination": "/api/v1/agent/plan?_route=desk-chat-stream" },
     { "source": "/desk/chat", "destination": "/api/v1/agent/plan?_route=desk-chat" },
     { "source": "/v1/desk/chat", "destination": "/api/v1/agent/plan?_route=desk-chat" },
     { "source": "/desk/act", "destination": "/api/v1/agent/plan?_route=desk-act" },

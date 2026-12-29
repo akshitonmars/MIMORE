@@ -146,6 +146,8 @@ data class DeskThreadEntity(
     val summary: String = "",
     val status: String = "IDLE", // IDLE | RUNNING | NEEDS_USER | DONE | FAILED
     val stepCount: Int = 0,
+    @ColumnInfo(defaultValue = "'[]'")
+    val tabsJson: String = "[]",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -168,6 +170,12 @@ data class DeskMessageEntity(
     val isRunning: Boolean = false,
     val statusLine: String = "",
     val pauseReason: String? = null,
+    val lastFrameBase64: String? = null,
+    @ColumnInfo(defaultValue = "''")
+    val lastFrameUrl: String = "",
+    @ColumnInfo(defaultValue = "''")
+    val lastFrameTitle: String = "",
+    val handoffUrl: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
 )
 

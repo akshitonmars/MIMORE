@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mimore.app.brain.AgentRuntimeState
 import com.mimore.app.data.auth.AuthState
+import com.mimore.app.desk.DeskExternalBrowser
 import com.mimore.app.desk.DeskForegroundService
 import com.mimore.app.tier0.NotificationHelper
 import com.mimore.app.updates.MimoreInstallResult
@@ -147,6 +148,8 @@ class MainActivity : ComponentActivity() {
                 val deskTasks by viewModel.deskTasks.collectAsStateWithLifecycle()
                 val deskThreads by viewModel.deskThreads.collectAsStateWithLifecycle()
                 val deskMessages by viewModel.deskMessages.collectAsStateWithLifecycle()
+                val deskVisitedTabs by viewModel.deskVisitedTabs.collectAsStateWithLifecycle()
+                val deskLiveFrames by viewModel.deskLiveFrames.collectAsStateWithLifecycle()
                 val deskTurnRunning by viewModel.deskTurnRunning.collectAsStateWithLifecycle()
                 val deskActiveTabId by viewModel.deskActiveTabId.collectAsStateWithLifecycle()
                 val pendingDeskOpen by viewModel.pendingDeskOpen.collectAsStateWithLifecycle()
@@ -218,12 +221,7 @@ class MainActivity : ComponentActivity() {
                     val u = pendingDeskOpenUrl ?: return@LaunchedEffect
                     viewModel.consumePendingDeskOpenUrl()
                     sidebarOpen = false
-                    viewModel.openDeskUrlInPersistentTab(u) {
-                        if (subpageStack.none { it == MimoreSubpage.DESK }) {
-                            pushSubpage(MimoreSubpage.DESK)
-                        }
-                        pushSubpage(MimoreSubpage.DESK_BROWSER)
-                    }
+                    DeskExternalBrowser.openUrl(this@MainActivity, u)
                 }
 
                 LaunchedEffect(deskNotifLaunch, isSessionSignedIn) {
@@ -236,9 +234,7 @@ class MainActivity : ComponentActivity() {
                         val targetTask = deskTasks.firstOrNull { it.id == taskId }
                         val targetUrl = targetTask?.targetUrl?.takeIf { it.startsWith("http") }
                         if (targetUrl != null) {
-                            viewModel.openDeskUrlInPersistentTab(targetUrl) {
-                                pushSubpage(MimoreSubpage.DESK_BROWSER)
-                            }
+                            DeskExternalBrowser.openUrl(this@MainActivity, targetUrl)
                         }
                     }
                 }
@@ -756,25 +752,16 @@ class MainActivity : ComponentActivity() {
                             )
                             MimoreSubpage.DESK -> DeskScreen(
                                 messages = deskMessages,
-                                tabs = deskTabs,
+                                visitedTabs = deskVisitedTabs,
+                                liveFrames = deskLiveFrames,
                                 isTurnRunning = deskTurnRunning,
-                                webViewManager = viewModel.deskChatEngine.webViewManager,
                                 decodeSteps = viewModel::decodeDeskSteps,
                                 decodeSources = viewModel::decodeDeskSources,
                                 onBack = ::popSubpage,
                                 onNewChat = viewModel::startNewDeskChat,
                                 onSendPrompt = { prompt -> viewModel.sendDeskPrompt(prompt) },
                                 onStopTurn = viewModel::stopDeskTurn,
-                                onOpenTabFullScreen = { tab ->
-                                    viewModel.selectDeskTab(tab)
-                                    pushSubpage(MimoreSubpage.DESK_BROWSER)
-                                },
-                                onOpenTabByIdFullScreen = { tabId ->
-                                    viewModel.openDeskTabById(tabId)
-                                    pushSubpage(MimoreSubpage.DESK_BROWSER)
-                                },
-                                onCloseTab = viewModel::closeDeskTab,
-                                onOpenSourceUrl = { url -> viewModel.requestOpenDeskTab(url) },
+                                onOpenExternalUrl = { url -> DeskExternalBrowser.openUrl(this@MainActivity, url) },
                                 onOpenVoiceAssist = viewModel::openAssistSheet,
                             )
                             MimoreSubpage.DESK_BROWSER -> DeskBrowserScreen(

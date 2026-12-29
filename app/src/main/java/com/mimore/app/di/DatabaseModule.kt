@@ -322,6 +322,16 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_10_11: Migration = object : Migration(10, 11) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `desk_threads` ADD COLUMN `tabsJson` TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE `desk_messages` ADD COLUMN `lastFrameBase64` TEXT")
+            db.execSQL("ALTER TABLE `desk_messages` ADD COLUMN `lastFrameUrl` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `desk_messages` ADD COLUMN `lastFrameTitle` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `desk_messages` ADD COLUMN `handoffUrl` TEXT")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideMimoreDatabase(
@@ -332,7 +342,16 @@ object DatabaseModule {
             MimoreDatabase::class.java,
             "mimore_database.db",
         )
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+            .addMigrations(
+                MIGRATION_3_4,
+                MIGRATION_4_5,
+                MIGRATION_5_6,
+                MIGRATION_6_7,
+                MIGRATION_7_8,
+                MIGRATION_8_9,
+                MIGRATION_9_10,
+                MIGRATION_10_11,
+            )
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
     }

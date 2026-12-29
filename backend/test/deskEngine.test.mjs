@@ -1,11 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildStreamPromptContext,
   detectHumanHandoff,
   normalizeDeskAction,
   normalizeDeskChatResponse,
+  normalizeDeskStreamDecision,
   normalizeWatchEvaluation,
+  runDeskChatStreamLoop,
 } from '../api/v1/_lib/deskEngine.js';
+import {
+  detectBlockedOrLoginPage,
+  fetchCloudflareSnapshot,
+  filterRelevantLinks,
+  isSafePublicHttpUrl,
+  parseCloudflareSnapshotResponse,
+  truncateMarkdown,
+} from '../api/v1/_lib/cloudflareBrowser.js';
 
 test('detectHumanHandoff catches captcha, login, OTP, and checkout pages', () => {
   assert.ok(detectHumanHandoff({ visibleText: 'Please verify you are human via reCAPTCHA' }));
@@ -91,4 +102,238 @@ test('normalizeDeskChatResponse handles chat, browser_action, create_watch, and 
   );
   assert.equal(paused.action, 'pause_for_user');
   assert.equal(paused.target_id, null);
+});
+
+test('isSafePublicHttpUrl rejects local, private, and non-http URLs', () => {
+  assert.equal(isSafePublicHttpUrl('https://www.flipkart.com/search?q=phone'), true);
+  assert.equal(isSafePublicHttpUrl('http://127.0.0.1/admin'), false);
+  assert.equal(isSafePublicHttpUrl('http://169.254.169.254/latest/meta-data'), false);
+  assert.equal(isSafePublicHttpUrl('http://192.168.1.10/status'), false);
+  assert.equal(isSafePublicHttpUrl('http://localhost:3000'), false);
+  assert.equal(isSafePublicHttpUrl('javascript:alert(1)'), false);
+});
+
+test('truncateMarkdown, filterRelevantLinks, and parseCloudflareSnapshotResponse normalize cleanly', () => {
+  const longMd = `${'# Heading\n\n'}${'word '.repeat(3000)}`;
+  const truncated = truncateMarkdown(longMd, 1000);
+  assert.ok(truncated.length <= 1040);
+  assert.ok(truncated.endsWith('[…truncated]'));
+
+  const links = filterRelevantLinks(
+    [
+      { text: 'Privacy Policy', href: '/privacy' },
+      { text: 'Moto Edge 60 Pro Specs', href: '/products/moto-edge-60-pro' },
+      { text: 'Hero Image', href: 'https://cdn.example.com/hero.jpg' },
+      { text: 'Duplicate', href: '/products/moto-edge-60-pro#top' },
+      'https://example.com/reviews/moto-edge-60-pro',
+    ],
+    'https://example.com/search',
+  );
+  assert.equal(links.length, 3);
+  assert.equal(links[0].url, 'https://example.com/products/moto-edge-60-pro');
+
+  const parsed = parseCloudflareSnapshotResponse(
+    {
+      success: true,
+      result: {
+        title: 'Moto Edge 60',
+        markdown: '# Moto Edge 60\nPrice ₹24,999',
+        screenshot: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+        links: [{ text: 'Full specs', href: 'https://example.com/specs' }],
+      },
+    },
+    'https://example.com/moto',
+    200,
+  );
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.screenshot_base64, '/9j/4AAQSkZJRg==');
+  assert.equal(parsed.links.length, 1);
+});
+
+test('detectBlockedOrLoginPage and fetchCloudflareSnapshot handle 403/429/CAPTCHA gracefully', async () => {
+  assert.equal(detectBlockedOrLoginPage({ httpStatus: 403 }).needs_user_browser, true);
+  assert.equal(detectBlockedOrLoginPage({ httpStatus: 429 }).needs_user_browser, true);
+  assert.equal(
+    detectBlockedOrLoginPage({ title: 'Just a moment...', markdown: 'Checking your browser before accessing example.com' }).needs_user_browser,
+    true,
+  );
+
+  const mock429 = await fetchCloudflareSnapshot('https://example.com/item', {
+    env: { CLOUDFLARE_ACCOUNT_ID: 'acc_123', CLOUDFLARE_API_TOKEN: 'tok_123' },
+    fetchImpl: async () => new Response(JSON.stringify({ success: false, errors: [{ message: 'Rate limited' }] }), { status: 429 }),
+  });
+  assert.equal(mock429.ok, false);
+  assert.equal(mock429.needs_user_browser, true);
+  assert.equal(mock429.fallback_url, 'https://example.com/item');
+
+  const mockAuth403 = await fetchCloudflareSnapshot('https://example.com/item', {
+    env: { CLOUDFLARE_ACCOUNT_ID: 'acc_123', CLOUDFLARE_API_TOKEN: 'bad_tok' },
+    fetchImpl: async () => new Response(JSON.stringify({ success: false, errors: [{ message: 'Authentication error' }] }), { status: 403 }),
+  });
+  assert.equal(mockAuth403.ok, false);
+  assert.equal(mockAuth403.needs_user_browser, false);
+  assert.ok(mockAuth403.error.includes('API token'));
+
+  const mockTimeout = await fetchCloudflareSnapshot('https://example.com/slow', {
+    env: { CLOUDFLARE_ACCOUNT_ID: 'acc_123', CLOUDFLARE_API_TOKEN: 'tok_123' },
+    fetchImpl: async () => {
+      const e = new Error('The operation was aborted due to timeout');
+      e.name = 'TimeoutError';
+      throw e;
+    },
+  });
+  assert.equal(mockTimeout.ok, false);
+  assert.equal(mockTimeout.status, 504);
+});
+
+test('runDeskChatStreamLoop streams step, tab_update, frame, done and charges quota once', async () => {
+  const events = [];
+  let chargeCount = 0;
+  let llmRound = 0;
+
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'Price of Moto Edge 60?' }],
+    emit: (type, data) => events.push({ type, data }),
+    onChargeQuota: async () => {
+      chargeCount += 1;
+      return true;
+    },
+    fetchSnapshot: async (url) => ({
+      ok: true,
+      needs_user_browser: false,
+      url,
+      title: 'Moto Edge 60 — Store',
+      screenshot_base64: 'ZmFrZV9qcGVn',
+      markdown: '# Moto Edge 60\nPrice: ₹24,999',
+      links: [{ title: 'Specs', url: 'https://shop.example.com/specs' }],
+    }),
+    callLlm: async () => {
+      llmRound += 1;
+      if (llmRound === 1) {
+        return {
+          parsed: {
+            mode: 'browse',
+            status_text: 'Checking Moto Edge 60 price…',
+            url: 'https://shop.example.com/moto-edge-60',
+          },
+        };
+      }
+      return {
+        parsed: {
+          mode: 'chat',
+          reply_markdown: 'The **Moto Edge 60** is listed at **₹24,999**.',
+          sources: [{ title: 'Store', url: 'https://shop.example.com/moto-edge-60' }],
+        },
+      };
+    },
+  });
+
+  assert.equal(chargeCount, 1);
+  const types = events.map((e) => e.type);
+  assert.ok(types.includes('step'));
+  assert.ok(types.includes('tab_update'));
+  assert.ok(types.includes('frame'));
+  assert.equal(types[types.length - 1], 'done');
+  const done = events[events.length - 1].data;
+  assert.equal(done.quota_charged, true);
+  assert.ok(done.reply_markdown.includes('₹24,999'));
+  assert.equal(done.sources.length, 1);
+});
+
+test('runDeskChatStreamLoop emits handoff and skips quota on login/CAPTCHA block', async () => {
+  const events = [];
+  let chargeCount = 0;
+
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'Open my bank statement' }],
+    emit: (type, data) => events.push({ type, data }),
+    onChargeQuota: async () => {
+      chargeCount += 1;
+      return true;
+    },
+    fetchSnapshot: async (url) => ({
+      ok: false,
+      needs_user_browser: true,
+      reason: 'Sign in required.',
+      fallback_url: url,
+      url,
+      title: 'Sign In',
+      screenshot_base64: 'c2lnbmlu',
+      markdown: '',
+      links: [],
+    }),
+    callLlm: async () => ({
+      parsed: {
+        mode: 'browse',
+        status_text: 'Opening portal…',
+        url: 'https://portal.example.com/login',
+      },
+    }),
+  });
+
+  assert.equal(chargeCount, 0);
+  const types = events.map((e) => e.type);
+  assert.ok(types.includes('handoff'));
+  assert.equal(events.find((e) => e.type === 'handoff').data.url, 'https://portal.example.com/login');
+  assert.equal(events[events.length - 1].data.quota_charged, false);
+});
+
+test('runDeskChatStreamLoop answers direct chat without calling Cloudflare and skips quota on browse failure', async () => {
+  const chatEvents = [];
+  let cfCalls = 0;
+  let chatCharge = 0;
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'What is 15% of 200?' }],
+    emit: (type, data) => chatEvents.push({ type, data }),
+    onChargeQuota: async () => {
+      chatCharge += 1;
+      return true;
+    },
+    fetchSnapshot: async () => {
+      cfCalls += 1;
+      return { ok: false, error: 'Should not be called' };
+    },
+    callLlm: async () => ({
+      parsed: { mode: 'chat', reply_markdown: '15% of 200 is **30**.', sources: [] },
+    }),
+  });
+  assert.equal(cfCalls, 0);
+  assert.equal(chatCharge, 1);
+  assert.equal(chatEvents[chatEvents.length - 1].data.reply_markdown, '15% of 200 is **30**.');
+
+  const errEvents = [];
+  let errCharge = 0;
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'Check flaky.example.com' }],
+    emit: (type, data) => errEvents.push({ type, data }),
+    onChargeQuota: async () => {
+      errCharge += 1;
+      return true;
+    },
+    fetchSnapshot: async () => ({ ok: false, needs_user_browser: false, error: 'Timeout loading page.' }),
+    callLlm: async () => ({
+      parsed: { mode: 'browse', status_text: 'Opening flaky site…', url: 'https://flaky.example.com/' },
+    }),
+  });
+  assert.equal(errCharge, 0);
+  assert.equal(errEvents[errEvents.length - 1].data.error, true);
+  assert.equal(errEvents[errEvents.length - 1].data.quota_charged, false);
+});
+
+test('buildStreamPromptContext budgets latest page more generously and normalizeDeskStreamDecision enforces forceChat', () => {
+  const ctx = buildStreamPromptContext({
+    messages: [{ role: 'user', content: 'Compare phones' }],
+    visitedPages: [
+      { url: 'https://a.example.com', title: 'Page A', markdown: 'A'.repeat(6000), links: [] },
+      { url: 'https://b.example.com', title: 'Page B', markdown: 'B'.repeat(12000), links: [] },
+    ],
+  });
+  assert.ok(ctx.includes('VISITED_URLS'));
+  assert.ok(ctx.includes('Page B'));
+  const forced = normalizeDeskStreamDecision(
+    { mode: 'browse', url: 'https://c.example.com', reply_markdown: 'Summary' },
+    { visitedPages: [{ url: 'https://a.example.com', title: 'A' }], forceChat: true },
+  );
+  assert.equal(forced.mode, 'chat');
+  assert.equal(forced.sources.length, 1);
 });

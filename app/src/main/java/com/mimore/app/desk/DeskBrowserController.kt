@@ -39,9 +39,13 @@ class DeskBrowserController @Inject constructor(
     private val sessionManager: SessionManager,
     private val deskRepository: DeskRepository,
     private val deskApiClient: DeskApiClient,
-    private val webViewManager: DeskWebViewManager,
 ) {
-    private val fallbackWebViewController = MimoreWebViewController(context)
+    @Volatile
+    private var fallbackInitialized = false
+    private val fallbackWebViewController by lazy {
+        fallbackInitialized = true
+        MimoreWebViewController(context)
+    }
     @Volatile
     private var attachedWebViewController: MimoreWebViewController? = null
     val webViewController: MimoreWebViewController
@@ -58,16 +62,14 @@ class DeskBrowserController @Inject constructor(
         sessionManager.registerClearStateHook {
             stop()
             attachedWebViewController = null
-            fallbackWebViewController.clearSessionCookies()
+            if (fallbackInitialized) {
+                runCatching { fallbackWebViewController.clearSessionCookies() }
+            }
         }
     }
 
-    fun attachTab(tabId: Long?): MimoreWebViewController {
-        val target = if (tabId != null && tabId > 0L) {
-            webViewManager.getOrCreate(tabId)
-        } else {
-            fallbackWebViewController
-        }
+    fun attachTab(@Suppress("UNUSED_PARAMETER") tabId: Long?): MimoreWebViewController {
+        val target = fallbackWebViewController
         attachedWebViewController = target
         return target
     }

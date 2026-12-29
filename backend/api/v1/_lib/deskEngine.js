@@ -10,6 +10,11 @@
  */
 
 import { verifyClientAuth } from './auth.js';
+import {
+  extractDomain,
+  fetchCloudflareSnapshot,
+  isSafePublicHttpUrl,
+} from './cloudflareBrowser.js';
 import { getNeonSql, verifyNeonUser } from './neon.js';
 import { parseFirstJsonObject } from './providerRouter.js';
 import { formatLocalDate, limitsForPlan, normalizeTimezone } from './usagePolicy.js';
@@ -671,5 +676,502 @@ export async function handleDeskChat(req, res) {
   } catch (err) {
     console.error('[deskEngine] /desk/chat failed:', err?.message || err);
     return res.status(503).json({ ok: false, error: 'Desk is temporarily unavailable. Quota unchanged.' });
+  }
+}
+
+const MAX_STREAM_VISITS = 5;
+const STREAM_TURN_BUDGET_MS = 48000;
+const LATEST_PAGE_MARKDOWN_CAP = 10000;
+const EARLIER_PAGE_MARKDOWN_CAP = 2400;
+const TOTAL_PROMPT_PAGES_CAP = 16500;
+
+const DESK_STREAM_SYSTEM_PROMPT = `You are Desk, a calm, sharp, chat-first web browsing assistant inside Mimore.
+You run server-side with Cloudflare Browser Run. Each time you return mode="browse", the server visits that URL once and returns the page's markdown and extracted links (plus streams a live JPEG screenshot to the user's chat card).
+
+DECIDE BETWEEN:
+1. "mode": "chat"
+   - Use when no browsing is needed, OR when VISITED_PAGES / conversation history already gives you enough reliable facts to answer clearly.
+   - Write a crisp, helpful, well-structured "reply_markdown" (short headings, bold key numbers/prices, bullet points) and list grounded "sources": [{"title": "...", "url": "..."}].
+2. "mode": "browse"
+   - Use when you need live web data, search results, product specs, prices, news, or to follow a relevant link from VISITED_PAGES.
+   - Pick ONE public https:// URL not yet in VISITED_URLS:
+     - For web search: prefer fast search pages like "https://html.duckduckgo.com/html/?q=<encoded+query>" or "https://en.wikipedia.org/wiki/<Topic>" or direct public sites (e.g. "https://www.gsmarena.com/...", "https://www.flipkart.com/search?q=...", "https://www.amazon.in/s?k=...").
+     - To drill deeper, pick one of the relevant URLs from VISITED_PAGES links.
+   - Include a short, calm "status_text" (e.g. "Searching DuckDuckGo for Moto Edge 60…", "Reading product specs…").
+   - Aim to answer in 1–3 page visits whenever possible; never revisit a URL already in VISITED_URLS.
+3. Optional "watch" (ONLY when user explicitly asks to watch/track/monitor a price or page change):
+   - Return "mode": "chat" with a reassuring "reply_markdown" AND set "watch": { "url": "https://...", "condition": "...", "interval_minutes": 60 }.
+
+SAFETY:
+- Never instruct logins, checkouts, OTPs, payments, or private/local URLs.
+
+Return ONLY valid JSON matching this schema:
+{
+  "mode": "chat | browse",
+  "status_text": "Short human status while browsing",
+  "url": "https://... (required only when mode='browse')",
+  "reply_markdown": "Conversational grounded markdown answer (required when mode='chat')",
+  "sources": [{"title": "Source title", "url": "https://..."}],
+  "watch": null
+}`;
+
+function normalizeSourcesList(rawSources, fallbackVisited = []) {
+  const seen = new Set();
+  const out = [];
+  const pushIfValid = (title, url) => {
+    const cleanUrl = String(url || '').trim();
+    if (!isSafePublicHttpUrl(cleanUrl)) return;
+    const key = cleanUrl.split('#')[0];
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      title: String(title || extractDomain(cleanUrl)).trim().slice(0, 80) || extractDomain(cleanUrl),
+      url: key,
+    });
+  };
+  if (Array.isArray(rawSources)) {
+    for (const s of rawSources) {
+      if (out.length >= 6) break;
+      pushIfValid(s?.title || s?.domain, s?.url);
+    }
+  }
+  if (out.length === 0 && Array.isArray(fallbackVisited)) {
+    for (const p of fallbackVisited) {
+      if (out.length >= 6) break;
+      pushIfValid(p?.title, p?.url);
+    }
+  }
+  return out;
+}
+
+export function normalizeDeskStreamDecision(raw, { visitedPages = [], forceChat = false } = {}) {
+  const modeRaw = String(raw?.mode || '').trim().toLowerCase();
+  const candidateUrl = String(raw?.url || '').trim();
+  const canBrowse = !forceChat && modeRaw === 'browse' && isSafePublicHttpUrl(candidateUrl);
+
+  if (canBrowse) {
+    return {
+      mode: 'browse',
+      url: candidateUrl,
+      status_text: String(raw?.status_text || raw?.thinking_step || `Opening ${extractDomain(candidateUrl)}…`)
+        .trim()
+        .slice(0, 90),
+      reply_markdown: '',
+      sources: [],
+      watch: null,
+    };
+  }
+
+  let watch = null;
+  if (raw?.watch && typeof raw.watch === 'object') {
+    const wUrl = String(raw.watch.url || '').trim();
+    const wCond = String(raw.watch.condition || '').trim().slice(0, 240);
+    const wIvRaw = Number(raw.watch.interval_minutes);
+    const wIv = Number.isFinite(wIvRaw) && wIvRaw >= 15 ? Math.min(1440, Math.round(wIvRaw)) : 60;
+    if (isSafePublicHttpUrl(wUrl) && wCond) {
+      watch = { url: wUrl, condition: wCond, interval_minutes: wIv };
+    }
+  }
+
+  const reply = String(raw?.reply_markdown || raw?.reply || '').trim().slice(0, 5000);
+  return {
+    mode: 'chat',
+    url: null,
+    status_text: String(raw?.status_text || raw?.thinking_step || '').trim().slice(0, 90),
+    reply_markdown: reply,
+    sources: normalizeSourcesList(raw?.sources, visitedPages),
+    watch,
+  };
+}
+
+export function buildStreamPromptContext({
+  messages = [],
+  visitedPages = [],
+  visitedTabs = [],
+  forceAnswer = false,
+} = {}) {
+  const threadText = messages
+    .slice(-16)
+    .map((m) => `${String(m?.role || 'user').toUpperCase()}: ${String(m?.content || '').trim().slice(0, 900)}`)
+    .join('\n');
+
+  const visitedUrls = visitedPages.map((p) => p.url);
+  let remainingBudget = TOTAL_PROMPT_PAGES_CAP;
+  const pageBlocks = [];
+  // Allocate the largest markdown window to the latest visited page, trimming earlier pages cleanly.
+  for (let i = visitedPages.length - 1; i >= 0; i--) {
+    const p = visitedPages[i];
+    const isLatest = i === visitedPages.length - 1;
+    const cap = Math.min(isLatest ? LATEST_PAGE_MARKDOWN_CAP : EARLIER_PAGE_MARKDOWN_CAP, remainingBudget);
+    if (cap <= 200) break;
+    const md = String(p.markdown || '').slice(0, cap);
+    remainingBudget -= md.length;
+    const linkCap = isLatest ? 15 : 5;
+    const linksText = Array.isArray(p.links) && p.links.length > 0
+      ? `LINKS:\n${p.links.slice(0, linkCap).map((l) => `- ${l.title}: ${l.url}`).join('\n')}`
+      : '';
+    pageBlocks.unshift(
+      [
+        `PAGE ${i + 1}: ${p.title || extractDomain(p.url)}`,
+        `URL: ${p.url}`,
+        md ? `CONTENT:\n${md}` : '(No readable text extracted)',
+        linksText,
+      ].filter(Boolean).join('\n'),
+    );
+  }
+
+  const tabsSummary = visitedTabs.length > 0
+    ? visitedTabs.map((t, idx) => `${idx + 1}. ${t.title} — ${t.url}`).join('\n')
+    : '';
+
+  return [
+    `CONVERSATION:\n${threadText}`,
+    tabsSummary ? `THREAD_TABS:\n${tabsSummary}` : '',
+    visitedUrls.length > 0 ? `VISITED_URLS (do not revisit):\n${visitedUrls.map((u) => `- ${u}`).join('\n')}` : '',
+    pageBlocks.length > 0 ? `VISITED_PAGES:\n\n${pageBlocks.join('\n\n---\n\n')}` : '',
+    forceAnswer
+      ? 'INSTRUCTION: You have reached the browse limit for this turn. Return mode="chat" NOW with your best concise reply_markdown and grounded sources from VISITED_PAGES.'
+      : '',
+  ].filter(Boolean).join('\n\n');
+}
+
+function upsertVisitedTab(tabs, url, title) {
+  const cleanUrl = String(url || '').trim().split('#')[0];
+  if (!isSafePublicHttpUrl(cleanUrl)) return tabs;
+  const cleanTitle = String(title || extractDomain(cleanUrl)).trim().slice(0, 100) || extractDomain(cleanUrl);
+  const existingIdx = tabs.findIndex((t) => String(t.url || '').split('#')[0].toLowerCase() === cleanUrl.toLowerCase());
+  if (existingIdx >= 0) {
+    const next = [...tabs];
+    next[existingIdx] = { ...next[existingIdx], title: cleanTitle, url: cleanUrl };
+    return next;
+  }
+  const id = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  return [...tabs, { id, title: cleanTitle, url: cleanUrl }].slice(-12);
+}
+
+/**
+ * Core streaming agent loop (exported for deterministic unit testing).
+ * Emits: step | frame | tab_update | handoff | done
+ */
+export async function runDeskChatStreamLoop({
+  messages = [],
+  existingTabs = [],
+  seedUrl = '',
+  emit,
+  isAborted = () => false,
+  callLlm = callDeskJsonLlm,
+  fetchSnapshot = fetchCloudflareSnapshot,
+  onChargeQuota = async () => {},
+  maxVisits = MAX_STREAM_VISITS,
+  budgetMs = STREAM_TURN_BUDGET_MS,
+  nowFn = () => Date.now(),
+} = {}) {
+  const startMs = nowFn();
+  let stepCounter = 0;
+  let visitedTabs = Array.isArray(existingTabs)
+    ? existingTabs
+        .filter((t) => isSafePublicHttpUrl(t?.url))
+        .slice(-12)
+        .map((t, i) => ({
+          id: String(t?.id || `tab_prev_${i}`),
+          title: String(t?.title || extractDomain(t.url)).slice(0, 100),
+          url: String(t.url).split('#')[0],
+        }))
+    : [];
+  const visitedPages = [];
+  const visitedSet = new Set();
+  const stepsSummary = [];
+
+  const emitStep = (statusText, url = '') => {
+    stepCounter += 1;
+    const entry = {
+      step_id: stepCounter,
+      status_text: String(statusText || 'Working…').slice(0, 100),
+      ...(url ? { url } : {}),
+    };
+    stepsSummary.push(entry);
+    emit('step', entry);
+  };
+
+  const visitUrl = async (targetUrl, statusText) => {
+    const cleanUrl = String(targetUrl || '').trim().split('#')[0];
+    if (!isSafePublicHttpUrl(cleanUrl) || visitedSet.has(cleanUrl.toLowerCase())) {
+      return { skipped: true };
+    }
+    visitedSet.add(cleanUrl.toLowerCase());
+    emitStep(statusText || `Opening ${extractDomain(cleanUrl)}…`, cleanUrl);
+
+    const snap = await fetchSnapshot(cleanUrl);
+    if (isAborted()) return { aborted: true };
+
+    if (snap.needs_user_browser) {
+      const handoffUrl = snap.fallback_url || cleanUrl;
+      const reason = snap.reason || 'This page requires your browser (login, CAPTCHA, or human check).';
+      visitedTabs = upsertVisitedTab(visitedTabs, handoffUrl, snap.title || extractDomain(handoffUrl));
+      emit('tab_update', { tabs: visitedTabs });
+      if (snap.screenshot_base64) {
+        emit('frame', {
+          url: snap.url || handoffUrl,
+          title: snap.title || extractDomain(handoffUrl),
+          screenshot_base64: snap.screenshot_base64,
+        });
+      }
+      emit('handoff', { reason, url: handoffUrl });
+      emit('done', {
+        reply_markdown: `${reason} Tap "Open in browser" to continue directly.`,
+        sources: [{ title: snap.title || extractDomain(handoffUrl), url: handoffUrl }],
+        steps_summary: stepsSummary,
+        handoff: { reason, url: handoffUrl },
+        error: false,
+        quota_charged: false,
+      });
+      return { terminated: true };
+    }
+
+    if (!snap.ok) {
+      return {
+        error: snap.error || `Couldn't load ${extractDomain(cleanUrl)} right now.`,
+      };
+    }
+
+    const finalUrl = snap.url || cleanUrl;
+    const finalTitle = snap.title || extractDomain(finalUrl);
+    visitedSet.add(finalUrl.split('#')[0].toLowerCase());
+    visitedTabs = upsertVisitedTab(visitedTabs, finalUrl, finalTitle);
+    emit('tab_update', { tabs: visitedTabs });
+    if (snap.screenshot_base64) {
+      emit('frame', {
+        url: finalUrl,
+        title: finalTitle,
+        screenshot_base64: snap.screenshot_base64,
+      });
+    }
+    visitedPages.push({
+      url: finalUrl,
+      title: finalTitle,
+      markdown: snap.markdown || '',
+      links: Array.isArray(snap.links) ? snap.links : [],
+    });
+    return { ok: true };
+  };
+
+  emitStep('Thinking…');
+
+  // Optional direct seed URL from caller.
+  if (seedUrl && isSafePublicHttpUrl(seedUrl) && visitedPages.length < maxVisits) {
+    const seeded = await visitUrl(seedUrl, `Opening ${extractDomain(seedUrl)}…`);
+    if (seeded.aborted || seeded.terminated) return;
+    if (seeded.error && visitedPages.length === 0) {
+      emitStep(seeded.error, seedUrl);
+      emit('done', {
+        reply_markdown: seeded.error,
+        sources: [],
+        steps_summary: stepsSummary,
+        error: true,
+        quota_charged: false,
+      });
+      return;
+    }
+  }
+
+  let lastBrowseError = null;
+  let forceNextChat = false;
+  // Allow up to maxVisits browse steps + 1 final synthesis call.
+  for (let round = 0; round <= maxVisits; round++) {
+    if (isAborted()) return;
+
+    const elapsedMs = nowFn() - startMs;
+    const forceAnswer = forceNextChat || visitedPages.length >= maxVisits || elapsedMs >= budgetMs - 9000;
+    forceNextChat = false;
+
+    let llmRes;
+    try {
+      const userPrompt = buildStreamPromptContext({
+        messages,
+        visitedPages,
+        visitedTabs,
+        forceAnswer,
+      });
+      llmRes = await callLlm({
+        systemPrompt: DESK_STREAM_SYSTEM_PROMPT,
+        userPrompt,
+        maxTokens: 900,
+        temperature: 0.2,
+      });
+    } catch (err) {
+      console.error('[deskEngine] /desk/chat/stream LLM error:', err?.message || err);
+      const msg = visitedPages.length > 0
+        ? `I opened ${visitedPages.length} ${visitedPages.length === 1 ? 'page' : 'pages'}, but hit an AI timeout summarizing the results. Tap any visited page above to view it.`
+        : (lastBrowseError || 'Desk is temporarily unavailable right now. Quota unchanged.');
+      emit('done', {
+        reply_markdown: msg,
+        sources: normalizeSourcesList([], visitedPages),
+        steps_summary: stepsSummary,
+        error: visitedPages.length === 0,
+        quota_charged: false,
+      });
+      return;
+    }
+
+    if (isAborted()) return;
+
+    const decision = normalizeDeskStreamDecision(llmRes.parsed, {
+      visitedPages,
+      forceChat: forceAnswer,
+    });
+
+    if (decision.mode === 'chat') {
+      const reply = decision.reply_markdown
+        || (lastBrowseError && visitedPages.length === 0 ? lastBrowseError : 'Done.');
+      const isFailureOnly = visitedPages.length === 0 && Boolean(lastBrowseError) && !decision.reply_markdown;
+      let charged = false;
+      if (!isFailureOnly && reply.trim()) {
+        charged = Boolean(await onChargeQuota());
+      }
+      emit('done', {
+        reply_markdown: reply,
+        sources: decision.sources,
+        steps_summary: stepsSummary,
+        ...(decision.watch ? { watch: decision.watch } : {}),
+        error: isFailureOnly,
+        quota_charged: charged,
+      });
+      return;
+    }
+
+    // Browse requested — guard against duplicate loops.
+    const nextKey = decision.url.split('#')[0].toLowerCase();
+    if (visitedSet.has(nextKey)) {
+      const fallbackLink = visitedPages
+        .flatMap((p) => p.links || [])
+        .find((l) => isSafePublicHttpUrl(l?.url) && !visitedSet.has(l.url.split('#')[0].toLowerCase()));
+      if (!fallbackLink) {
+        // Force final synthesis on next iteration instead of looping on duplicate URL.
+        forceNextChat = true;
+        continue;
+      }
+      const outcome = await visitUrl(fallbackLink.url, decision.status_text || `Reading ${extractDomain(fallbackLink.url)}…`);
+      if (outcome.aborted || outcome.terminated) return;
+      if (outcome.error) lastBrowseError = outcome.error;
+      continue;
+    }
+
+    const outcome = await visitUrl(decision.url, decision.status_text);
+    if (outcome.aborted || outcome.terminated) return;
+    if (outcome.error) {
+      lastBrowseError = outcome.error;
+      emitStep(outcome.error, decision.url);
+      if (visitedPages.length === 0) {
+        emit('done', {
+          reply_markdown: outcome.error,
+          sources: [],
+          steps_summary: stepsSummary,
+          error: true,
+          quota_charged: false,
+        });
+        return;
+      }
+    }
+  }
+
+  // Graceful wrap-up if loop exited without chat completion.
+  const fallbackReply = visitedPages.length > 0
+    ? `I browsed ${visitedPages.map((p) => p.title || extractDomain(p.url)).join(', ')}. Tap any source below to inspect it directly.`
+    : (lastBrowseError || 'Couldn’t complete browsing this request. Please try again.');
+  emit('done', {
+    reply_markdown: fallbackReply,
+    sources: normalizeSourcesList([], visitedPages),
+    steps_summary: stepsSummary,
+    error: visitedPages.length === 0,
+    quota_charged: false,
+  });
+}
+
+export async function handleDeskChatStream(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (!verifyClientAuth(req, res)) return;
+
+  const auth = await verifyNeonUser(req);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, configured: auth.configured, error: auth.error });
+
+  const body = req.body || {};
+  const messages = Array.isArray(body.messages) ? body.messages.slice(-16) : [];
+  if (messages.length === 0) {
+    return res.status(400).json({ ok: false, error: 'Missing required field: messages' });
+  }
+
+  const turnId = String(body.turnId || body.turn_id || '').trim().slice(0, 80);
+  const seedUrl = String(body.seedUrl || body.seed_url || '').trim().slice(0, 1000);
+  const existingTabs = Array.isArray(body.existingTabs || body.tabs) ? (body.existingTabs || body.tabs).slice(-12) : [];
+  const tz = normalizeTimezone(req.headers['x-mimore-timezone'] || body.timezone);
+  const lastUserMsg = [...messages].reverse().find((m) => String(m?.role || '').toLowerCase() === 'user')?.content || '';
+
+  const sql = getNeonSql();
+  const quota = await checkQuotaForNewDeskRun(sql, auth.user.id, turnId ? `turn_${turnId}` : '', tz);
+  if (!quota.allowed) {
+    return res.status(429).json({
+      ok: false,
+      code: 'QUOTA_EXCEEDED',
+      error: `You've reached your daily task limit (${quota.used}/${quota.limit}).`,
+      used: quota.used,
+      limit: quota.limit,
+      tier: quota.tier,
+    });
+  }
+
+  let aborted = false;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      aborted = true;
+    }
+  });
+
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+  const emit = (eventName, payload) => {
+    if (aborted || res.writableEnded) return;
+    try {
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+    } catch {
+      aborted = true;
+    }
+  };
+
+  try {
+    await runDeskChatStreamLoop({
+      messages,
+      existingTabs,
+      seedUrl,
+      emit,
+      isAborted: () => aborted || res.writableEnded,
+      onChargeQuota: async () => {
+        if (!turnId) return false;
+        return Boolean(
+          await chargeCompletedDeskRunOnce(sql, auth.user.id, `turn_${turnId}`, String(lastUserMsg).slice(0, 120), tz),
+        );
+      },
+    });
+  } catch (err) {
+    console.error('[deskEngine] /desk/chat/stream fatal:', err?.message || err);
+    emit('done', {
+      reply_markdown: 'Desk hit an unexpected issue. Quota unchanged.',
+      sources: [],
+      steps_summary: [],
+      error: true,
+      quota_charged: false,
+    });
+  } finally {
+    if (!res.writableEnded) {
+      try {
+        res.end();
+      } catch {
+        // ignore double close
+      }
+    }
   }
 }

@@ -1,14 +1,20 @@
 package com.mimore.app.ui.screens
 
-import android.view.MotionEvent
-import android.view.ViewGroup
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,7 +46,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -48,41 +53,44 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.mimore.app.data.db.DeskMessageEntity
-import com.mimore.app.data.db.DeskTabEntity
+import com.mimore.app.desk.DeskLiveFrame
 import com.mimore.app.desk.DeskSourceLink
 import com.mimore.app.desk.DeskStepRecord
 import com.mimore.app.desk.DeskUrlHelper
-import com.mimore.app.desk.DeskWebViewManager
+import com.mimore.app.desk.DeskVisitedTab
 import com.mimore.app.ui.components.ArrowUpwardIcon
 import com.mimore.app.ui.components.DeskIcon
 import com.mimore.app.ui.components.MicOutlineIcon
 import com.mimore.app.ui.components.MimoreBackIcon
-import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimorePlusIcon
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.NorthEastArrowIcon
@@ -90,31 +98,31 @@ import com.mimore.app.ui.components.mimoreSoftShadow
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.MimoreTheme
 import com.mimore.app.ui.theme.NewsreaderFontFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
- * Pure Chat-First "Desk" workspace (Gemini Tasks / Claude style):
- * - Strict minimal top bar with soft vertical vignette: [←]   Desk   [+] [n]
- * - Continuous multi-turn conversation thread with collapsible Steps/Thinking cards
- * - Non-scroll-trapping Inline Live Browser Window (~210dp) inside the active assistant message
+ * Pure Chat-First "Desk" workspace powered by server-side Cloudflare Browser Run:
+ * - Strict minimal top bar with soft vertical vignette: [←]   Desk   [+] (n)
+ * - Continuous multi-turn conversation thread with collapsible Activity Cards
+ * - Lightweight Live Screenshot Monitor (compressed JPEG crossfade, zero WebView leaks)
+ * - 1-tap Chrome Custom Tab / external browser handoff for visited tabs, sources, & login/CAPTCHA
  * - Floating bottom input bar matched to the main Command composer
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DeskScreen(
     messages: List<DeskMessageEntity>,
-    tabs: List<DeskTabEntity>,
+    visitedTabs: List<DeskVisitedTab>,
+    liveFrames: Map<Long, DeskLiveFrame>,
     isTurnRunning: Boolean,
-    webViewManager: DeskWebViewManager,
     decodeSteps: (String) -> List<DeskStepRecord>,
     decodeSources: (String) -> List<DeskSourceLink>,
     onBack: () -> Unit,
     onNewChat: () -> Unit,
     onSendPrompt: (String) -> Unit,
     onStopTurn: () -> Unit,
-    onOpenTabFullScreen: (DeskTabEntity) -> Unit,
-    onOpenTabByIdFullScreen: (Long) -> Unit,
-    onCloseTab: (Long) -> Unit,
-    onOpenSourceUrl: (String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     onOpenVoiceAssist: () -> Unit,
 ) {
     val p = MimoreTheme.palette
@@ -147,19 +155,19 @@ fun DeskScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "Open tabs (${tabs.size})",
+                    text = "Visited pages (${visitedTabs.size})",
                     fontFamily = NewsreaderFontFamily,
                     fontSize = 22.sp,
                     color = p.primaryText,
                 )
-                if (tabs.isEmpty()) {
+                if (visitedTabs.isEmpty()) {
                     Text(
-                        text = "No open browser tabs yet. Ask Desk to look something up to open one.",
+                        text = "No pages visited in this chat yet. Ask Desk to look something up to stream live previews.",
                         style = MaterialTheme.typography.bodySmall,
                         color = p.secondaryText,
                     )
                 } else {
-                    tabs.forEach { tab ->
+                    visitedTabs.forEach { tab ->
                         Surface(
                             color = p.surface,
                             shape = RoundedCornerShape(14.dp),
@@ -168,7 +176,7 @@ fun DeskScreen(
                                 .fillMaxWidth()
                                 .clickable {
                                     showTabsSheet = false
-                                    onOpenTabFullScreen(tab)
+                                    onOpenExternalUrl(tab.url)
                                 },
                         ) {
                             Row(
@@ -195,16 +203,7 @@ fun DeskScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(p.secondaryBackground)
-                                        .clickable { onCloseTab(tab.id) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    MimoreCloseIcon(tint = p.secondaryText, size = 10.dp)
-                                }
+                                NorthEastArrowIcon(tint = p.mutedText, size = 13.dp)
                             }
                         }
                     }
@@ -255,7 +254,7 @@ fun DeskScreen(
                             color = p.primaryText,
                         )
                         Text(
-                            text = "Browse, compare prices, or track changes right inside one chat.",
+                            text = "Browse, compare prices, or check live pages — streamed right inside one chat.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = p.secondaryText,
                             textAlign = TextAlign.Center,
@@ -312,13 +311,13 @@ fun DeskScreen(
                             }
                         }
                     } else {
+                        val liveFrame = liveFrames[msg.id]
                         DeskAssistantMessage(
                             message = msg,
+                            liveFrame = liveFrame,
                             steps = remember(msg.stepsJson) { decodeSteps(msg.stepsJson) },
                             sources = remember(msg.sourcesJson) { decodeSources(msg.sourcesJson) },
-                            webViewManager = webViewManager,
-                            onExpandTab = { tabId -> onOpenTabByIdFullScreen(tabId) },
-                            onOpenSource = onOpenSourceUrl,
+                            onOpenExternalUrl = onOpenExternalUrl,
                         )
                     }
                 }
@@ -340,7 +339,7 @@ fun DeskScreen(
                 ),
         )
 
-        // 3. Strict minimal top bar: [←]    Desk    [+] [n]
+        // 3. Strict minimal top bar: [←]    Desk    [+] (n)
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -385,7 +384,7 @@ fun DeskScreen(
                 modifier = Modifier.align(Alignment.Center),
             )
 
-            // Right: ONLY [+] and [n] matching circles
+            // Right: ONLY [+] and (n) matching circles
             Row(
                 modifier = Modifier.align(Alignment.CenterEnd),
                 verticalAlignment = Alignment.CenterVertically,
@@ -421,11 +420,11 @@ fun DeskScreen(
                             indication = ripple(bounded = true),
                             onClick = { showTabsSheet = true },
                         )
-                        .semantics { contentDescription = "Open tabs" },
+                        .semantics { contentDescription = "Visited pages" },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = tabs.size.toString(),
+                        text = visitedTabs.size.toString(),
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
@@ -566,16 +565,28 @@ fun DeskScreen(
 @Composable
 private fun DeskAssistantMessage(
     message: DeskMessageEntity,
+    liveFrame: DeskLiveFrame?,
     steps: List<DeskStepRecord>,
     sources: List<DeskSourceLink>,
-    webViewManager: DeskWebViewManager,
-    onExpandTab: (Long) -> Unit,
-    onOpenSource: (String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
 ) {
     val p = MimoreTheme.palette
-    // Auto-expand while actively running; auto-collapse cleanly when final reply lands.
-    var stepsExpanded by remember(message.id, message.isRunning) { mutableStateOf(message.isRunning) }
-    var previewExpanded by remember(message.id, message.isRunning) { mutableStateOf(message.isRunning) }
+    val frameBase64 = liveFrame?.screenshotBase64?.takeIf { it.isNotBlank() }
+        ?: message.lastFrameBase64?.takeIf { it.isNotBlank() }
+    val frameUrl = liveFrame?.url?.takeIf { it.isNotBlank() } ?: message.lastFrameUrl
+    val hasFrame = !frameBase64.isNullOrBlank()
+    val hasActivity = message.isRunning || steps.isNotEmpty() || hasFrame
+
+    // Auto-expand while streaming; smoothly auto-collapse when event: done lands.
+    var cardExpanded by remember(message.id, message.isRunning) { mutableStateOf(message.isRunning) }
+
+    val decodedBitmap by produceState<Bitmap?>(initialValue = null, key1 = frameBase64) {
+        if (frameBase64.isNullOrBlank()) {
+            value = null
+        } else {
+            value = withContext(Dispatchers.Default) { decodeBase64Bitmap(frameBase64) }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -583,8 +594,8 @@ private fun DeskAssistantMessage(
             .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 360f)),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Collapsible Steps / Thinking header + Inline Live Browser Window
-        if (message.isRunning || steps.isNotEmpty() || message.activeTabId != null) {
+        // Collapsible Activity Card (Steps header + Live Screenshot Monitor)
+        if (hasActivity) {
             Surface(
                 color = p.surface,
                 shape = RoundedCornerShape(16.dp),
@@ -595,12 +606,7 @@ private fun DeskAssistantMessage(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                stepsExpanded = !stepsExpanded
-                                if (message.activeTabId != null) {
-                                    previewExpanded = !previewExpanded
-                                }
-                            },
+                            .clickable { cardExpanded = !cardExpanded },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -613,91 +619,117 @@ private fun DeskAssistantMessage(
                         } else {
                             DeskIcon(tint = p.secondaryText, size = 15.dp)
                         }
-                        val headerText = when {
-                            message.isRunning -> message.statusLine.ifBlank { "Working…" }
-                            message.statusLine.isNotBlank() -> message.statusLine
-                            steps.isNotEmpty() -> "Checked ${steps.size} ${if (steps.size == 1) "step" else "steps"}"
-                            else -> "Browser session"
+                        val headerText = remember(message.isRunning, message.statusLine, steps) {
+                            when {
+                                message.isRunning -> message.statusLine.ifBlank { "Working…" }
+                                message.statusLine.isNotBlank() -> message.statusLine
+                                else -> {
+                                    val pages = steps.map { it.url }.filter { it.startsWith("http", true) }.distinct().size
+                                    if (pages > 0) "Browsed $pages ${if (pages == 1) "page" else "pages"} · ${steps.size} ${if (steps.size == 1) "step" else "steps"}"
+                                    else "Checked ${steps.size} ${if (steps.size == 1) "step" else "steps"}"
+                                }
+                            }
                         }
                         Text(
                             text = headerText,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                            color = if (message.pauseReason != null) p.warning else p.secondaryText,
+                            color = if (message.handoffUrl != null) p.warning else p.secondaryText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = if (stepsExpanded) "⌃" else "⌄",
+                            text = if (cardExpanded) "⌃" else "⌄",
                             color = p.mutedText,
                             fontSize = 14.sp,
                         )
                     }
 
-                    // Inline Live Browser Window (~210dp, clipped, non-scroll-trapping)
-                    val tabId = message.activeTabId
+                    // Live Screenshot Monitor (~210dp, rounded, clipped, smooth Crossfade)
                     AnimatedVisibility(
-                        visible = tabId != null && (message.isRunning || previewExpanded || message.pauseReason != null),
-                        enter = expandVertically(),
-                        exit = shrinkVertically(),
+                        visible = hasFrame && (cardExpanded || message.isRunning || message.handoffUrl != null),
+                        enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(220)) + fadeOut(tween(150)),
                     ) {
-                        if (tabId != null) {
-                            val wvController = remember(tabId) { webViewManager.getOrCreate(tabId) }
-                            val webView = remember(tabId) { wvController.ensureWebView() }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(210.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clipToBounds()
-                                    .border(0.6.dp, p.hairline, RoundedCornerShape(12.dp)),
-                            ) {
-                                AndroidView(
-                                    factory = {
-                                        (webView.parent as? ViewGroup)?.removeView(webView)
-                                        // Disable direct touch/scroll interception so vertical chat scrolling never gets trapped.
-                                        webView.setOnTouchListener { v, _ ->
-                                            v.parent?.requestDisallowInterceptTouchEvent(false)
-                                            true
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(210.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(p.secondaryBackground)
+                                .border(0.6.dp, p.hairline, RoundedCornerShape(12.dp))
+                                .clickable(enabled = frameUrl.startsWith("http", ignoreCase = true)) {
+                                    onOpenExternalUrl(frameUrl)
+                                },
+                        ) {
+                            Crossfade(
+                                targetState = decodedBitmap,
+                                animationSpec = tween(durationMillis = 260),
+                                label = "desk_live_frame",
+                            ) { bmp ->
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = DeskUrlHelper.extractDomain(frameUrl),
+                                        contentScale = ContentScale.Crop,
+                                        alignment = Alignment.TopCenter,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        if (message.isRunning) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.dp,
+                                                color = p.mutedText,
+                                            )
                                         }
-                                        webView
-                                    },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                                DisposableEffect(tabId) {
-                                    onDispose {
-                                        webView.setOnTouchListener(null)
-                                        (webView.parent as? ViewGroup)?.removeView(webView)
                                     }
                                 }
+                            }
+
+                            // Subtle domain pill in the corner
+                            if (frameUrl.isNotBlank()) {
                                 Surface(
-                                    color = p.elevatedSurface.copy(alpha = 0.94f),
+                                    color = p.elevatedSurface.copy(alpha = 0.92f),
                                     shape = CircleShape,
                                     border = BorderStroke(0.6.dp, p.hairline),
                                     modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(8.dp)
-                                        .clickable { onExpandTab(tabId) },
+                                        .align(Alignment.BottomStart)
+                                        .padding(8.dp),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
+                                        if (message.isRunning) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(p.success),
+                                            )
+                                        }
                                         Text(
-                                            text = "Expand",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            text = DeskUrlHelper.extractDomain(frameUrl),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 11.sp,
+                                            ),
                                             color = p.primaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                        NorthEastArrowIcon(tint = p.secondaryText, size = 10.dp)
+                                        NorthEastArrowIcon(tint = p.mutedText, size = 9.dp)
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Step-by-step log
-                    AnimatedVisibility(visible = stepsExpanded && steps.isNotEmpty()) {
+                    // Collapsible step-by-step log
+                    AnimatedVisibility(visible = cardExpanded && steps.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             steps.forEach { st ->
                                 Text(
@@ -712,12 +744,57 @@ private fun DeskAssistantMessage(
             }
         }
 
-        // Final conversational reply
+        // 1-tap login / CAPTCHA browser handoff CTA
+        val handoffUrl = message.handoffUrl
+        if (!handoffUrl.isNullOrBlank()) {
+            Surface(
+                color = p.warning.copy(alpha = if (p.isDark) 0.14f else 0.10f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.8.dp, p.warning.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = message.pauseReason ?: "Verification required on this site.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.primaryText,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Surface(
+                        color = p.accent,
+                        shape = CircleShape,
+                        modifier = Modifier.clickable { onOpenExternalUrl(handoffUrl) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Open in browser",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = p.onAccent,
+                            )
+                            NorthEastArrowIcon(tint = p.onAccent, size = 10.dp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Final conversational markdown reply
         if (message.content.isNotBlank()) {
-            Text(
-                text = message.content,
-                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                color = if (message.pauseReason != null) p.warning else p.primaryText,
+            DeskMarkdownText(
+                markdown = message.content,
+                textColor = if (handoffUrl != null) p.secondaryText else p.primaryText,
+                accentColor = p.accent,
+                codeBgColor = p.secondaryBackground,
                 modifier = Modifier.padding(horizontal = 2.dp),
             )
         }
@@ -735,7 +812,7 @@ private fun DeskAssistantMessage(
                         color = p.surface,
                         shape = CircleShape,
                         border = BorderStroke(0.7.dp, p.hairline),
-                        modifier = Modifier.clickable { onOpenSource(src.url) },
+                        modifier = Modifier.clickable { onOpenExternalUrl(src.url) },
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -752,6 +829,130 @@ private fun DeskAssistantMessage(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun decodeBase64Bitmap(rawBase64: String): Bitmap? = runCatching {
+    val clean = rawBase64.substringAfter(',', rawBase64)
+    val bytes = Base64.decode(clean, Base64.DEFAULT)
+    if (bytes.isEmpty()) return@runCatching null
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+}.getOrNull()
+
+@Composable
+private fun DeskMarkdownText(
+    markdown: String,
+    textColor: Color,
+    accentColor: Color,
+    codeBgColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val lines = remember(markdown) { markdown.replace("\r\n", "\n").split('\n') }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        lines.forEach { rawLine ->
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                return@forEach
+            }
+            when {
+                trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ") -> {
+                    val heading = trimmed.trimStart('#').trim()
+                    Text(
+                        text = formatInlineMarkdown(heading, accentColor, codeBgColor),
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 21.sp,
+                        ),
+                        color = textColor,
+                    )
+                }
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                    val item = trimmed.drop(2).trim()
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = accentColor,
+                        )
+                        Text(
+                            text = formatInlineMarkdown(item, accentColor, codeBgColor),
+                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
+                            color = textColor,
+                        )
+                    }
+                }
+                else -> {
+                    Text(
+                        text = formatInlineMarkdown(trimmed, accentColor, codeBgColor),
+                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                        color = textColor,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatInlineMarkdown(
+    text: String,
+    accentColor: Color,
+    codeBgColor: Color,
+): AnnotatedString = buildAnnotatedString {
+    var i = 0
+    while (i < text.length) {
+        when {
+            text.startsWith("**", i) -> {
+                val end = text.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    val startIdx = length
+                    append(text.substring(i + 2, end))
+                    addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), startIdx, length)
+                    i = end + 2
+                } else {
+                    append('*')
+                    i += 1
+                }
+            }
+            text[i] == '`' -> {
+                val end = text.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    val startIdx = length
+                    append(text.substring(i + 1, end))
+                    addStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            background = codeBgColor,
+                            fontSize = 12.5.sp,
+                        ),
+                        startIdx,
+                        length,
+                    )
+                    i = end + 1
+                } else {
+                    append('`')
+                    i += 1
+                }
+            }
+            text[i] == '[' -> {
+                val closeBracket = text.indexOf("](", i + 1)
+                val closeParen = if (closeBracket > 0) text.indexOf(')', closeBracket + 2) else -1
+                if (closeBracket > i + 1 && closeParen > closeBracket + 2) {
+                    val label = text.substring(i + 1, closeBracket)
+                    val startIdx = length
+                    append(label)
+                    addStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Medium), startIdx, length)
+                    i = closeParen + 1
+                } else {
+                    append('[')
+                    i += 1
+                }
+            }
+            else -> {
+                append(text[i])
+                i += 1
             }
         }
     }

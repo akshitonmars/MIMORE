@@ -252,6 +252,15 @@ class DeskRepository @Inject constructor(
 
     fun encodeSources(sources: List<DeskSourceLink>): String = json.encodeToString(sources)
 
+    fun encodeTabs(tabs: List<DeskVisitedTab>): String = json.encodeToString(tabs)
+    fun decodeTabs(raw: String): List<DeskVisitedTab> =
+        runCatching { json.decodeFromString<List<DeskVisitedTab>>(raw) }.getOrDefault(emptyList())
+
+    suspend fun updateThreadTabs(ownerUid: String, threadId: Long, tabs: List<DeskVisitedTab>) {
+        val th = threadDao.getById(ownerUid, threadId) ?: return
+        threadDao.update(th.copy(tabsJson = encodeTabs(tabs), updatedAt = System.currentTimeMillis()))
+    }
+
     suspend fun clearAllForDeletedAccount(uid: String) {
         tabDao.clearAll(uid)
         bookmarkDao.clearAll(uid)

@@ -98,6 +98,49 @@ data class DeskStepRecord(
     val url: String = "",
 )
 
+@Serializable
+data class DeskVisitedTab(
+    val id: String = "",
+    val title: String = "",
+    val url: String = "",
+)
+
+@Serializable
+data class DeskHandoffInfo(
+    val reason: String = "",
+    val url: String = "",
+)
+
+@Serializable
+data class DeskWatchSuggestion(
+    val url: String = "",
+    val condition: String = "",
+    @SerialName("interval_minutes") val intervalMinutes: Int = 60,
+)
+
+data class DeskLiveFrame(
+    val url: String = "",
+    val title: String = "",
+    val screenshotBase64: String = "",
+    val seq: Long = 0L,
+)
+
+sealed class DeskStreamEvent {
+    data class Step(val stepId: Int, val statusText: String, val url: String = "") : DeskStreamEvent()
+    data class Frame(val url: String, val title: String, val screenshotBase64: String) : DeskStreamEvent()
+    data class TabUpdate(val tabs: List<DeskVisitedTab>) : DeskStreamEvent()
+    data class Handoff(val reason: String, val url: String) : DeskStreamEvent()
+    data class Done(
+        val replyMarkdown: String,
+        val sources: List<DeskSourceLink>,
+        val stepsSummary: List<DeskStepRecord>,
+        val error: Boolean = false,
+        val handoff: DeskHandoffInfo? = null,
+        val watch: DeskWatchSuggestion? = null,
+        val quotaCharged: Boolean = false,
+    ) : DeskStreamEvent()
+}
+
 object DeskUrlHelper {
     private val DOMAIN_RE = Regex("""^(?:https?://)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:/.*)?$""", RegexOption.IGNORE_CASE)
 

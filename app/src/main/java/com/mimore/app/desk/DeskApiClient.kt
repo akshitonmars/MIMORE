@@ -3,20 +3,31 @@ package com.mimore.app.desk
 import com.mimore.app.brain.OkHttpTransport
 import com.mimore.app.data.auth.NeonAuthClient
 import com.mimore.app.data.prefs.SecurePreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.time.ZoneId
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,11 +37,189 @@ class DeskApiClient @Inject constructor(
     private val authClient: NeonAuthClient,
 ) {
     private val client = OkHttpTransport.sharedClient
+    private val streamClient by lazy {
+        OkHttpTransport.sharedClient.newBuilder()
+            .readTimeout(70, TimeUnit.SECONDS)
+            .callTimeout(75, TimeUnit.SECONDS)
+            .build()
+    }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {
         ignoreUnknownKeys = true
         explicitNulls = false
     }
+
+    /**
+     * Streams server-side Cloudflare Browser Run turns over Server-Sent Events (POST /desk/chat/stream).
+     * Emits: step | frame | tab_update | handoff | done
+     */
+    suspend fun streamChat(
+        threadId: Long,
+        turnId: String,
+        messages: List<DeskChatMessageWire>,
+        existingTabs: List<DeskVisitedTab> = emptyList(),
+        seedUrl: String? = null,
+        onCallCreated: (Call) -> Unit = {},
+        onEvent: suspend (DeskStreamEvent) -> Unit,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val (baseUrl, token, clientToken) = resolveAuth()
+            ?: return@withContext Result.failure(IllegalStateException("Sign in to chat with Desk."))
+        val tz = ZoneId.systemDefault().id
+        val payload = buildJsonObject {
+            put("threadId", threadId)
+            put("turnId", turnId)
+            put("timezone", tz)
+            if (!seedUrl.isNullOrBlank()) put("seedUrl", seedUrl)
+            put(
+                "messages",
+                JsonArray(
+                    messages.takeLast(16).map { m ->
+                        buildJsonObject {
+                            put("role", m.role)
+                            put("content", m.content)
+                        }
+                    },
+                ),
+            )
+            if (existingTabs.isNotEmpty()) {
+                put(
+                    "existingTabs",
+                    JsonArray(
+                        existingTabs.takeLast(12).map { tab ->
+                            buildJsonObject {
+                                put("id", tab.id)
+                                put("title", tab.title)
+                                put("url", tab.url)
+                            }
+                        },
+                    ),
+                )
+            }
+        }
+
+        val req = Request.Builder()
+            .url("$baseUrl/desk/chat/stream")
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("Accept", "text/event-stream")
+            .addHeader("Cache-Control", "no-cache")
+            .addHeader("X-Mimore-Timezone", tz)
+            .apply {
+                if (clientToken.isNotEmpty()) {
+                    addHeader("X-Mimore-Client-Token", clientToken)
+                    addHeader("X-Mimore-Client-Key", clientToken)
+                }
+            }
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        val call = streamClient.newCall(req)
+        onCallCreated(call)
+
+        val result = runCatching {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val errBody = resp.body?.string().orEmpty()
+                    val errMsg = runCatching {
+                        json.parseToJsonElement(errBody).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()
+                    throw IllegalStateException(errMsg ?: "Desk request failed (HTTP ${resp.code})")
+                }
+                val body = resp.body ?: throw IllegalStateException("Empty Desk stream response.")
+                val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
+                var currentEvent = ""
+                val dataBuffer = StringBuilder()
+
+                while (currentCoroutineContext().isActive) {
+                    val line = reader.readLine() ?: break
+                    when {
+                        line.isEmpty() -> {
+                            val eventName = currentEvent.trim()
+                            val rawData = dataBuffer.toString().trim()
+                            currentEvent = ""
+                            dataBuffer.setLength(0)
+                            if (eventName.isNotEmpty() && rawData.isNotEmpty()) {
+                                parseStreamEvent(eventName, rawData)?.let { onEvent(it) }
+                            }
+                        }
+                        line.startsWith(":") -> Unit // SSE comment/heartbeat
+                        line.startsWith("event:") -> currentEvent = line.removePrefix("event:").trim()
+                        line.startsWith("data:") -> {
+                            if (dataBuffer.isNotEmpty()) dataBuffer.append('\n')
+                            dataBuffer.append(line.removePrefix("data:").trimStart())
+                        }
+                    }
+                }
+                val trailingEvent = currentEvent.trim()
+                val trailingData = dataBuffer.toString().trim()
+                if (trailingEvent.isNotEmpty() && trailingData.isNotEmpty()) {
+                    parseStreamEvent(trailingEvent, trailingData)?.let { onEvent(it) }
+                }
+            }
+        }
+        result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+        result
+    }
+
+    private fun parseStreamEvent(eventName: String, rawJson: String): DeskStreamEvent? = runCatching {
+        val obj = json.parseToJsonElement(rawJson).jsonObject
+        when (eventName) {
+            "step" -> DeskStreamEvent.Step(
+                stepId = obj["step_id"]?.jsonPrimitive?.intOrNull ?: 0,
+                statusText = obj["status_text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                url = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "frame" -> DeskStreamEvent.Frame(
+                url = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                screenshotBase64 = obj["screenshot_base64"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "tab_update" -> {
+                val tabsArr = obj["tabs"]?.jsonArray.orEmpty()
+                val tabs = tabsArr.mapNotNull { el ->
+                    runCatching { json.decodeFromJsonElement<DeskVisitedTab>(el) }.getOrNull()
+                }
+                DeskStreamEvent.TabUpdate(tabs)
+            }
+            "handoff" -> DeskStreamEvent.Handoff(
+                reason = obj["reason"]?.jsonPrimitive?.contentOrNull
+                    ?: "Needs your browser — login or CAPTCHA detected.",
+                url = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "done" -> {
+                val sources = obj["sources"]?.jsonArray?.mapNotNull { el ->
+                    runCatching { json.decodeFromJsonElement<DeskSourceLink>(el) }.getOrNull()
+                }.orEmpty()
+                val steps = obj["steps_summary"]?.jsonArray?.mapNotNull { el ->
+                    runCatching {
+                        val sObj = el.jsonObject
+                        val label = sObj["status_text"]?.jsonPrimitive?.contentOrNull
+                            ?: sObj["label"]?.jsonPrimitive?.contentOrNull
+                            ?: return@runCatching null
+                        DeskStepRecord(
+                            label = label,
+                            url = sObj["url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        )
+                    }.getOrNull()
+                }.orEmpty()
+                val handoff = obj["handoff"]?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.let {
+                    runCatching { json.decodeFromJsonElement<DeskHandoffInfo>(it) }.getOrNull()
+                }
+                val watch = obj["watch"]?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.let {
+                    runCatching { json.decodeFromJsonElement<DeskWatchSuggestion>(it) }.getOrNull()
+                }
+                DeskStreamEvent.Done(
+                    replyMarkdown = obj["reply_markdown"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    sources = sources,
+                    stepsSummary = steps,
+                    error = obj["error"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    handoff = handoff,
+                    watch = watch,
+                    quotaCharged = obj["quota_charged"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+            }
+            else -> null
+        }
+    }.getOrNull()
 
     suspend fun chat(
         threadId: Long,

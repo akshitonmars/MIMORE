@@ -29,12 +29,14 @@ import com.mimore.app.desk.DeskBrowserController
 import com.mimore.app.desk.DeskChatEngine
 import com.mimore.app.desk.DeskCommandMatcher
 import com.mimore.app.desk.DeskForegroundService
+import com.mimore.app.desk.DeskLiveFrame
 import com.mimore.app.desk.DeskRepository
 import com.mimore.app.desk.DeskSourceLink
 import com.mimore.app.desk.DeskStepRecord
 import com.mimore.app.desk.DeskTaskStatus
 import com.mimore.app.desk.DeskTaskType
 import com.mimore.app.desk.DeskUrlHelper
+import com.mimore.app.desk.DeskVisitedTab
 import com.mimore.app.desk.DeskWatchWorker
 import com.mimore.app.data.db.LibraryItemEntity
 import com.mimore.app.data.db.MemoryCategory
@@ -280,6 +282,8 @@ class MimoreMainViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val activeDeskThreadId: StateFlow<Long?> = deskChatEngine.activeThreadId
     val deskTurnRunning: StateFlow<Boolean> = deskChatEngine.isTurnRunning
+    val deskLiveFrames: StateFlow<Map<Long, DeskLiveFrame>> = deskChatEngine.liveFrames
+    val deskVisitedTabs: StateFlow<List<DeskVisitedTab>> = deskChatEngine.activeThreadTabs
     val deskMessages: StateFlow<List<DeskMessageEntity>> = activeDeskThreadId
         .flatMapLatest { threadId ->
             if (threadId == null || threadId <= 0L) flowOf(emptyList())
