@@ -39,8 +39,8 @@ class DeskApiClient @Inject constructor(
     private val client = OkHttpTransport.sharedClient
     private val streamClient by lazy {
         OkHttpTransport.sharedClient.newBuilder()
-            .readTimeout(70, TimeUnit.SECONDS)
-            .callTimeout(75, TimeUnit.SECONDS)
+            .readTimeout(160, TimeUnit.SECONDS)
+            .callTimeout(180, TimeUnit.SECONDS)
             .build()
     }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
