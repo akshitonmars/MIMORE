@@ -150,7 +150,11 @@ class MainActivity : ComponentActivity() {
                 val deskMessages by viewModel.deskMessages.collectAsStateWithLifecycle()
                 val deskVisitedTabs by viewModel.deskVisitedTabs.collectAsStateWithLifecycle()
                 val deskLiveFrames by viewModel.deskLiveFrames.collectAsStateWithLifecycle()
+                val deskMessageFrames by viewModel.deskMessageFrames.collectAsStateWithLifecycle()
+                val deskTabThumbnails by viewModel.deskTabThumbnails.collectAsStateWithLifecycle()
                 val deskTurnRunning by viewModel.deskTurnRunning.collectAsStateWithLifecycle()
+                val deskActiveTurnStartedAtMs by viewModel.deskActiveTurnStartedAtMs.collectAsStateWithLifecycle()
+                val deskTaskMode by viewModel.deskTaskMode.collectAsStateWithLifecycle()
                 val deskActiveTabId by viewModel.deskActiveTabId.collectAsStateWithLifecycle()
                 val pendingDeskOpen by viewModel.pendingDeskOpen.collectAsStateWithLifecycle()
                 val pendingDeskOpenUrl by viewModel.pendingDeskOpenUrl.collectAsStateWithLifecycle()
@@ -412,6 +416,7 @@ class MainActivity : ComponentActivity() {
                                 preferences = preferences,
                                 sidebarOpen = sidebarOpen,
                                 deskThreads = deskThreads,
+                                deskRunning = deskTurnRunning,
                                 onOpenDesk = {
                                     sidebarOpen = false
                                     pushSubpage(MimoreSubpage.DESK)
@@ -759,12 +764,20 @@ class MainActivity : ComponentActivity() {
                                 messages = deskMessages,
                                 visitedTabs = deskVisitedTabs,
                                 liveFrames = deskLiveFrames,
+                                messageFrames = deskMessageFrames,
+                                tabThumbnails = deskTabThumbnails,
                                 isTurnRunning = deskTurnRunning,
+                                activeTurnStartedAtMs = deskActiveTurnStartedAtMs,
+                                selectedTaskMode = deskTaskMode,
+                                onSelectTaskMode = viewModel::setDeskTaskMode,
                                 decodeSteps = viewModel::decodeDeskSteps,
                                 decodeSources = viewModel::decodeDeskSources,
+                                decodeFollowUps = viewModel::decodeDeskFollowUps,
                                 onBack = ::popSubpage,
                                 onNewChat = viewModel::startNewDeskChat,
-                                onSendPrompt = { prompt -> viewModel.sendDeskPrompt(prompt) },
+                                onSendPrompt = { prompt, seedUrl -> viewModel.sendDeskPrompt(prompt, seedUrl) },
+                                onRegenerateMessage = viewModel::regenerateDeskMessage,
+                                onEditAndResend = viewModel::editAndResendDeskMessage,
                                 onStopTurn = viewModel::stopDeskTurn,
                                 onOpenExternalUrl = { url -> DeskExternalBrowser.openUrl(this@MainActivity, url) },
                                 onOpenVoiceAssist = viewModel::openAssistSheet,

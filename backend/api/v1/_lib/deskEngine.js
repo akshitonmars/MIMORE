@@ -389,15 +389,36 @@ Return ONLY valid JSON:
   "summary": "1-2 concise sentences explaining what changed relative to the condition."
 }`;
 
-async function chargeCompletedDeskRunOnce(sql, userId, runId, goalPreview, timeZone, stepsUsed = 1) {
+async function chargeCompletedDeskRunOnce(
+  sql,
+  userId,
+  runId,
+  goalPreview,
+  timeZone,
+  stepsUsed = 1,
+  { isContinuation = false } = {},
+) {
   const cleanRunId = String(runId || '').trim().slice(0, 80);
   if (!cleanRunId) return false;
   const reqId = `desk:${cleanRunId}`;
   const tz = normalizeTimezone(timeZone);
   const nowMs = Date.now();
   const localDate = formatLocalDate(nowMs, tz);
-  const safeSteps = Math.max(1, Math.min(30, Number(stepsUsed) || 1));
+  const safeSteps = Math.max(1, Math.min(60, Number(stepsUsed) || 1));
   try {
+    if (isContinuation) {
+      const [updated] = await sql`
+        UPDATE public.task_usage_events
+        SET
+          steps_used = LEAST(250, COALESCE(steps_used, 0) + ${safeSteps}),
+          finished_at = now(),
+          status = 'completed'
+        WHERE user_id = ${userId}::uuid
+          AND client_request_id = ${reqId}
+        RETURNING id
+      `;
+      if (updated?.id) return false; // Continuation grouped under same Desk task; do not double-charge.
+    }
     const [profile] = await sql`SELECT plan FROM public.profiles WHERE id = ${userId}::uuid LIMIT 1`;
     const limits = limitsForPlan(profile?.plan);
     const [inserted] = await sql`
@@ -425,6 +446,18 @@ async function chargeCompletedDeskRunOnce(sql, userId, runId, goalPreview, timeZ
     console.warn('[deskEngine] idempotent charge skipped:', err?.message || err);
     return false;
   }
+}
+
+export function resolveDeskChargeKey({ threadId = '', turnId = '', isContinuation = false } = {}) {
+  const cleanThread = String(threadId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  if (cleanThread && cleanThread !== '0') {
+    return { runKey: `thread_${cleanThread}`, isContinuation: Boolean(isContinuation) };
+  }
+  const cleanTurn = String(turnId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (cleanTurn) {
+    return { runKey: `turn_${cleanTurn}`, isContinuation: false };
+  }
+  return { runKey: '', isContinuation: false };
 }
 
 async function checkQuotaForNewDeskRun(sql, userId, runId, timeZone) {
@@ -839,6 +872,132 @@ const LATEST_PAGE_MARKDOWN_CAP = 10000;
 const EARLIER_PAGE_MARKDOWN_CAP = 2400;
 const TOTAL_PROMPT_PAGES_CAP = 16500;
 
+export function normalizeTaskMode(rawMode) {
+  return String(rawMode || '').trim().toLowerCase() === 'deep' ? 'deep' : 'quick';
+}
+
+export function getResearchModeConfig(rawMode) {
+  const mode = normalizeTaskMode(rawMode);
+  if (mode === 'deep') {
+    return {
+      mode: 'deep',
+      budgetMs: 215000,
+      minQueries: 6,
+      maxQueries: 8,
+      maxCandidates: 75,
+      wave1HttpLimit: 25,
+      wave1SteelLimit: 4,
+      enableWave2: true,
+      wave2QueriesMax: 6,
+      wave2HttpLimit: 22,
+      wave2SteelLimit: 3,
+      enableWave3: true,
+      wave3CutoffElapsedMs: 150000,
+      wave3QueriesMax: 3,
+      wave3HttpLimit: 12,
+      wave3SteelLimit: 2,
+      synthMaxTokens: 4000,
+      digestBudget: 76000,
+      maxSources: 24,
+      minRemainingForHttpMs: 26000,
+      minRemainingForSteelMs: 24000,
+    };
+  }
+  return {
+    mode: 'quick',
+    budgetMs: 55000,
+    minQueries: 3,
+    maxQueries: 4,
+    maxCandidates: 28,
+    wave1HttpLimit: 12,
+    wave1SteelLimit: 2,
+    enableWave2: false,
+    wave2QueriesMax: 0,
+    wave2HttpLimit: 0,
+    wave2SteelLimit: 0,
+    enableWave3: false,
+    wave3CutoffElapsedMs: 0,
+    wave3QueriesMax: 0,
+    wave3HttpLimit: 0,
+    wave3SteelLimit: 0,
+    synthMaxTokens: 1800,
+    digestBudget: 32000,
+    maxSources: 12,
+    minRemainingForHttpMs: 16000,
+    minRemainingForSteelMs: 14000,
+  };
+}
+
+export function sanitizeThreadTitle(rawTitle, fallbackPrompt = '') {
+  const clean = String(rawTitle || '')
+    .replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, '')
+    .replace(/[.!?:;,\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (clean.length >= 3 && clean.length <= 58) {
+    return clean;
+  }
+  const words = String(fallbackPrompt || '')
+    .replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, '')
+    .replace(/https?:\/\/\S+/gi, (m) => extractDomain(m))
+    .replace(/[^a-zA-Z0-9₹$€£+\-./&\s()]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return 'New Desk chat';
+  return words.slice(0, 6).join(' ').slice(0, 48).replace(/\s+\S*$/, (m) => (words.length > 6 ? '' : m)).trim() || 'Desk research';
+}
+
+export function stripTrailingSourcesSection(markdown) {
+  let out = String(markdown || '').trim();
+  // Remove trailing "Sources", "Sources Ledger", or "References" section containing URLs/citations.
+  const trailingSectionRe = /\n{1,3}(?:#{1,4}\s*|\*{2})(?:sources(?:\s+ledger)?|references|citations|web\s+sources):?(?:\*{2})?:?\s*\n[\s\S]*$/i;
+  const match = out.match(trailingSectionRe);
+  if (match && /https?:\/\/|\[\d+\]|\-\s+\[/.test(match[0])) {
+    out = out.slice(0, match.index).trim();
+  }
+  // Also trim orphan trailing horizontal rule left behind.
+  out = out.replace(/\n+(?:---|\*\*\*)\s*$/, '').trim();
+  return out;
+}
+
+export function extractFollowUpsAndCleanMarkdown(rawMarkdown, { checklist = [], lastUserMsg = '' } = {}) {
+  let text = String(rawMarkdown || '').trim();
+  let followUps = [];
+  const markerRe = /<!--\s*FOLLOW_UPS\s*:\s*(\[[\s\S]*?\])\s*-->/i;
+  const m = text.match(markerRe);
+  if (m) {
+    text = text.replace(markerRe, '').trim();
+    try {
+      const parsed = JSON.parse(m[1]);
+      if (Array.isArray(parsed)) {
+        followUps = parsed
+          .map((item) => String(item || '').replace(/^["']|["']$/g, '').trim())
+          .filter((item) => item.length >= 6 && item.length <= 72)
+          .slice(0, 3);
+      }
+    } catch {
+      followUps = [];
+    }
+  }
+  text = stripTrailingSourcesSection(text);
+  if (followUps.length === 0) {
+    const cleanTopic = sanitizeThreadTitle('', lastUserMsg).slice(0, 32);
+    if (checklist.length >= 2) {
+      followUps = [
+        `Compare pros and cons for ${cleanTopic}`,
+        `Show hidden costs or edge cases`,
+      ].slice(0, 2);
+    } else if (cleanTopic && cleanTopic !== 'New Desk chat') {
+      followUps = [
+        `Dig deeper into ${cleanTopic} trade-offs`,
+        `Compare top alternatives side by side`,
+      ];
+    }
+  }
+  return { markdown: text, followUps };
+}
+
 const PASSIVE_REFUSAL_RE = /\b(i haven['’]t fetched|i have not fetched|i haven['’]t searched|i can perform a quick (?:web )?search|if you['’]d like me to (?:search|check|look up|fetch)|just let me know to proceed|would you like me to (?:search|check|browse|fetch)|i don['’]t have live (?:access|browsing|internet)|let me know if you want me to look)\b/i;
 
 export function isPassiveRefusalText(text) {
@@ -880,50 +1039,61 @@ export function extractExplicitUrlFromMessage(text) {
   return '';
 }
 
-const DESK_ROUTER_PLAN_SYSTEM_PROMPT = `You are Desk's autonomous Deep Research Planner inside Mimore.
-Given the user's conversation and latest message, decide whether to answer directly from existing thread context ("chat") OR run autonomous multi-wave Deep Research ("research").
+const DESK_ROUTER_PLAN_SYSTEM_PROMPT = `You are Desk's autonomous Research Planner inside Mimore.
+Given the user's conversation, latest message, and requested TASK_MODE ("quick" or "deep"), decide whether to answer directly from existing thread context ("chat") OR run autonomous live web research ("research").
 
 CRITICAL RULES:
+- ALWAYS generate a crisp, polished 3–6 word "thread_title" (no quotes, no trailing period, e.g., "Small Local LLMs Late 2026" or "Chandigarh to Manali Budget Trip").
 - Use "mode": "chat" ONLY for pure chit-chat, simple math, writing/rewriting, or follow-ups already completely answered in CONVERSATION.
 - Use "mode": "research" for ANY question involving live prices, specs, comparisons, trips/itineraries, buses/trains/flights, hotels/hostels, weather, news, reviews, budgets, schedules, or current facts.
 - NEVER ask the user for permission to search or browse!
 - When "mode": "research":
-  - Write 4–6 diverse, specific, independent search "queries" (different angles: official/pricing, specs/details, reviews/alternatives, forecast/logistics).
-  - Write a concrete "checklist" of 3–6 verifiable facts needed for a complete answer.
+  - For TASK_MODE="quick": write 3–4 focused, diverse search "queries" and 3–4 "checklist" facts.
+  - For TASK_MODE="deep": write 6–8 deep, orthogonal search "queries" (covering official docs/primary sources, pricing/tariffs, independent benchmarks/reviews, recent 2026 updates, edge cases, and competing alternatives) and a strict 5–7 point "checklist".
 - Optional "watch" (ONLY if user explicitly asks to monitor/track a price or page change): return "mode": "chat" with a reassuring "reply_markdown" and "watch": {"url":"https://...","condition":"...","interval_minutes":60}.
 
 Return ONLY valid JSON:
 {
+  "thread_title": "Short Polished Title",
   "mode": "chat | research",
   "reply_markdown": "Complete answer ONLY when mode='chat'",
-  "queries": ["query 1", "query 2", "query 3", "query 4"],
+  "queries": ["query 1", "query 2", "query 3"],
   "checklist": ["fact 1", "fact 2", "fact 3"],
+  "follow_ups": ["Optional 4-8 word next question"],
   "watch": null
 }`;
 
 const DESK_GAP_CHECK_SYSTEM_PROMPT = `You are Desk's research gap checker.
 Compare the gathered evidence notes against the user's verification checklist.
-Determine whether we have enough concrete, verified facts (exact names, prices, dates, numbers) to write a thorough answer — or if 2–3 targeted Wave 2 follow-up search queries are needed.
+Identify any missing numbers, outdated dates, conflicting claims across sources, or unverified official primary specs.
+Return targeted follow-up search queries aimed at primary docs, live pricing, or independent benchmarks.
 
 Return ONLY valid JSON:
 {
   "complete": true,
-  "missing_items": ["item still vague or missing"],
+  "missing_items": ["item still vague, conflicting, or missing"],
   "followup_queries": ["targeted follow-up query 1", "targeted follow-up query 2"]
 }`;
 
-const DESK_SYNTHESIS_SYSTEM_PROMPT = `You are Desk, Mimore's autonomous Deep Research assistant.
-You have just completed multi-wave live web research across dozens of pages (fast search + batch reading + Steel.dev headless browser inspection).
+const DESK_SYNTHESIS_SYSTEM_PROMPT = `You are Desk, Mimore's flagship Deep Research analyst — write with the precision, clarity, and editorial polish of a frontier research report.
 
-Write a thorough, crisp, well-structured Markdown report answering the user's request directly from the gathered evidence:
-- Use Markdown tables for comparisons, itineraries, specs, or budget breakdowns.
-- Include exact numbers, prices, currencies, dates, names, and links when available in the evidence.
-- Cite sources inline or in a clean closing Sources list using exact URLs from the evidence ledger.
-- Be honest if a specific niche detail wasn't publicly listed after checking multiple sources, while still giving concrete verified estimates/alternatives.
+REQUIRED STRUCTURE & PACING:
+1. **Direct Executive Verdict**: Open immediately with a crisp 1–2 sentence blockquote (> ...) delivering the core verdict/answer. Zero robotic openers like "Below is an exhaustive comparison...".
+2. **Comparison / Breakdown Table**: Whenever comparing options, specs, prices, budgets, schedules, or trade-offs, include a clean GitHub-Flavored Markdown table (| Option | ... | with | :--- | alignment row).
+3. **Scannable Deep-Dive Sections**: Use clear ## and ### headings, concise **bold-lead** bullet points, *italic* nuance, and ==highlight== sparingly on the 3–6 most important numbers, dates, prices, or winners (example: ==₹1,450== or ==Best Overall==).
+4. **Decisive Final Recommendation**: Close with a crisp blockquote (> ...) giving conditional guidance ("Choose X if..., choose Y if...").
+
+INLINE CITATIONS & SOURCES DISCIPLINE:
+- Cite factual claims inline using numbered brackets like [1], [2] matching the exact indices in NUMBERED_SOURCES below.
+- Do NOT write a "Sources", "Sources Ledger", or "References" section or raw URL dump at the bottom of your Markdown body — the app displays sources natively in a dedicated Sources drawer.
+
+FOLLOW-UP SUGGESTIONS:
+- On the very last line of your output, append EXACTLY one HTML comment containing 2–3 sharp, specific 4–8 word next-step prompts:
+<!--FOLLOW_UPS: ["Prompt one", "Prompt two", "Prompt three"]-->
 
 HARD PROHIBITIONS:
 - NEVER say "I haven't fetched...", "I haven't checked...", "I can perform a quick web search if you'd like", or "Just let me know to proceed".
-- NEVER ask the user for permission to browse or research — you already did the research. Deliver the complete answer now.`;
+- NEVER ask the user for permission to browse or research — you already did the research. Deliver the complete report now.`;
 
 const HIGH_VALUE_URL_RE = /(?:price|pricing|fare|tariff|ticket|hotel|hostel|booking|makemytrip|goibibo|hostelworld|zostel|tripadvisor|gsmarena|91mobiles|smartprix|flipkart|amazon|weather|accuweather|timeanddate|imd|redbus|hrtc|abhibus|official|specs|review|compare|wikipedia|reuters|bloomberg|techcrunch|theverge)/i;
 
@@ -959,15 +1129,20 @@ export function rankCandidateUrls(candidates, visitedSet = new Set()) {
   return scored.sort((a, b) => b.score - a.score);
 }
 
-function buildFallbackQueries(userQuery) {
+function buildFallbackQueries(userQuery, count = 4) {
   const clean = String(userQuery || '').trim().slice(0, 140);
   if (!clean) return [];
-  return [
+  const bank = [
     clean,
     `${clean} latest details prices 2026`,
-    `${clean} comparison review`,
-    `${clean} official guide costs`,
+    `${clean} comparison review benchmarks`,
+    `${clean} official docs specifications`,
+    `${clean} real user pros cons reddit`,
+    `${clean} pricing alternatives cost breakdown`,
+    `${clean} edge cases limitations updates`,
+    `${clean} complete guide analysis`,
   ];
+  return bank.slice(0, Math.max(3, Math.min(8, count)));
 }
 
 function buildEvidenceDigest({ searchResults = [], pages = [], maxTotalChars = SYNTHESIS_PROMPT_CHAR_BUDGET }) {
@@ -1052,7 +1227,7 @@ function buildFallbackReportFromEvidence({ lastUserMsg, searchResults = [], page
   return lines.join('\n');
 }
 
-function normalizeSourcesList(rawSources, fallbackVisited = []) {
+function normalizeSourcesList(rawSources, fallbackVisited = [], maxCount = 12) {
   const seen = new Set();
   const out = [];
   const pushIfValid = (title, url) => {
@@ -1068,13 +1243,13 @@ function normalizeSourcesList(rawSources, fallbackVisited = []) {
   };
   if (Array.isArray(rawSources)) {
     for (const s of rawSources) {
-      if (out.length >= 6) break;
+      if (out.length >= maxCount) break;
       pushIfValid(s?.title || s?.domain, s?.url);
     }
   }
   if (out.length === 0 && Array.isArray(fallbackVisited)) {
     for (const p of fallbackVisited) {
-      if (out.length >= 6) break;
+      if (out.length >= maxCount) break;
       pushIfValid(p?.title, p?.url);
     }
   }
@@ -1232,7 +1407,7 @@ function upsertVisitedTab(tabs, url, title) {
     return next;
   }
   const id = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  return [...tabs, { id, title: cleanTitle, url: cleanUrl }].slice(-12);
+  return [...tabs, { id, title: cleanTitle, url: cleanUrl }].slice(-24);
 }
 
 /**
@@ -1251,6 +1426,8 @@ export async function runDeskChatStreamLoop({
   messages = [],
   existingTabs = [],
   seedUrl = '',
+  taskMode = 'quick',
+  isContinuation = false,
   emit,
   isAborted = () => false,
   callLlm = callDeskJsonLlm,
@@ -1259,15 +1436,27 @@ export async function runDeskChatStreamLoop({
   fetchHttp = (url) => fetchHttpPageMarkdown(url, { timeoutMs: HTTP_PAGE_TIMEOUT_MS }),
   searchWeb = (q) => runFastWebSearch(q, process.env, { maxSources: 10, concise: false, timeoutMs: 9000 }),
   onChargeQuota = async () => {},
-  budgetMs = RESEARCH_BUDGET_MS,
-  wave1HttpLimit = WAVE1_HTTP_LIMIT,
-  wave1SteelLimit = WAVE1_STEEL_LIMIT,
-  wave2HttpLimit = WAVE2_HTTP_LIMIT,
-  wave2SteelLimit = WAVE2_STEEL_LIMIT,
+  budgetMs,
+  wave1HttpLimit,
+  wave1SteelLimit,
+  wave2HttpLimit,
+  wave2SteelLimit,
+  wave3HttpLimit,
+  wave3SteelLimit,
   nowFn = () => Date.now(),
 } = {}) {
+  const cfg = getResearchModeConfig(taskMode);
+  const effectiveBudgetMs = Number.isFinite(budgetMs) ? budgetMs : cfg.budgetMs;
+  const effWave1Http = Number.isFinite(wave1HttpLimit) ? wave1HttpLimit : cfg.wave1HttpLimit;
+  const effWave1Steel = Number.isFinite(wave1SteelLimit) ? wave1SteelLimit : cfg.wave1SteelLimit;
+  const effWave2Http = Number.isFinite(wave2HttpLimit) ? wave2HttpLimit : cfg.wave2HttpLimit;
+  const effWave2Steel = Number.isFinite(wave2SteelLimit) ? wave2SteelLimit : cfg.wave2SteelLimit;
+  const effWave3Http = Number.isFinite(wave3HttpLimit) ? wave3HttpLimit : cfg.wave3HttpLimit;
+  const effWave3Steel = Number.isFinite(wave3SteelLimit) ? wave3SteelLimit : cfg.wave3SteelLimit;
+
   const startMs = nowFn();
-  const remainingMs = () => budgetMs - (nowFn() - startMs);
+  const elapsedMs = () => Math.max(0, nowFn() - startMs);
+  const remainingMs = () => effectiveBudgetMs - elapsedMs();
   let stepCounter = 0;
 
   let visitedTabs = Array.isArray(existingTabs)
@@ -1288,8 +1477,13 @@ export async function runDeskChatStreamLoop({
   const visitedSet = new Set();
   const stepsSummary = [];
   let steelUsedCount = 0;
+  let livePagesCount = 0;
 
   const lastUserMsg = [...messages].reverse().find((m) => String(m?.role || '').toLowerCase() === 'user')?.content || '';
+  const userMessageCount = messages.filter((m) => String(m?.role || '').toLowerCase() === 'user').length;
+  const shouldGenerateTitle = !isContinuation && userMessageCount <= 1;
+  let generatedTitle = shouldGenerateTitle ? sanitizeThreadTitle('', lastUserMsg) : '';
+
   const conversationText = messages
     .slice(-16)
     .map((m) => `${String(m?.role || 'user').toUpperCase()}: ${String(m?.content || '').trim().slice(0, 900)}`)
@@ -1299,19 +1493,40 @@ export async function runDeskChatStreamLoop({
     stepCounter += 1;
     const entry = {
       step_id: stepCounter,
-      status_text: String(statusText || 'Researching…').slice(0, 100),
+      status_text: String(statusText || 'Researching…').slice(0, 110),
       ...(url ? { url } : {}),
     };
     stepsSummary.push(entry);
     emit('step', entry);
   };
 
+  const countUniqueSources = () => {
+    const urls = new Set();
+    for (const p of readPages) {
+      if (p?.url) urls.add(p.url.split('#')[0].toLowerCase());
+    }
+    for (const sr of searchResults) {
+      for (const s of sr.sources || []) {
+        if (s?.url) urls.add(s.url.split('#')[0].toLowerCase());
+      }
+    }
+    return urls.size;
+  };
+
+  const buildDoneMeta = (extraSourcesCount = null, extraFollowUps = []) => ({
+    task_mode: cfg.mode,
+    elapsed_ms: elapsedMs(),
+    sources_count: extraSourcesCount != null ? extraSourcesCount : countUniqueSources(),
+    live_pages_count: livePagesCount,
+    ...(generatedTitle ? { thread_title: generatedTitle } : {}),
+    ...(Array.isArray(extraFollowUps) && extraFollowUps.length > 0 ? { follow_ups: extraFollowUps } : {}),
+  });
+
   const recordPage = (snap, emitTab = true) => {
     const finalUrl = String(snap.url || '').trim().split('#')[0];
     if (!finalUrl || !isSafePublicHttpUrl(finalUrl)) return false;
     visitedSet.add(finalUrl.toLowerCase());
     const finalTitle = String(snap.title || extractDomain(finalUrl)).trim().slice(0, 120);
-    // Avoid duplicate page records when upgrading an HTTP read to a richer Steel scrape.
     const existingIdx = readPages.findIndex((p) => p.url.toLowerCase() === finalUrl.toLowerCase());
     const pageRecord = {
       url: finalUrl,
@@ -1325,6 +1540,9 @@ export async function runDeskChatStreamLoop({
     } else {
       readPages.push(pageRecord);
     }
+    if (snap.source === 'steel') {
+      livePagesCount = readPages.filter((p) => p.source === 'steel').length;
+    }
     if (emitTab) {
       visitedTabs = upsertVisitedTab(visitedTabs, finalUrl, finalTitle);
       emit('tab_update', { tabs: visitedTabs });
@@ -1335,7 +1553,7 @@ export async function runDeskChatStreamLoop({
   const inspectWithSteel = async (targetUrl, labelPrefix = 'Inspecting', { forceHandoffOnBlock = false } = {}) => {
     const cleanUrl = String(targetUrl || '').trim().split('#')[0];
     if (!isSafePublicHttpUrl(cleanUrl) || isSearchEngineUrl(cleanUrl)) return { skipped: true };
-    if (isAborted() || remainingMs() < 20000) return { skipped: true };
+    if (isAborted() || remainingMs() < cfg.minRemainingForSteelMs) return { skipped: true };
 
     emitStep(`${labelPrefix} ${extractDomain(cleanUrl)}…`, cleanUrl);
     const snap = await fetchSnapshot(cleanUrl, { screenshot: true, delayMs: 1000, preferHttpFallback: true });
@@ -1362,6 +1580,7 @@ export async function runDeskChatStreamLoop({
         handoff: { reason, url: handoffUrl },
         error: false,
         quota_charged: false,
+        ...buildDoneMeta(visitedTabs.length),
       });
       return { terminated: true };
     }
@@ -1423,7 +1642,7 @@ export async function runDeskChatStreamLoop({
     let readCount = 0;
 
     for (let i = 0; i < queue.length; i += HTTP_BATCH_SIZE) {
-      if (isAborted() || remainingMs() < 32000) break;
+      if (isAborted() || remainingMs() < cfg.minRemainingForHttpMs) break;
       const chunk = queue.slice(i, i + HTTP_BATCH_SIZE);
       const settled = await Promise.allSettled(chunk.map((item) => fetchHttp(item.url)));
       if (isAborted()) break;
@@ -1439,7 +1658,6 @@ export async function runDeskChatStreamLoop({
           readCount += 1;
           chunkAdded = true;
         } else {
-          // Candidate for Steel.dev JS-rendered live scrape (if not clearly blocked by auth wall).
           const needsBrowser = res.status === 'fulfilled' && res.value?.needs_user_browser;
           if (!needsBrowser) {
             sparseUrls.push({ ...item, fromSteelPriority: true });
@@ -1460,6 +1678,9 @@ export async function runDeskChatStreamLoop({
   const wantsLogin = isLoginOrCredentialRequest(lastUserMsg);
 
   if (effectiveSeedUrl) {
+    if (shouldGenerateTitle) {
+      generatedTitle = extractDomain(effectiveSeedUrl);
+    }
     const seeded = await inspectWithSteel(effectiveSeedUrl, 'Opening', { forceHandoffOnBlock: true });
     if (seeded.aborted || seeded.terminated) return;
 
@@ -1475,13 +1696,13 @@ export async function runDeskChatStreamLoop({
         handoff: { reason: LOGIN_HANDOFF_REASON, url: handoffUrl },
         error: false,
         quota_charged: false,
+        ...buildDoneMeta(visitedTabs.length),
       });
       return;
     }
 
-    // Feed links discovered on the direct target page into candidate pool.
     if (seeded.ok && Array.isArray(seeded.page?.links)) {
-      for (const l of seeded.page.links.slice(0, 10)) {
+      for (const l of seeded.page.links.slice(0, 12)) {
         if (l?.url) candidatePool.push({ url: l.url, title: l.title, snippet: '' });
       }
     }
@@ -1493,18 +1714,23 @@ export async function runDeskChatStreamLoop({
       steps_summary: stepsSummary,
       error: false,
       quota_charged: false,
+      ...buildDoneMeta(0),
     });
     return;
   }
 
   // Stage 0 — Mode Router & Stage 1 — Query Decomposition
-  emitStep('Planning research strategy…');
+  emitStep(
+    cfg.mode === 'deep'
+      ? 'Deep Research · planning strategy…'
+      : 'Planning research strategy…',
+  );
   let plan = null;
   try {
     const routerRes = await callLlm({
       systemPrompt: DESK_ROUTER_PLAN_SYSTEM_PROMPT,
-      userPrompt: `CONVERSATION:\n${conversationText}${seedUrl ? `\nSEED_URL: ${seedUrl}` : ''}`,
-      maxTokens: 700,
+      userPrompt: `TASK_MODE: ${cfg.mode}\nCONVERSATION:\n${conversationText}${seedUrl ? `\nSEED_URL: ${seedUrl}` : ''}`,
+      maxTokens: 900,
       temperature: 0.15,
     });
     plan = routerRes?.parsed || null;
@@ -1512,6 +1738,10 @@ export async function runDeskChatStreamLoop({
     console.warn('[deskEngine] planner LLM fallback:', err?.message || err);
   }
   if (isAborted()) return;
+
+  if (shouldGenerateTitle && plan?.thread_title) {
+    generatedTitle = sanitizeThreadTitle(plan.thread_title, lastUserMsg);
+  }
 
   const planMode = String(plan?.mode || 'research').trim().toLowerCase();
   const directReply = String(plan?.reply_markdown || '').trim();
@@ -1532,100 +1762,160 @@ export async function runDeskChatStreamLoop({
         watch = { url: wUrl, condition: wCond, interval_minutes: wIv };
       }
     }
+    const planFollowUps = Array.isArray(plan?.follow_ups)
+      ? plan.follow_ups.map((x) => String(x || '').trim()).filter((x) => x.length >= 6 && x.length <= 72).slice(0, 3)
+      : [];
     const charged = Boolean(await onChargeQuota(Math.max(1, stepsSummary.length)));
     emit('done', {
-      reply_markdown: directReply,
+      reply_markdown: stripTrailingSourcesSection(directReply),
       sources: [],
       steps_summary: stepsSummary,
       ...(watch ? { watch } : {}),
       error: false,
       quota_charged: charged,
+      ...buildDoneMeta(0, planFollowUps),
     });
     return;
   }
 
   let wave1Queries = Array.isArray(plan?.queries)
-    ? plan.queries.map((q) => String(q || '').trim()).filter(Boolean).slice(0, 6)
+    ? plan.queries.map((q) => String(q || '').trim()).filter(Boolean).slice(0, cfg.maxQueries)
     : [];
-  if (wave1Queries.length < 2) {
-    wave1Queries = buildFallbackQueries(lastUserMsg);
+  if (wave1Queries.length < Math.min(2, cfg.minQueries)) {
+    wave1Queries = buildFallbackQueries(lastUserMsg, cfg.minQueries);
   }
   const checklist = Array.isArray(plan?.checklist)
-    ? plan.checklist.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 6)
+    ? plan.checklist.map((c) => String(c || '').trim()).filter(Boolean).slice(0, cfg.mode === 'deep' ? 7 : 4)
     : [];
 
-  // Stage 2 — Wave 1: Wide Parallel Search
-  emitStep(`Running ${wave1Queries.length} parallel searches…`);
+  // Stage 2 — Wave 1: Wide Parallel Search + Batch Reader + Steel Visual Inspection
+  emitStep(
+    cfg.mode === 'deep'
+      ? `Wave 1 · running ${wave1Queries.length} orthogonal searches…`
+      : `Quick scan · running ${wave1Queries.length} parallel searches…`,
+  );
   await runParallelSearches(wave1Queries);
   if (isAborted()) return;
 
-  const rankedWave1 = rankCandidateUrls(candidatePool, visitedSet).slice(0, MAX_CANDIDATE_URLS);
+  const rankedWave1 = rankCandidateUrls(candidatePool, visitedSet).slice(0, cfg.maxCandidates);
   if (rankedWave1.length > 0) {
-    emitStep(`Found ${rankedWave1.length} sources · reading top pages…`);
+    emitStep(
+      cfg.mode === 'deep'
+        ? `Wave 1 · sweeping ${rankedWave1.length} sources…`
+        : `Found ${rankedWave1.length} sources · reading top pages…`,
+    );
   }
 
-  // Fast HTTP Batch Reader (zero Steel credits burned on static/article pages)
-  const { sparseUrls } = await readHttpBatch(rankedWave1, wave1HttpLimit);
+  const { sparseUrls } = await readHttpBatch(rankedWave1, effWave1Http);
   if (isAborted()) return;
 
-  // Steel.dev Live Visual Inspection (3–5 highest-value or JS-heavy/sparse pages)
   const steelCandidatesWave1 = rankCandidateUrls(
     [
       ...sparseUrls,
-      ...rankedWave1.slice(0, 8).map((c) => ({ ...c, fromSteelPriority: true })),
+      ...rankedWave1.slice(0, cfg.mode === 'deep' ? 10 : 5).map((c) => ({ ...c, fromSteelPriority: true })),
     ],
-    new Set(), // Allow Steel to visually upgrade top HTTP-read pages with live screenshots & JS DOM!
+    new Set(),
   )
     .filter((c) => !readPages.some((p) => p.url.toLowerCase() === c.url.toLowerCase() && p.source === 'steel'))
-    .slice(0, wave1SteelLimit);
+    .slice(0, effWave1Steel);
 
   for (const cand of steelCandidatesWave1) {
-    if (isAborted() || remainingMs() < 30000) break;
+    if (isAborted() || remainingMs() < cfg.minRemainingForSteelMs) break;
     const outcome = await inspectWithSteel(cand.url, 'Inspecting');
     if (outcome.aborted || outcome.terminated) return;
   }
 
-  // Stage 3 — Iterative Gap-Check (Wave 2)
-  if (!isAborted() && remainingMs() > 45000 && (checklist.length > 0 || readPages.length < 8)) {
-    emitStep('Reviewing findings against checklist…');
-    let gapResult = null;
+  // Stage 3 — Wave 2 (Deep Mode): Deep Verification & Primary Sources
+  let wave2GapResult = null;
+  if (cfg.enableWave2 && !isAborted() && remainingMs() > 55000 && (checklist.length > 0 || readPages.length < 18)) {
+    emitStep('Wave 2 · auditing findings against checklist…');
     try {
       const gapNotes = buildCompactGapCheckNotes({ checklist, searchResults, pages: readPages });
       const gapLlm = await callLlm({
         systemPrompt: DESK_GAP_CHECK_SYSTEM_PROMPT,
-        userPrompt: `USER_QUESTION: ${lastUserMsg}\n\n${gapNotes}`,
-        maxTokens: 450,
+        userPrompt: `USER_QUESTION: ${lastUserMsg}\nWAVE: 2\nTARGET: Verify missing specs, live pricing, official docs, and competing benchmarks.\n\n${gapNotes}`,
+        maxTokens: 600,
         temperature: 0.15,
       });
-      gapResult = gapLlm?.parsed || null;
+      wave2GapResult = gapLlm?.parsed || null;
     } catch (err) {
-      console.warn('[deskEngine] gap-check skipped:', err?.message || err);
+      console.warn('[deskEngine] wave 2 gap-check skipped:', err?.message || err);
     }
 
-    const followupQueries = Array.isArray(gapResult?.followup_queries)
-      ? gapResult.followup_queries.map((q) => String(q || '').trim()).filter(Boolean).slice(0, 3)
+    const followupQueries = Array.isArray(wave2GapResult?.followup_queries)
+      ? wave2GapResult.followup_queries.map((q) => String(q || '').trim()).filter(Boolean).slice(0, cfg.wave2QueriesMax)
       : [];
 
-    if (!isAborted() && gapResult?.complete === false && followupQueries.length > 0 && remainingMs() > 35000) {
-      emitStep('Checking missing details (Wave 2)…');
+    if (!isAborted() && wave2GapResult?.complete === false && followupQueries.length > 0 && remainingMs() > 45000) {
+      emitStep(`Wave 2 · verifying exact benchmarks & pricing (${followupQueries.length} queries)…`);
       const poolBefore = candidatePool.length;
       await runParallelSearches(followupQueries);
       if (isAborted()) return;
 
-      const wave2New = rankCandidateUrls(candidatePool.slice(poolBefore), visitedSet).slice(0, wave2HttpLimit + 6);
-      const { sparseUrls: sparseWave2 } = await readHttpBatch(wave2New, wave2HttpLimit);
+      const wave2New = rankCandidateUrls(candidatePool.slice(poolBefore), visitedSet).slice(0, effWave2Http + 8);
+      const { sparseUrls: sparseWave2 } = await readHttpBatch(wave2New, effWave2Http);
       if (isAborted()) return;
 
       const steelWave2 = rankCandidateUrls(
-        [...sparseWave2, ...wave2New.slice(0, 4).map((c) => ({ ...c, fromSteelPriority: true }))],
+        [...sparseWave2, ...wave2New.slice(0, 6).map((c) => ({ ...c, fromSteelPriority: true }))],
         new Set(),
       )
         .filter((c) => !readPages.some((p) => p.url.toLowerCase() === c.url.toLowerCase() && p.source === 'steel'))
-        .slice(0, wave2SteelLimit);
+        .slice(0, effWave2Steel);
 
       for (const cand of steelWave2) {
-        if (isAborted() || remainingMs() < 26000) break;
+        if (isAborted() || remainingMs() < cfg.minRemainingForSteelMs) break;
         const outcome = await inspectWithSteel(cand.url, 'Verifying');
+        if (outcome.aborted || outcome.terminated) return;
+      }
+    }
+  }
+
+  // Stage 4 — Wave 3 (Deep Mode Precision Sweep): Contradiction & Edge-Case Resolution
+  if (
+    cfg.enableWave3 &&
+    !isAborted() &&
+    elapsedMs() < cfg.wave3CutoffElapsedMs &&
+    remainingMs() > 40000
+  ) {
+    let wave3GapResult = null;
+    try {
+      const gapNotes = buildCompactGapCheckNotes({ checklist, searchResults, pages: readPages });
+      const gapLlm = await callLlm({
+        systemPrompt: DESK_GAP_CHECK_SYSTEM_PROMPT,
+        userPrompt: `USER_QUESTION: ${lastUserMsg}\nWAVE: 3 (final contradiction & edge-case sweep)\nCheck for conflicting numbers, outdated claims, or unverified specs.\n\n${gapNotes}`,
+        maxTokens: 480,
+        temperature: 0.12,
+      });
+      wave3GapResult = gapLlm?.parsed || null;
+    } catch (err) {
+      console.warn('[deskEngine] wave 3 gap-check skipped:', err?.message || err);
+    }
+
+    const wave3Queries = Array.isArray(wave3GapResult?.followup_queries)
+      ? wave3GapResult.followup_queries.map((q) => String(q || '').trim()).filter(Boolean).slice(0, cfg.wave3QueriesMax)
+      : [];
+
+    if (!isAborted() && wave3GapResult?.complete === false && wave3Queries.length > 0 && remainingMs() > 32000) {
+      emitStep(`Cross-checking conflicting specs across ${countUniqueSources()} sources…`);
+      const poolBefore = candidatePool.length;
+      await runParallelSearches(wave3Queries);
+      if (isAborted()) return;
+
+      const wave3New = rankCandidateUrls(candidatePool.slice(poolBefore), visitedSet).slice(0, effWave3Http + 4);
+      const { sparseUrls: sparseWave3 } = await readHttpBatch(wave3New, effWave3Http);
+      if (isAborted()) return;
+
+      const steelWave3 = rankCandidateUrls(
+        [...sparseWave3, ...wave3New.slice(0, 4).map((c) => ({ ...c, fromSteelPriority: true }))],
+        new Set(),
+      )
+        .filter((c) => !readPages.some((p) => p.url.toLowerCase() === c.url.toLowerCase() && p.source === 'steel'))
+        .slice(0, effWave3Steel);
+
+      for (const cand of steelWave3) {
+        if (isAborted() || remainingMs() < cfg.minRemainingForSteelMs) break;
+        const outcome = await inspectWithSteel(cand.url, 'Cross-checking');
         if (outcome.aborted || outcome.terminated) return;
       }
     }
@@ -1633,11 +1923,7 @@ export async function runDeskChatStreamLoop({
 
   if (isAborted()) return;
 
-  // Guard: if literally zero search results AND zero pages were retrieved, do NOT charge quota.
-  const totalSourcesCount = Math.max(
-    readPages.length,
-    new Set(searchResults.flatMap((sr) => (sr.sources || []).map((s) => s.url))).size,
-  );
+  const totalSourcesCount = countUniqueSources();
   if (readPages.length === 0 && searchResults.length === 0) {
     emit('done', {
       reply_markdown: 'Could not reach web search or target pages right now. Quota unchanged — please try again shortly.',
@@ -1645,41 +1931,62 @@ export async function runDeskChatStreamLoop({
       steps_summary: stepsSummary,
       error: true,
       quota_charged: false,
+      ...buildDoneMeta(0),
     });
     return;
   }
 
-  // Stage 4 — Final Synthesis & Strict Grounding
-  emitStep(`Synthesizing report from ${totalSourcesCount} sources…`);
-  const evidenceDigest = buildEvidenceDigest({ searchResults, pages: readPages });
+  // Stage 5 — Final Frontier-Grade Editorial Synthesis
+  emitStep(
+    cfg.mode === 'deep'
+      ? `Drafting analyst report from ${totalSourcesCount} sources…`
+      : `Synthesizing executive brief from ${totalSourcesCount} sources…`,
+  );
+  const evidenceDigest = buildEvidenceDigest({
+    searchResults,
+    pages: readPages,
+    maxTotalChars: cfg.digestBudget,
+  });
   const sourceFallbackList = [
     ...readPages.map((p) => ({ title: p.title, url: p.url })),
     ...searchResults.flatMap((sr) => sr.sources || []),
   ];
-  const finalSources = normalizeSourcesList([], sourceFallbackList);
+  const finalSources = normalizeSourcesList([], sourceFallbackList, cfg.maxSources);
+  const numberedSourcesBlock = finalSources
+    .map((s, idx) => `[${idx + 1}] ${s.title} — ${s.url}`)
+    .join('\n');
 
-  let finalMarkdown = '';
+  let rawSynthesis = '';
   try {
     const synthPrompt = [
+      `TASK_MODE: ${cfg.mode}`,
       `CONVERSATION:\n${conversationText}`,
       checklist.length > 0 ? `MUST_COVER_CHECKLIST:\n${checklist.map((c) => `- ${c}`).join('\n')}` : '',
-      `EVIDENCE_LEDGER (${readPages.length} pages read, ${steelUsedCount} Steel live checks, ${searchResults.length} searches):\n\n${evidenceDigest}`,
+      numberedSourcesBlock ? `NUMBERED_SOURCES (cite inline as [1], [2], ...; do NOT repeat as a Sources section at the end):\n${numberedSourcesBlock}` : '',
+      `EVIDENCE_LEDGER (${readPages.length} pages read, ${steelUsedCount} live browser checks, ${searchResults.length} searches, ${totalSourcesCount} unique sources):\n\n${evidenceDigest}`,
     ].filter(Boolean).join('\n\n');
 
     const synthRes = await callSynthesis({
       systemPrompt: DESK_SYNTHESIS_SYSTEM_PROMPT,
       userPrompt: synthPrompt,
-      maxTokens: 2400,
+      maxTokens: cfg.synthMaxTokens,
       temperature: 0.25,
     });
-    finalMarkdown = String(synthRes?.text || '').trim();
+    rawSynthesis = String(synthRes?.text || '').trim();
   } catch (err) {
     console.error('[deskEngine] synthesis failed:', err?.message || err);
   }
 
+  let { markdown: finalMarkdown, followUps } = extractFollowUpsAndCleanMarkdown(rawSynthesis, {
+    checklist,
+    lastUserMsg,
+  });
+
   // Anti-refusal fallback: never send a passive punt or empty answer when we gathered real evidence.
   if (!finalMarkdown || isPassiveRefusalText(finalMarkdown)) {
-    finalMarkdown = buildFallbackReportFromEvidence({ lastUserMsg, searchResults, pages: readPages });
+    finalMarkdown = stripTrailingSourcesSection(
+      buildFallbackReportFromEvidence({ lastUserMsg, searchResults, pages: readPages }),
+    );
   }
 
   const charged = Boolean(await onChargeQuota(Math.max(1, stepsSummary.length)));
@@ -1689,6 +1996,7 @@ export async function runDeskChatStreamLoop({
     steps_summary: stepsSummary,
     error: false,
     quota_charged: charged,
+    ...buildDoneMeta(totalSourcesCount, followUps),
   });
 }
 
@@ -1706,13 +2014,22 @@ export async function handleDeskChatStream(req, res) {
   }
 
   const turnId = String(body.turnId || body.turn_id || '').trim().slice(0, 80);
+  const threadId = body.thread_id ?? body.threadId ?? '';
+  const isContinuation = Boolean(body.is_continuation ?? body.isContinuation);
+  const taskMode = normalizeTaskMode(body.task_mode || body.taskMode);
   const seedUrl = String(body.seedUrl || body.seed_url || '').trim().slice(0, 1000);
-  const existingTabs = Array.isArray(body.existingTabs || body.tabs) ? (body.existingTabs || body.tabs).slice(-12) : [];
+  const existingTabs = Array.isArray(body.existingTabs || body.tabs) ? (body.existingTabs || body.tabs).slice(-24) : [];
   const tz = normalizeTimezone(req.headers['x-mimore-timezone'] || body.timezone);
   const lastUserMsg = [...messages].reverse().find((m) => String(m?.role || '').toLowerCase() === 'user')?.content || '';
 
+  const { runKey, isContinuation: groupedContinuation } = resolveDeskChargeKey({
+    threadId,
+    turnId,
+    isContinuation,
+  });
+
   const sql = getNeonSql();
-  const quota = await checkQuotaForNewDeskRun(sql, auth.user.id, turnId ? `turn_${turnId}` : '', tz);
+  const quota = await checkQuotaForNewDeskRun(sql, auth.user.id, runKey, tz);
   if (!quota.allowed) {
     const isHourly = quota.reason === 'hourly_limit';
     return res.status(429).json({
@@ -1762,12 +2079,22 @@ export async function handleDeskChatStream(req, res) {
       messages,
       existingTabs,
       seedUrl,
+      taskMode,
+      isContinuation: groupedContinuation,
       emit,
       isAborted: () => aborted || res.writableEnded,
       onChargeQuota: async (stepsCount = 1) => {
-        if (!turnId) return false;
+        if (!runKey) return false;
         return Boolean(
-          await chargeCompletedDeskRunOnce(sql, auth.user.id, `turn_${turnId}`, String(lastUserMsg).slice(0, 120), tz, stepsCount),
+          await chargeCompletedDeskRunOnce(
+            sql,
+            auth.user.id,
+            runKey,
+            sanitizeThreadTitle('', lastUserMsg).slice(0, 120),
+            tz,
+            stepsCount,
+            { isContinuation: groupedContinuation },
+          ),
         );
       },
     });
@@ -1777,6 +2104,7 @@ export async function handleDeskChatStream(req, res) {
       reply_markdown: 'Desk hit an unexpected issue. Quota unchanged.',
       sources: [],
       steps_summary: [],
+      task_mode: taskMode,
       error: true,
       quota_charged: false,
     });

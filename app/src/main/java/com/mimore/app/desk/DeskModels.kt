@@ -5,6 +5,32 @@ import kotlinx.serialization.Serializable
 import java.net.URLEncoder
 import java.security.MessageDigest
 
+enum class DeskTaskMode(
+    val wire: String,
+    val label: String,
+    val etaLabel: String,
+    val subtitle: String,
+) {
+    QUICK(
+        wire = "quick",
+        label = "Quick",
+        etaLabel = "~20–30 sec",
+        subtitle = "Fast web sweep, 10–15 sources & live snapshots. Best for comparisons, facts, and prices.",
+    ),
+    DEEP(
+        wire = "deep",
+        label = "Deep",
+        etaLabel = "2–3+ min",
+        subtitle = "Exhaustive multi-wave research across 40–80+ pages with deep verification & full analyst report.",
+    ),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): DeskTaskMode =
+            if (value.equals("deep", ignoreCase = true)) DEEP else QUICK
+    }
+}
+
 enum class DeskTaskType(val wire: String) {
     ONE_SHOT("ONE_SHOT"),
     WATCH("WATCH"),
@@ -138,6 +164,12 @@ sealed class DeskStreamEvent {
         val handoff: DeskHandoffInfo? = null,
         val watch: DeskWatchSuggestion? = null,
         val quotaCharged: Boolean = false,
+        val threadTitle: String? = null,
+        val followUps: List<String> = emptyList(),
+        val taskMode: String = "quick",
+        val elapsedMs: Long = 0L,
+        val sourcesCount: Int = 0,
+        val livePagesCount: Int = 0,
     ) : DeskStreamEvent()
 }
 

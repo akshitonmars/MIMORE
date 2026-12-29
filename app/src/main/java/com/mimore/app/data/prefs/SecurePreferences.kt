@@ -197,6 +197,7 @@ data class AppPreferencesState(
     val appOnboardingCompleted: Boolean = false,
     // Redesign: Theme, Profile, Auth, Pro Waitlist & Notifications
     val themeMode: ThemeMode = ThemeMode.WARM_DARK,
+    val deskTaskMode: String = "quick",
     val notificationsEnabled: Boolean = true,
     val proBannerDismissed: Boolean = false,
     val profileDisplayName: String = "",
@@ -618,6 +619,7 @@ class SecurePreferences @Inject constructor(
             voiceOnboardingCompleted = devicePrefs.getBoolean(KEY_VOICE_ONBOARDING_DONE, false),
             appOnboardingCompleted = devicePrefs.getBoolean(KEY_APP_ONBOARDING_DONE, false),
             themeMode = ThemeMode.fromWire(devicePrefs.getString(KEY_THEME_MODE, ThemeMode.WARM_DARK.wireValue)),
+            deskTaskMode = devicePrefs.getString(KEY_DESK_TASK_MODE, "quick") ?: "quick",
             notificationsEnabled = devicePrefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true),
             proBannerDismissed = prefs.getBoolean(KEY_PRO_BANNER_DISMISSED, false),
             profileDisplayName = prefs.getString(KEY_PROFILE_DISPLAY_NAME, "") ?: "",
@@ -670,6 +672,7 @@ class SecurePreferences @Inject constructor(
             .putBoolean(KEY_VOICE_ONBOARDING_DONE, config.voiceOnboardingCompleted)
             .putBoolean(KEY_APP_ONBOARDING_DONE, config.appOnboardingCompleted)
             .putString(KEY_THEME_MODE, config.themeMode.wireValue)
+            .putString(KEY_DESK_TASK_MODE, if (config.deskTaskMode.equals("deep", ignoreCase = true)) "deep" else "quick")
             .putBoolean(KEY_NOTIFICATIONS_ENABLED, config.notificationsEnabled)
             .apply()
 
@@ -734,6 +737,7 @@ class SecurePreferences @Inject constructor(
         private const val KEY_VOICE_ONBOARDING_DONE = "voice_onboarding_completed"
         private const val KEY_APP_ONBOARDING_DONE = "app_onboarding_completed"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_DESK_TASK_MODE = "desk_task_mode"
         private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
         private const val KEY_PRO_BANNER_DISMISSED = "pro_banner_dismissed"
         private const val KEY_PROFILE_DISPLAY_NAME = "profile_display_name"

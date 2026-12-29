@@ -282,7 +282,11 @@ class MimoreMainViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val activeDeskThreadId: StateFlow<Long?> = deskChatEngine.activeThreadId
     val deskTurnRunning: StateFlow<Boolean> = deskChatEngine.isTurnRunning
+    val deskActiveTurnStartedAtMs: StateFlow<Long> = deskChatEngine.activeTurnStartedAtMs
+    val deskTaskMode: StateFlow<com.mimore.app.desk.DeskTaskMode> = deskChatEngine.taskMode
     val deskLiveFrames: StateFlow<Map<Long, DeskLiveFrame>> = deskChatEngine.liveFrames
+    val deskMessageFrames: StateFlow<Map<Long, List<DeskLiveFrame>>> = deskChatEngine.messageFrames
+    val deskTabThumbnails: StateFlow<Map<String, String>> = deskChatEngine.tabThumbnails
     val deskVisitedTabs: StateFlow<List<DeskVisitedTab>> = deskChatEngine.activeThreadTabs
     val deskMessages: StateFlow<List<DeskMessageEntity>> = activeDeskThreadId
         .flatMapLatest { threadId ->
@@ -1191,9 +1195,23 @@ class MimoreMainViewModel @Inject constructor(
         deskChatEngine.startFreshThread()
     }
 
+    fun setDeskTaskMode(mode: com.mimore.app.desk.DeskTaskMode) {
+        deskChatEngine.setTaskMode(mode)
+    }
+
     fun sendDeskPrompt(prompt: String, seedUrl: String? = null) {
         deskChatEngine.sendUserPrompt(prompt, seedUrl)
     }
+
+    fun regenerateDeskMessage(messageId: Long, forceMode: com.mimore.app.desk.DeskTaskMode? = null) {
+        deskChatEngine.regenerateAssistantMessage(messageId, forceMode)
+    }
+
+    fun editAndResendDeskMessage(messageId: Long, newPrompt: String) {
+        deskChatEngine.editAndResendUserMessage(messageId, newPrompt)
+    }
+
+    fun decodeDeskFollowUps(raw: String): List<String> = deskRepository.decodeFollowUps(raw)
 
     fun stopDeskTurn() {
         deskChatEngine.stopActiveTurn()

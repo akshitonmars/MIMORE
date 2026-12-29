@@ -39,8 +39,8 @@ class DeskApiClient @Inject constructor(
     private val client = OkHttpTransport.sharedClient
     private val streamClient by lazy {
         OkHttpTransport.sharedClient.newBuilder()
-            .readTimeout(160, TimeUnit.SECONDS)
-            .callTimeout(180, TimeUnit.SECONDS)
+            .readTimeout(260, TimeUnit.SECONDS)
+            .callTimeout(300, TimeUnit.SECONDS)
             .build()
     }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -59,6 +59,8 @@ class DeskApiClient @Inject constructor(
         messages: List<DeskChatMessageWire>,
         existingTabs: List<DeskVisitedTab> = emptyList(),
         seedUrl: String? = null,
+        taskMode: DeskTaskMode = DeskTaskMode.QUICK,
+        isContinuation: Boolean = false,
         onCallCreated: (Call) -> Unit = {},
         onEvent: suspend (DeskStreamEvent) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
@@ -67,7 +69,10 @@ class DeskApiClient @Inject constructor(
         val tz = ZoneId.systemDefault().id
         val payload = buildJsonObject {
             put("threadId", threadId)
+            put("thread_id", threadId)
             put("turnId", turnId)
+            put("task_mode", taskMode.wire)
+            put("is_continuation", isContinuation)
             put("timezone", tz)
             if (!seedUrl.isNullOrBlank()) put("seedUrl", seedUrl)
             put(
@@ -207,6 +212,9 @@ class DeskApiClient @Inject constructor(
                 val watch = obj["watch"]?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.let {
                     runCatching { json.decodeFromJsonElement<DeskWatchSuggestion>(it) }.getOrNull()
                 }
+                val followUps = obj["follow_ups"]?.takeIf { it is JsonArray }?.jsonArray?.mapNotNull { el ->
+                    el.jsonPrimitive.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                }.orEmpty()
                 DeskStreamEvent.Done(
                     replyMarkdown = obj["reply_markdown"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     sources = sources,
@@ -215,6 +223,12 @@ class DeskApiClient @Inject constructor(
                     handoff = handoff,
                     watch = watch,
                     quotaCharged = obj["quota_charged"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    threadTitle = obj["thread_title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
+                    followUps = followUps,
+                    taskMode = obj["task_mode"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "quick" },
+                    elapsedMs = obj["elapsed_ms"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L,
+                    sourcesCount = obj["sources_count"]?.jsonPrimitive?.intOrNull ?: sources.size,
+                    livePagesCount = obj["live_pages_count"]?.jsonPrimitive?.intOrNull ?: 0,
                 )
             }
             else -> null

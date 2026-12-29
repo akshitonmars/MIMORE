@@ -148,6 +148,12 @@ data class DeskThreadEntity(
     val stepCount: Int = 0,
     @ColumnInfo(defaultValue = "'[]'")
     val tabsJson: String = "[]",
+    @ColumnInfo(defaultValue = "0")
+    val turnsCount: Int = 0,
+    @ColumnInfo(defaultValue = "'quick'")
+    val lastMode: String = "quick",
+    @ColumnInfo(defaultValue = "0")
+    val totalSourcesCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -176,6 +182,16 @@ data class DeskMessageEntity(
     @ColumnInfo(defaultValue = "''")
     val lastFrameTitle: String = "",
     val handoffUrl: String? = null,
+    @ColumnInfo(defaultValue = "'quick'")
+    val taskMode: String = "quick",
+    @ColumnInfo(defaultValue = "'[]'")
+    val followUpsJson: String = "[]",
+    @ColumnInfo(defaultValue = "0")
+    val elapsedMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0")
+    val sourcesCount: Int = 0,
+    @ColumnInfo(defaultValue = "0")
+    val livePagesCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
 )
 
@@ -213,6 +229,9 @@ interface DeskMessageDao {
 
     @Update
     suspend fun update(message: DeskMessageEntity)
+
+    @Query("DELETE FROM desk_messages WHERE owner_uid = :ownerUid AND threadId = :threadId AND id >= :fromMessageId")
+    suspend fun deleteFromMessageId(ownerUid: String, threadId: Long, fromMessageId: Long)
 
     @Query("DELETE FROM desk_messages WHERE owner_uid = :ownerUid AND threadId = :threadId")
     suspend fun deleteByThread(ownerUid: String, threadId: Long)

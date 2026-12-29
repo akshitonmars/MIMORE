@@ -246,11 +246,19 @@ class DeskRepository @Inject constructor(
     suspend fun getMessages(ownerUid: String, threadId: Long): List<DeskMessageEntity> =
         messageDao.getMessages(ownerUid, threadId)
 
+    suspend fun deleteMessagesFrom(ownerUid: String, threadId: Long, fromMessageId: Long) {
+        messageDao.deleteFromMessageId(ownerUid, threadId, fromMessageId)
+    }
+
     fun encodeSteps(steps: List<DeskStepRecord>): String = json.encodeToString(steps)
     fun decodeSteps(raw: String): List<DeskStepRecord> =
         runCatching { json.decodeFromString<List<DeskStepRecord>>(raw) }.getOrDefault(emptyList())
 
     fun encodeSources(sources: List<DeskSourceLink>): String = json.encodeToString(sources)
+
+    fun encodeFollowUps(followUps: List<String>): String = json.encodeToString(followUps)
+    fun decodeFollowUps(raw: String): List<String> =
+        runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
 
     fun encodeTabs(tabs: List<DeskVisitedTab>): String = json.encodeToString(tabs)
     fun decodeTabs(raw: String): List<DeskVisitedTab> =

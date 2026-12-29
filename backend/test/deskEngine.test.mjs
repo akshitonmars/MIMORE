@@ -4,14 +4,20 @@ import {
   buildStreamPromptContext,
   detectHumanHandoff,
   extractExplicitUrlFromMessage,
+  extractFollowUpsAndCleanMarkdown,
+  getResearchModeConfig,
   isLoginOrCredentialRequest,
   isPassiveRefusalText,
   normalizeDeskAction,
   normalizeDeskChatResponse,
   normalizeDeskStreamDecision,
+  normalizeTaskMode,
   normalizeWatchEvaluation,
   rankCandidateUrls,
+  resolveDeskChargeKey,
   runDeskChatStreamLoop,
+  sanitizeThreadTitle,
+  stripTrailingSourcesSection,
 } from '../api/v1/_lib/deskEngine.js';
 import {
   extractUrlsFromText,
@@ -369,11 +375,14 @@ test('runDeskChatStreamLoop runs multi-wave Deep Research (Wave 1 + Wave 2), str
 
   await runDeskChatStreamLoop({
     messages: [{ role: 'user', content: 'Plan a 3-day Kasol trip under ₹6,000 with live bus fares & hostels' }],
+    taskMode: 'deep',
     emit: (type, data) => events.push({ type, data }),
     wave1HttpLimit: 4,
     wave1SteelLimit: 2,
     wave2HttpLimit: 2,
     wave2SteelLimit: 1,
+    wave3HttpLimit: 2,
+    wave3SteelLimit: 1,
     onChargeQuota: async (steps) => {
       chargeCount += 1;
       chargedSteps = steps;
@@ -411,43 +420,64 @@ test('runDeskChatStreamLoop runs multi-wave Deep Research (Wave 1 + Wave 2), str
       if (llmCallCount === 1) {
         return {
           parsed: {
+            thread_title: 'Kasol 3-Day Budget Trip',
             mode: 'research',
             queries: [
               'Delhi to Kasol HRTC Volvo bus fare 2026',
               'Kasol hostels under 1500 per night',
               'Kasol weather forecast next 3 days',
               'Kasol food and local bus budget',
+              'Bhuntar to Kasol bus timings',
+              'Best budget cafes Kasol',
             ],
             checklist: ['Bus fares', '2 specific hostels under ₹1,500', 'Weather forecast', 'Food budget'],
           },
         };
       }
-      assert.ok(userPrompt.includes('CHECKLIST'));
+      if (llmCallCount === 2) {
+        assert.ok(userPrompt.includes('CHECKLIST'));
+        return {
+          parsed: {
+            mode: 'research',
+            complete: false,
+            missing_items: ['Exact HRTC ordinary bus fare'],
+            followup_queries: ['HRTC ordinary bus fare Delhi Bhuntar Kasol'],
+          },
+        };
+      }
       return {
         parsed: {
           mode: 'research',
           complete: false,
-          missing_items: ['Exact HRTC ordinary bus fare'],
-          followup_queries: ['HRTC ordinary bus fare Delhi Bhuntar Kasol'],
+          missing_items: ['Confirm rain forecast'],
+          followup_queries: ['Kasol IMD weather rainfall alert 2026'],
         },
       };
     },
     callSynthesis: async ({ userPrompt }) => {
       assert.ok(userPrompt.includes('EVIDENCE_LEDGER'));
+      assert.ok(userPrompt.includes('NUMBERED_SOURCES'));
       return {
-        text: '## 3-Day Kasol Plan\n\n| Item | Cost |\n|---|---|\n| Volvo bus | ₹1,300 |\n| Zostel Kasol | ₹899/night |',
+        text: '> Zostel Kasol + HRTC Volvo fits cleanly under ==₹6,000==.\n\n## 3-Day Kasol Plan\n\n| Item | Cost |\n| :--- | :--- |\n| Volvo bus | ₹1,300 [1] |\n| Zostel Kasol | ₹899/night [2] |\n\n## Sources Ledger\n- https://should-be-stripped.example.com\n<!--FOLLOW_UPS: ["Compare Kasol vs Tosh budget", "Build a day-by-day packing list"]-->',
       };
     },
   });
 
   assert.equal(chargeCount, 1);
   assert.ok(chargedSteps >= 5);
-  assert.equal(searches.length, 5); // 4 Wave 1 + 1 Wave 2
+  assert.equal(searches.length, 8); // 6 Wave 1 + 1 Wave 2 + 1 Wave 3
   assert.ok(httpReads.length >= 4);
   assert.ok(steelReads.length >= 2);
   const types = events.map((e) => e.type);
   assert.ok(types.includes('frame'));
   assert.ok(types.includes('tab_update'));
+  const doneEv = events[events.length - 1].data;
+  assert.equal(doneEv.task_mode, 'deep');
+  assert.equal(doneEv.thread_title, 'Kasol 3-Day Budget Trip');
+  assert.deepEqual(doneEv.follow_ups, ['Compare Kasol vs Tosh budget', 'Build a day-by-day packing list']);
+  assert.ok(!doneEv.reply_markdown.includes('Sources Ledger'));
+  assert.ok(!doneEv.reply_markdown.includes('FOLLOW_UPS'));
+  assert.ok(doneEv.live_pages_count >= 1);
   assert.equal(types[types.length - 1], 'done');
   assert.ok(events[events.length - 1].data.reply_markdown.includes('Zostel Kasol'));
   assert.equal(events[events.length - 1].data.quota_charged, true);
@@ -664,6 +694,67 @@ test('direct URL fast-path + login handoff opens target in Steel.dev without cal
   assert.ok(handoff);
   assert.ok(handoff.data.reason.includes("doesn't accept passwords"));
   assert.equal(events[events.length - 1].data.quota_charged, false);
+});
+
+test('quick vs deep config, thread_title, follow_ups stripping, and continuation task grouping', async () => {
+  assert.equal(normalizeTaskMode('deep'), 'deep');
+  assert.equal(normalizeTaskMode('DEEP'), 'deep');
+  assert.equal(normalizeTaskMode('quick'), 'quick');
+  assert.equal(normalizeTaskMode(undefined), 'quick');
+
+  const quick = getResearchModeConfig('quick');
+  const deep = getResearchModeConfig('deep');
+  assert.equal(quick.enableWave2, false);
+  assert.equal(quick.enableWave3, false);
+  assert.equal(deep.enableWave2, true);
+  assert.equal(deep.enableWave3, true);
+  assert.ok(deep.budgetMs > 180000 && deep.budgetMs <= 240000);
+
+  assert.equal(sanitizeThreadTitle('"Small Local LLMs (Late 2026)."'), 'Small Local LLMs (Late 2026)');
+  assert.equal(sanitizeThreadTitle('', '"Compare the best small local LLMs for coding on 8GB RAM laptops"'), 'Compare the best small local');
+
+  const cleaned = extractFollowUpsAndCleanMarkdown(
+    '## Answer\nGreat pick.\n\n### References\n- [One](https://example.com/1)\n<!--FOLLOW_UPS: ["Check battery life", "Compare camera samples"]-->',
+  );
+  assert.ok(!cleaned.markdown.includes('References'));
+  assert.ok(!cleaned.markdown.includes('FOLLOW_UPS'));
+  assert.deepEqual(cleaned.followUps, ['Check battery life', 'Compare camera samples']);
+  assert.equal(stripTrailingSourcesSection('Summary text.\n\n**Sources:**\n- https://a.com'), 'Summary text.');
+
+  assert.deepEqual(
+    resolveDeskChargeKey({ threadId: 42, turnId: 'abc', isContinuation: true }),
+    { runKey: 'thread_42', isContinuation: true },
+  );
+  assert.deepEqual(
+    resolveDeskChargeKey({ threadId: 0, turnId: 'xyz', isContinuation: false }),
+    { runKey: 'turn_xyz', isContinuation: false },
+  );
+
+  // Quick mode runs strictly 1 wave (no gap-check Wave 2/3).
+  let llmCalls = 0;
+  let searches = 0;
+  const events = [];
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'Moto Edge 60 price in India' }],
+    taskMode: 'quick',
+    emit: (type, data) => events.push({ type, data }),
+    callLlm: async () => {
+      llmCalls += 1;
+      return { parsed: { thread_title: 'Moto Edge 60 India Price', mode: 'research', queries: ['q1', 'q2', 'q3'], checklist: ['Price'] } };
+    },
+    searchWeb: async () => {
+      searches += 1;
+      return { provider: 'tavily', summary: '₹24,999', sources: [{ title: 'Flipkart', url: 'https://www.flipkart.com/moto', domain: 'flipkart.com' }] };
+    },
+    fetchHttp: async (u) => ({ ok: true, url: u, title: 'Flipkart', markdown: 'Moto Edge 60 ₹24,999 '.repeat(10), links: [], source: 'http_fallback' }),
+    fetchSnapshot: async (u) => ({ ok: true, url: u, title: 'Flipkart', markdown: 'Moto Edge 60 ₹24,999', links: [], screenshot_base64: 'abc', source: 'steel' }),
+    callSynthesis: async () => ({ text: '> Starts at ==₹24,999== [1].\n<!--FOLLOW_UPS: ["Compare with Redmi Note 14 Pro"]-->' }),
+  });
+  assert.equal(llmCalls, 1);
+  assert.equal(searches, 3);
+  const done = events[events.length - 1].data;
+  assert.equal(done.task_mode, 'quick');
+  assert.equal(done.thread_title, 'Moto Edge 60 India Price');
 });
 
 test('buildStreamPromptContext budgets latest page more generously and normalizeDeskStreamDecision enforces forceChat', () => {

@@ -332,6 +332,19 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_11_12: Migration = object : Migration(11, 12) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `desk_threads` ADD COLUMN `turnsCount` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `desk_threads` ADD COLUMN `lastMode` TEXT NOT NULL DEFAULT 'quick'")
+            db.execSQL("ALTER TABLE `desk_threads` ADD COLUMN `totalSourcesCount` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `desk_messages` ADD COLUMN `taskMode` TEXT NOT NULL DEFAULT 'quick'")
+            db.execSQL("ALTER TABLE `desk_messages` ADD COLUMN `followUpsJson` TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE `desk_messages` ADD COLUMN `elapsedMs` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `desk_messages` ADD COLUMN `sourcesCount` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `desk_messages` ADD COLUMN `livePagesCount` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideMimoreDatabase(
@@ -351,6 +364,7 @@ object DatabaseModule {
                 MIGRATION_8_9,
                 MIGRATION_9_10,
                 MIGRATION_10_11,
+                MIGRATION_11_12,
             )
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()

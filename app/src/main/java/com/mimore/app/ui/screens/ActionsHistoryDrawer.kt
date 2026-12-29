@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.mimore.app.data.db.DeskThreadEntity
 import com.mimore.app.data.prefs.AppPreferencesState
 import com.mimore.app.ui.components.ChevronRightIcon
+import com.mimore.app.ui.components.DeskGlobeIcon
 import com.mimore.app.ui.components.DeskIcon
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimoreDiamondGemIcon
@@ -114,6 +115,7 @@ fun ActionsHistoryDrawer(
     preferences: AppPreferencesState,
     sidebarOpen: Boolean = true,
     deskThreads: List<DeskThreadEntity> = emptyList(),
+    deskRunning: Boolean = false,
     onOpenDesk: () -> Unit = {},
     onOpenDeskThread: (Long) -> Unit = {},
     onNewCommand: (String?) -> Unit,
@@ -362,37 +364,96 @@ fun ActionsHistoryDrawer(
 
             Spacer(Modifier.height(14.dp))
 
-            // Full-width flat Desk row spanning edge-to-edge above History (no card border, no dots)
-            HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        searchExpanded = false
-                        searchQuery = ""
-                        focusManager.clearFocus(force = true)
-                        keyboardController?.hide()
-                        onOpenDesk()
+            // Elevated Desk Workspace Card
+            val deskCardInteraction = remember { MutableInteractionSource() }
+            Box(modifier = Modifier.padding(horizontal = MimoreSpacing.screenMargin)) {
+                Surface(
+                    color = p.elevatedSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (deskRunning) p.accent.copy(alpha = 0.45f)
+                        else p.accent.copy(alpha = if (p.isDark) 0.22f else 0.20f),
+                    ),
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .springyPressScale(deskCardInteraction, pressedScale = 0.975f)
+                        .clickable(
+                            interactionSource = deskCardInteraction,
+                            indication = null,
+                        ) {
+                            searchExpanded = false
+                            searchQuery = ""
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenDesk()
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(11.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(p.accentSubtle),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            DeskGlobeIcon(
+                                tint = p.primaryText,
+                                accentTint = p.accent,
+                                size = 19.dp,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Desk",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = p.primaryText,
+                                    maxLines = 1,
+                                )
+                                if (deskRunning) {
+                                    Surface(
+                                        color = p.accent.copy(alpha = 0.16f),
+                                        shape = CircleShape,
+                                    ) {
+                                        Text(
+                                            text = "LIVE",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.4.sp,
+                                            ),
+                                            color = p.accent,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "Live browser & deep research",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = p.secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        ChevronRightIcon(tint = p.mutedText, size = 13.dp)
                     }
-                    .padding(horizontal = MimoreSpacing.screenMargin + 2.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                DeskIcon(
-                    tint = p.secondaryText,
-                    size = 19.dp,
-                )
-                Text(
-                    text = "Desk",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = p.primaryText,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                ChevronRightIcon(tint = p.mutedText, size = 12.dp)
+                }
             }
-            HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
 
             Spacer(Modifier.height(16.dp))
 
@@ -826,10 +887,12 @@ private fun DrawerDeskThreadRow(
     val timeText = remember(thread.updatedAt) {
         SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(thread.updatedAt))
     }
+    val isDeep = thread.lastMode.equals("deep", ignoreCase = true)
 
     Surface(
-        color = p.elevatedSurface.copy(alpha = 0.45f),
+        color = p.elevatedSurface.copy(alpha = if (p.isDark) 0.52f else 0.72f),
         shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.6.dp, p.accent.copy(alpha = 0.14f)),
         shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -843,19 +906,37 @@ private fun DrawerDeskThreadRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .height(androidx.compose.foundation.layout.IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+            // Subtle warm left accent bar distinguishing Desk threads from OS automation
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 10.dp)
+                    .size(width = 2.5.dp, height = 30.dp)
+                    .clip(RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp))
+                    .background(p.accent.copy(alpha = 0.85f)),
+            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 10.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(p.accent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    DeskIcon(tint = p.secondaryText, size = 14.dp)
+                    DeskGlobeIcon(tint = p.primaryText, accentTint = p.accent, size = 16.dp)
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
                     Text(
                         text = thread.title.ifBlank { "Desk chat" },
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
@@ -863,19 +944,53 @@ private fun DrawerDeskThreadRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Surface(
+                            color = p.accent.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(4.dp),
+                        ) {
+                            Text(
+                                text = "DESK",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.3.sp,
+                                ),
+                                color = p.accent,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                        if (isDeep) {
+                            Text(
+                                text = "Deep ·",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = p.secondaryText,
+                            )
+                        }
+                        val meta = if (thread.totalSourcesCount > 0) {
+                            "${thread.totalSourcesCount} pages · $timeText"
+                        } else if (thread.stepCount > 0) {
+                            "${thread.stepCount} steps · $timeText"
+                        } else {
+                            timeText
+                        }
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = p.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                val count = thread.stepCount
-                Text(
-                    text = if (count > 0) {
-                        "$timeText · ${if (count == 1) "1 step" else "$count steps"}"
-                    } else {
-                        timeText
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = p.mutedText,
-                )
+                ChevronRightIcon(tint = p.mutedText.copy(alpha = 0.6f), size = 12.dp)
             }
-            ChevronRightIcon(tint = p.mutedText.copy(alpha = 0.55f), size = 12.dp)
         }
     }
 }
