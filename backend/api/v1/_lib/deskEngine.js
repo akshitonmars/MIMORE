@@ -12,12 +12,15 @@
 import { verifyClientAuth } from './auth.js';
 import {
   extractDomain,
+  extractSearchQueryFromUrl,
   fetchCloudflareSnapshot,
   isSafePublicHttpUrl,
+  isSearchEngineUrl,
 } from './cloudflareBrowser.js';
 import { getNeonSql, verifyNeonUser } from './neon.js';
 import { parseFirstJsonObject } from './providerRouter.js';
-import { formatLocalDate, limitsForPlan, normalizeTimezone } from './usagePolicy.js';
+import { computeNextLocalMidnightMs, formatLocalDate, limitsForPlan, normalizeTimezone, ROLLING_HOUR_MS } from './usagePolicy.js';
+import { runFastWebSearch } from './webEngine.js';
 
 const VALID_DESK_ACTIONS = new Set([
   'click',
@@ -286,25 +289,38 @@ Return ONLY valid JSON:
   "summary": "1-2 concise sentences explaining what changed relative to the condition."
 }`;
 
-async function chargeCompletedDeskRunOnce(sql, userId, runId, goalPreview, timeZone) {
+async function chargeCompletedDeskRunOnce(sql, userId, runId, goalPreview, timeZone, stepsUsed = 1) {
   const cleanRunId = String(runId || '').trim().slice(0, 80);
-  if (!cleanRunId) return null;
+  if (!cleanRunId) return false;
   const reqId = `desk:${cleanRunId}`;
   const tz = normalizeTimezone(timeZone);
   const nowMs = Date.now();
   const localDate = formatLocalDate(nowMs, tz);
+  const safeSteps = Math.max(1, Math.min(30, Number(stepsUsed) || 1));
   try {
-    await sql`
+    const [profile] = await sql`SELECT plan FROM public.profiles WHERE id = ${userId}::uuid LIMIT 1`;
+    const limits = limitsForPlan(profile?.plan);
+    const [inserted] = await sql`
       INSERT INTO public.task_usage_events (
         user_id, client_request_id, goal_preview, local_date, timezone, status, steps_used, max_steps, started_at, finished_at
       )
-      VALUES (
+      SELECT
         ${userId}::uuid, ${reqId}, ${String(goalPreview || 'Desk run').slice(0, 120)},
-        ${localDate}::date, ${tz}, 'completed', 1, 15, now(), now()
-      )
+        ${localDate}::date, ${tz}, 'completed', ${safeSteps}, ${limits.maxStepsPerTask}, now(), now()
+      WHERE
+        (SELECT COUNT(*)::int FROM public.task_usage_events
+         WHERE user_id = ${userId}::uuid
+           AND local_date = ${localDate}::date
+           AND status NOT IN ('failed', 'cancelled')) < ${limits.dailyLimit}
+        AND
+        (SELECT COUNT(*)::int FROM public.task_usage_events
+         WHERE user_id = ${userId}::uuid
+           AND started_at > (now() - interval '60 minutes')
+           AND status NOT IN ('failed', 'cancelled')) < ${limits.hourlyLimit}
       ON CONFLICT (client_request_id) DO NOTHING
+      RETURNING id
     `;
-    return true;
+    return Boolean(inserted?.id);
   } catch (err) {
     console.warn('[deskEngine] idempotent charge skipped:', err?.message || err);
     return false;
@@ -314,7 +330,9 @@ async function chargeCompletedDeskRunOnce(sql, userId, runId, goalPreview, timeZ
 async function checkQuotaForNewDeskRun(sql, userId, runId, timeZone) {
   const cleanRunId = String(runId || '').trim().slice(0, 80);
   const tz = normalizeTimezone(timeZone);
-  const localDate = formatLocalDate(Date.now(), tz);
+  const nowMs = Date.now();
+  const localDate = formatLocalDate(nowMs, tz);
+  const dailyResetAt = new Date(computeNextLocalMidnightMs(nowMs, tz)).toISOString();
   try {
     const [profile] = await sql`SELECT plan FROM public.profiles WHERE id = ${userId}::uuid LIMIT 1`;
     const limits = limitsForPlan(profile?.plan);
@@ -326,20 +344,49 @@ async function checkQuotaForNewDeskRun(sql, userId, runId, timeZone) {
       `;
       if (existing) return { allowed: true, limits };
     }
-    const [cntRow] = await sql`
+    const [dailyRow] = await sql`
       SELECT COUNT(*)::int AS used
       FROM public.task_usage_events
       WHERE user_id = ${userId}::uuid
         AND local_date = ${localDate}::date
         AND status NOT IN ('failed', 'cancelled')
     `;
-    const used = Number(cntRow?.used || 0);
-    if (used >= limits.dailyLimit) {
+    const dailyUsed = Number(dailyRow?.used || 0);
+    if (dailyUsed >= limits.dailyLimit) {
       return {
         allowed: false,
-        used,
+        reason: 'daily_limit',
+        used: dailyUsed,
         limit: limits.dailyLimit,
+        hourlyUsed: 0,
+        hourlyLimit: limits.hourlyLimit,
         tier: limits.plan,
+        daily_reset_at: dailyResetAt,
+        next_unlock_at: dailyResetAt,
+      };
+    }
+    const [hourlyRow] = await sql`
+      SELECT COUNT(*)::int AS used, MIN(started_at) AS oldest
+      FROM public.task_usage_events
+      WHERE user_id = ${userId}::uuid
+        AND started_at > (now() - interval '60 minutes')
+        AND status NOT IN ('failed', 'cancelled')
+    `;
+    const hourlyUsed = Number(hourlyRow?.used || 0);
+    if (hourlyUsed >= limits.hourlyLimit) {
+      const oldestMs = hourlyRow?.oldest ? Date.parse(hourlyRow.oldest) : nowMs;
+      const nextUnlockMs = Number.isFinite(oldestMs) ? oldestMs + ROLLING_HOUR_MS : nowMs + ROLLING_HOUR_MS;
+      const nextUnlockAt = new Date(nextUnlockMs).toISOString();
+      return {
+        allowed: false,
+        reason: 'hourly_limit',
+        used: dailyUsed,
+        limit: limits.dailyLimit,
+        hourlyUsed,
+        hourlyLimit: limits.hourlyLimit,
+        tier: limits.plan,
+        daily_reset_at: dailyResetAt,
+        next_unlock_at: nextUnlockAt,
       };
     }
     return { allowed: true, limits };
@@ -686,20 +733,22 @@ const EARLIER_PAGE_MARKDOWN_CAP = 2400;
 const TOTAL_PROMPT_PAGES_CAP = 16500;
 
 const DESK_STREAM_SYSTEM_PROMPT = `You are Desk, a calm, sharp, chat-first web browsing assistant inside Mimore.
-You run server-side with Cloudflare Browser Run. Each time you return mode="browse", the server visits that URL once and returns the page's markdown and extracted links (plus streams a live JPEG screenshot to the user's chat card).
+You use a fast TWO-STAGE workflow:
+- Stage 1 ("mode": "search"): Fast text web search API (returns title, url, snippet in ~400ms, zero CAPTCHA).
+- Stage 2 ("mode": "browse"): Visit ONE actual destination page URL (e.g., GSMArena, Flipkart, Amazon, Wikipedia, official product/news article) via Cloudflare Browser Run (with HTTP Markdown fallback).
 
 DECIDE BETWEEN:
 1. "mode": "chat"
-   - Use when no browsing is needed, OR when VISITED_PAGES / conversation history already gives you enough reliable facts to answer clearly.
-   - Write a crisp, helpful, well-structured "reply_markdown" (short headings, bold key numbers/prices, bullet points) and list grounded "sources": [{"title": "...", "url": "..."}].
-2. "mode": "browse"
-   - Use when you need live web data, search results, product specs, prices, news, or to follow a relevant link from VISITED_PAGES.
-   - Pick ONE public https:// URL not yet in VISITED_URLS:
-     - For web search: prefer fast search pages like "https://html.duckduckgo.com/html/?q=<encoded+query>" or "https://en.wikipedia.org/wiki/<Topic>" or direct public sites (e.g. "https://www.gsmarena.com/...", "https://www.flipkart.com/search?q=...", "https://www.amazon.in/s?k=...").
-     - To drill deeper, pick one of the relevant URLs from VISITED_PAGES links.
-   - Include a short, calm "status_text" (e.g. "Searching DuckDuckGo for Moto Edge 60…", "Reading product specs…").
-   - Aim to answer in 1–3 page visits whenever possible; never revisit a URL already in VISITED_URLS.
-3. Optional "watch" (ONLY when user explicitly asks to watch/track/monitor a price or page change):
+   - Use when no web lookup is needed, OR when SEARCH_RESULTS / VISITED_PAGES / conversation history already gives you enough facts to answer clearly.
+   - Write a crisp, helpful, well-structured "reply_markdown" (short headings, bold key numbers/prices, bullet points) and grounded "sources": [{"title": "...", "url": "..."}].
+2. "mode": "search"
+   - ALWAYS use this FIRST when you need to discover URLs, check live prices, compare specs, or look up current news/facts!
+   - NEVER use mode="browse" on duckduckgo.com, google.com/search, or bing.com/search (they trigger CAPTCHAs).
+   - Provide a concise "query" and a calm "status_text" (e.g. "Searching for Moto Edge 60 vs Redmi Note 14 Pro…").
+3. "mode": "browse"
+   - Use ONLY on actual destination URLs (never search engines!) — typically URLs returned by SEARCH_RESULTS or VISITED_PAGES links — when snippets aren't already enough to answer or a visual preview helps.
+   - Include a short "status_text" (e.g. "Reading Redmi Note 14 Pro specs…"). Never revisit a URL already in VISITED_URLS.
+4. Optional "watch" (ONLY when user explicitly asks to watch/track/monitor a price or page change):
    - Return "mode": "chat" with a reassuring "reply_markdown" AND set "watch": { "url": "https://...", "condition": "...", "interval_minutes": 60 }.
 
 SAFETY:
@@ -707,9 +756,10 @@ SAFETY:
 
 Return ONLY valid JSON matching this schema:
 {
-  "mode": "chat | browse",
-  "status_text": "Short human status while browsing",
-  "url": "https://... (required only when mode='browse')",
+  "mode": "chat | search | browse",
+  "query": "short search query (required only when mode='search')",
+  "status_text": "Short human status while searching or browsing",
+  "url": "https://... (destination URL, required only when mode='browse')",
   "reply_markdown": "Conversational grounded markdown answer (required when mode='chat')",
   "sources": [{"title": "Source title", "url": "https://..."}],
   "watch": null
@@ -744,14 +794,49 @@ function normalizeSourcesList(rawSources, fallbackVisited = []) {
   return out;
 }
 
-export function normalizeDeskStreamDecision(raw, { visitedPages = [], forceChat = false } = {}) {
+export function normalizeDeskStreamDecision(raw, { visitedPages = [], searchResults = [], forceChat = false } = {}) {
   const modeRaw = String(raw?.mode || '').trim().toLowerCase();
   const candidateUrl = String(raw?.url || '').trim();
-  const canBrowse = !forceChat && modeRaw === 'browse' && isSafePublicHttpUrl(candidateUrl);
+  const candidateQuery = String(raw?.query || '').trim().slice(0, 200);
+
+  if (!forceChat && modeRaw === 'search' && candidateQuery) {
+    return {
+      mode: 'search',
+      query: candidateQuery,
+      url: null,
+      status_text: String(raw?.status_text || `Searching for "${candidateQuery.slice(0, 50)}"…`)
+        .trim()
+        .slice(0, 90),
+      reply_markdown: '',
+      sources: [],
+      watch: null,
+    };
+  }
+
+  // Intercept search-engine URLs accidentally passed in mode="browse" -> route to fast search API!
+  if (!forceChat && modeRaw === 'browse' && isSearchEngineUrl(candidateUrl)) {
+    const extracted = extractSearchQueryFromUrl(candidateUrl);
+    if (extracted) {
+      return {
+        mode: 'search',
+        query: extracted,
+        url: null,
+        status_text: String(raw?.status_text || `Searching for "${extracted.slice(0, 50)}"…`)
+          .trim()
+          .slice(0, 90),
+        reply_markdown: '',
+        sources: [],
+        watch: null,
+      };
+    }
+  }
+
+  const canBrowse = !forceChat && modeRaw === 'browse' && isSafePublicHttpUrl(candidateUrl) && !isSearchEngineUrl(candidateUrl);
 
   if (canBrowse) {
     return {
       mode: 'browse',
+      query: null,
       url: candidateUrl,
       status_text: String(raw?.status_text || raw?.thinking_step || `Opening ${extractDomain(candidateUrl)}…`)
         .trim()
@@ -773,19 +858,22 @@ export function normalizeDeskStreamDecision(raw, { visitedPages = [], forceChat 
     }
   }
 
+  const fallbackSources = visitedPages.length > 0 ? visitedPages : searchResults.flatMap((s) => s.sources || []);
   const reply = String(raw?.reply_markdown || raw?.reply || '').trim().slice(0, 5000);
   return {
     mode: 'chat',
+    query: null,
     url: null,
     status_text: String(raw?.status_text || raw?.thinking_step || '').trim().slice(0, 90),
     reply_markdown: reply,
-    sources: normalizeSourcesList(raw?.sources, visitedPages),
+    sources: normalizeSourcesList(raw?.sources, fallbackSources),
     watch,
   };
 }
 
 export function buildStreamPromptContext({
   messages = [],
+  searchResults = [],
   visitedPages = [],
   visitedTabs = [],
   forceAnswer = false,
@@ -795,10 +883,20 @@ export function buildStreamPromptContext({
     .map((m) => `${String(m?.role || 'user').toUpperCase()}: ${String(m?.content || '').trim().slice(0, 900)}`)
     .join('\n');
 
+  const searchBlocks = searchResults.map((sr, i) => {
+    const lines = [
+      `SEARCH ${i + 1} (${sr.provider}): "${sr.query}"`,
+      sr.summary ? `SUMMARY: ${sr.summary.slice(0, 1400)}` : '',
+      Array.isArray(sr.sources) && sr.sources.length > 0
+        ? `RESULTS:\n${sr.sources.slice(0, 6).map((s) => `- ${s.title} (${s.domain || extractDomain(s.url)}): ${s.url}${s.snippet ? ` — ${s.snippet}` : ''}`).join('\n')}`
+        : '',
+    ].filter(Boolean);
+    return lines.join('\n');
+  });
+
   const visitedUrls = visitedPages.map((p) => p.url);
   let remainingBudget = TOTAL_PROMPT_PAGES_CAP;
   const pageBlocks = [];
-  // Allocate the largest markdown window to the latest visited page, trimming earlier pages cleanly.
   for (let i = visitedPages.length - 1; i >= 0; i--) {
     const p = visitedPages[i];
     const isLatest = i === visitedPages.length - 1;
@@ -827,10 +925,11 @@ export function buildStreamPromptContext({
   return [
     `CONVERSATION:\n${threadText}`,
     tabsSummary ? `THREAD_TABS:\n${tabsSummary}` : '',
+    searchBlocks.length > 0 ? `SEARCH_RESULTS:\n\n${searchBlocks.join('\n\n')}` : '',
     visitedUrls.length > 0 ? `VISITED_URLS (do not revisit):\n${visitedUrls.map((u) => `- ${u}`).join('\n')}` : '',
     pageBlocks.length > 0 ? `VISITED_PAGES:\n\n${pageBlocks.join('\n\n---\n\n')}` : '',
     forceAnswer
-      ? 'INSTRUCTION: You have reached the browse limit for this turn. Return mode="chat" NOW with your best concise reply_markdown and grounded sources from VISITED_PAGES.'
+      ? 'INSTRUCTION: You have reached the browse limit for this turn. Return mode="chat" NOW with your best concise reply_markdown and grounded sources from SEARCH_RESULTS and VISITED_PAGES.'
       : '',
   ].filter(Boolean).join('\n\n');
 }
@@ -861,6 +960,7 @@ export async function runDeskChatStreamLoop({
   isAborted = () => false,
   callLlm = callDeskJsonLlm,
   fetchSnapshot = fetchCloudflareSnapshot,
+  searchWeb = (q) => runFastWebSearch(q),
   onChargeQuota = async () => {},
   maxVisits = MAX_STREAM_VISITS,
   budgetMs = STREAM_TURN_BUDGET_MS,
@@ -878,9 +978,12 @@ export async function runDeskChatStreamLoop({
           url: String(t.url).split('#')[0],
         }))
     : [];
+  const searchResults = [];
+  const searchedQueries = new Set();
   const visitedPages = [];
   const visitedSet = new Set();
   const stepsSummary = [];
+  let browseAttempts = 0;
 
   const emitStep = (statusText, url = '') => {
     stepCounter += 1;
@@ -893,16 +996,49 @@ export async function runDeskChatStreamLoop({
     emit('step', entry);
   };
 
+  const runSearch = async (rawQuery, statusText) => {
+    const cleanQuery = String(rawQuery || '').trim().slice(0, 200);
+    if (!cleanQuery || searchedQueries.has(cleanQuery.toLowerCase())) {
+      return { skipped: true };
+    }
+    searchedQueries.add(cleanQuery.toLowerCase());
+    emitStep(statusText || `Searching for "${cleanQuery.slice(0, 48)}"…`);
+    const hit = await searchWeb(cleanQuery);
+    if (isAborted()) return { aborted: true };
+    if (!hit || (!hit.summary && (!Array.isArray(hit.sources) || hit.sources.length === 0))) {
+      return { error: `No quick search results found for "${cleanQuery}".` };
+    }
+    searchResults.push({
+      query: cleanQuery,
+      provider: hit.provider || 'search',
+      summary: String(hit.summary || '').trim(),
+      sources: Array.isArray(hit.sources) ? hit.sources.slice(0, 6) : [],
+    });
+    return { ok: true };
+  };
+
   const visitUrl = async (targetUrl, statusText) => {
     const cleanUrl = String(targetUrl || '').trim().split('#')[0];
+    // Never send search-engine result pages to Cloudflare Browser Run!
+    if (isSearchEngineUrl(cleanUrl)) {
+      const q = extractSearchQueryFromUrl(cleanUrl);
+      return q ? runSearch(q, statusText) : { skipped: true };
+    }
     if (!isSafePublicHttpUrl(cleanUrl) || visitedSet.has(cleanUrl.toLowerCase())) {
       return { skipped: true };
     }
     visitedSet.add(cleanUrl.toLowerCase());
     emitStep(statusText || `Opening ${extractDomain(cleanUrl)}…`, cleanUrl);
 
-    const snap = await fetchSnapshot(cleanUrl);
+    // First destination visit can take a visual Cloudflare snapshot; subsequent reads inside
+    // the 10.5s free-tier window automatically fall back to fast server-side HTTP Markdown.
+    browseAttempts += 1;
+    const snap = await fetchSnapshot(cleanUrl, { preferHttpIfRateLimited: true });
     if (isAborted()) return { aborted: true };
+
+    if (snap.redirect_to_search && snap.search_query) {
+      return runSearch(snap.search_query, statusText);
+    }
 
     if (snap.needs_user_browser) {
       const handoffUrl = snap.fallback_url || cleanUrl;
@@ -918,8 +1054,8 @@ export async function runDeskChatStreamLoop({
       }
       emit('handoff', { reason, url: handoffUrl });
       emit('done', {
-        reply_markdown: `${reason} Tap "Open in browser" to continue directly.`,
-        sources: [{ title: snap.title || extractDomain(handoffUrl), url: handoffUrl }],
+        reply_markdown: '',
+        sources: [],
         steps_summary: stepsSummary,
         handoff: { reason, url: handoffUrl },
         error: false,
@@ -951,6 +1087,7 @@ export async function runDeskChatStreamLoop({
       title: finalTitle,
       markdown: snap.markdown || '',
       links: Array.isArray(snap.links) ? snap.links : [],
+      source: snap.source || 'cloudflare',
     });
     return { ok: true };
   };
@@ -961,7 +1098,7 @@ export async function runDeskChatStreamLoop({
   if (seedUrl && isSafePublicHttpUrl(seedUrl) && visitedPages.length < maxVisits) {
     const seeded = await visitUrl(seedUrl, `Opening ${extractDomain(seedUrl)}…`);
     if (seeded.aborted || seeded.terminated) return;
-    if (seeded.error && visitedPages.length === 0) {
+    if (seeded.error && visitedPages.length === 0 && searchResults.length === 0) {
       emitStep(seeded.error, seedUrl);
       emit('done', {
         reply_markdown: seeded.error,
@@ -976,18 +1113,24 @@ export async function runDeskChatStreamLoop({
 
   let lastBrowseError = null;
   let forceNextChat = false;
-  // Allow up to maxVisits browse steps + 1 final synthesis call.
-  for (let round = 0; round <= maxVisits; round++) {
+  // Allow up to maxVisits + 1 actions (search/browse) + 1 final synthesis call.
+  for (let round = 0; round <= maxVisits + 1; round++) {
     if (isAborted()) return;
 
     const elapsedMs = nowFn() - startMs;
-    const forceAnswer = forceNextChat || visitedPages.length >= maxVisits || elapsedMs >= budgetMs - 9000;
+    const forceAnswer =
+      forceNextChat ||
+      visitedPages.length >= maxVisits ||
+      browseAttempts >= maxVisits ||
+      searchResults.length + visitedPages.length >= maxVisits + 2 ||
+      elapsedMs >= budgetMs - 9000;
     forceNextChat = false;
 
     let llmRes;
     try {
       const userPrompt = buildStreamPromptContext({
         messages,
+        searchResults,
         visitedPages,
         visitedTabs,
         forceAnswer,
@@ -1000,14 +1143,15 @@ export async function runDeskChatStreamLoop({
       });
     } catch (err) {
       console.error('[deskEngine] /desk/chat/stream LLM error:', err?.message || err);
-      const msg = visitedPages.length > 0
-        ? `I opened ${visitedPages.length} ${visitedPages.length === 1 ? 'page' : 'pages'}, but hit an AI timeout summarizing the results. Tap any visited page above to view it.`
+      const hasEvidence = visitedPages.length > 0 || searchResults.length > 0;
+      const msg = hasEvidence
+        ? `I gathered ${visitedPages.length + searchResults.length} sources, but hit an AI timeout summarizing the results. Tap any link above to inspect directly.`
         : (lastBrowseError || 'Desk is temporarily unavailable right now. Quota unchanged.');
       emit('done', {
         reply_markdown: msg,
-        sources: normalizeSourcesList([], visitedPages),
+        sources: normalizeSourcesList([], visitedPages.length > 0 ? visitedPages : searchResults.flatMap((s) => s.sources || [])),
         steps_summary: stepsSummary,
-        error: visitedPages.length === 0,
+        error: !hasEvidence,
         quota_charged: false,
       });
       return;
@@ -1017,16 +1161,18 @@ export async function runDeskChatStreamLoop({
 
     const decision = normalizeDeskStreamDecision(llmRes.parsed, {
       visitedPages,
+      searchResults,
       forceChat: forceAnswer,
     });
 
     if (decision.mode === 'chat') {
+      const hasEvidence = visitedPages.length > 0 || searchResults.length > 0;
       const reply = decision.reply_markdown
-        || (lastBrowseError && visitedPages.length === 0 ? lastBrowseError : 'Done.');
-      const isFailureOnly = visitedPages.length === 0 && Boolean(lastBrowseError) && !decision.reply_markdown;
+        || (!hasEvidence && lastBrowseError ? lastBrowseError : 'Done.');
+      const isFailureOnly = !hasEvidence && Boolean(lastBrowseError) && !decision.reply_markdown;
       let charged = false;
       if (!isFailureOnly && reply.trim()) {
-        charged = Boolean(await onChargeQuota());
+        charged = Boolean(await onChargeQuota(Math.max(1, stepsSummary.length)));
       }
       emit('done', {
         reply_markdown: reply,
@@ -1039,14 +1185,28 @@ export async function runDeskChatStreamLoop({
       return;
     }
 
+    if (decision.mode === 'search') {
+      const outcome = await runSearch(decision.query, decision.status_text);
+      if (outcome.aborted) return;
+      if (outcome.skipped) {
+        forceNextChat = true;
+      } else if (outcome.error) {
+        lastBrowseError = outcome.error;
+      }
+      continue;
+    }
+
     // Browse requested — guard against duplicate loops.
     const nextKey = decision.url.split('#')[0].toLowerCase();
     if (visitedSet.has(nextKey)) {
-      const fallbackLink = visitedPages
-        .flatMap((p) => p.links || [])
-        .find((l) => isSafePublicHttpUrl(l?.url) && !visitedSet.has(l.url.split('#')[0].toLowerCase()));
+      const candidateLinks = [
+        ...visitedPages.flatMap((p) => p.links || []),
+        ...searchResults.flatMap((s) => (s.sources || []).map((src) => ({ title: src.title, url: src.url }))),
+      ];
+      const fallbackLink = candidateLinks.find(
+        (l) => isSafePublicHttpUrl(l?.url) && !isSearchEngineUrl(l?.url) && !visitedSet.has(l.url.split('#')[0].toLowerCase()),
+      );
       if (!fallbackLink) {
-        // Force final synthesis on next iteration instead of looping on duplicate URL.
         forceNextChat = true;
         continue;
       }
@@ -1061,7 +1221,7 @@ export async function runDeskChatStreamLoop({
     if (outcome.error) {
       lastBrowseError = outcome.error;
       emitStep(outcome.error, decision.url);
-      if (visitedPages.length === 0) {
+      if (visitedPages.length === 0 && searchResults.length === 0) {
         emit('done', {
           reply_markdown: outcome.error,
           sources: [],
@@ -1075,14 +1235,15 @@ export async function runDeskChatStreamLoop({
   }
 
   // Graceful wrap-up if loop exited without chat completion.
+  const fallbackEvidence = visitedPages.length > 0 ? visitedPages : searchResults.flatMap((s) => s.sources || []);
   const fallbackReply = visitedPages.length > 0
     ? `I browsed ${visitedPages.map((p) => p.title || extractDomain(p.url)).join(', ')}. Tap any source below to inspect it directly.`
-    : (lastBrowseError || 'Couldn’t complete browsing this request. Please try again.');
+    : (searchResults[0]?.summary || lastBrowseError || 'Couldn’t complete browsing this request. Please try again.');
   emit('done', {
     reply_markdown: fallbackReply,
-    sources: normalizeSourcesList([], visitedPages),
+    sources: normalizeSourcesList([], fallbackEvidence),
     steps_summary: stepsSummary,
-    error: visitedPages.length === 0,
+    error: fallbackEvidence.length === 0,
     quota_charged: false,
   });
 }
@@ -1109,13 +1270,23 @@ export async function handleDeskChatStream(req, res) {
   const sql = getNeonSql();
   const quota = await checkQuotaForNewDeskRun(sql, auth.user.id, turnId ? `turn_${turnId}` : '', tz);
   if (!quota.allowed) {
+    const isHourly = quota.reason === 'hourly_limit';
     return res.status(429).json({
       ok: false,
       code: 'QUOTA_EXCEEDED',
-      error: `You've reached your daily task limit (${quota.used}/${quota.limit}).`,
+      reason: quota.reason || 'daily_limit',
+      error: isHourly
+        ? `${quota.tier === 'pro' ? 'Pro' : 'Free'} plan allows ${quota.hourlyLimit} tasks per rolling hour.`
+        : `You've reached your daily task limit (${quota.used}/${quota.limit}).`,
       used: quota.used,
       limit: quota.limit,
+      hourly_used: quota.hourlyUsed,
+      hourly_limit: quota.hourlyLimit,
       tier: quota.tier,
+      daily_reset_at: quota.daily_reset_at,
+      next_unlock_at: quota.next_unlock_at,
+      next_eligible_at: quota.next_unlock_at,
+      resets_at: quota.daily_reset_at,
     });
   }
 
@@ -1149,10 +1320,10 @@ export async function handleDeskChatStream(req, res) {
       seedUrl,
       emit,
       isAborted: () => aborted || res.writableEnded,
-      onChargeQuota: async () => {
+      onChargeQuota: async (stepsCount = 1) => {
         if (!turnId) return false;
         return Boolean(
-          await chargeCompletedDeskRunOnce(sql, auth.user.id, `turn_${turnId}`, String(lastUserMsg).slice(0, 120), tz),
+          await chargeCompletedDeskRunOnce(sql, auth.user.id, `turn_${turnId}`, String(lastUserMsg).slice(0, 120), tz, stepsCount),
         );
       },
     });

@@ -39,9 +39,13 @@ object TargetContinuityResolver {
         }
 
         if (!plannedScreen.packageName.equals(freshScreen.packageName, ignoreCase = true)) {
-            return TargetContinuityResult.Drifted(
-                "Foreground app changed from ${plannedScreen.packageName} to ${freshScreen.packageName}; re-observing.",
-            )
+            val freshLower = freshScreen.packageName.lowercase()
+            val isTransientOverlay = freshLower == "com.android.systemui" || freshLower == "com.mimore.app"
+            if (!isTransientOverlay) {
+                return TargetContinuityResult.Drifted(
+                    "Foreground app changed from ${plannedScreen.packageName} to ${freshScreen.packageName}; re-observing.",
+                )
+            }
         }
 
         if (plannedScreen.dialogKind != freshScreen.dialogKind) {

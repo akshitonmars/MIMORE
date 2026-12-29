@@ -244,7 +244,7 @@ object UsagePolicy {
     }
 
     fun formatClockTime(epochMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
-        val formatter = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()).withZone(zoneId)
+        val formatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US).withZone(zoneId)
         return formatter.format(Instant.ofEpochMilli(epochMs))
     }
 }

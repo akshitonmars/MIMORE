@@ -788,26 +788,37 @@ private fun DeskAssistantMessage(
             }
         }
 
-        // Final conversational markdown reply
-        if (message.content.isNotBlank()) {
+        // Final conversational markdown reply (suppress duplicate handoff text when the banner is shown)
+        if (message.content.isNotBlank() && handoffUrl.isNullOrBlank()) {
             DeskMarkdownText(
                 markdown = message.content,
-                textColor = if (handoffUrl != null) p.secondaryText else p.primaryText,
+                textColor = p.primaryText,
                 accentColor = p.accent,
                 codeBgColor = p.secondaryBackground,
                 modifier = Modifier.padding(horizontal = 2.dp),
             )
         }
 
-        // Clickable source pills
-        if (sources.isNotEmpty()) {
+        // Clickable source pills (omit duplicate link chip pointing at the handoff URL/domain)
+        val visibleSources = remember(sources, handoffUrl) {
+            if (handoffUrl.isNullOrBlank()) {
+                sources
+            } else {
+                val handoffHost = DeskUrlHelper.extractDomain(handoffUrl).lowercase()
+                sources.filterNot { src ->
+                    src.url.equals(handoffUrl, ignoreCase = true) ||
+                        DeskUrlHelper.extractDomain(src.url).lowercase() == handoffHost
+                }
+            }
+        }
+        if (visibleSources.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                sources.forEach { src ->
+                visibleSources.forEach { src ->
                     Surface(
                         color = p.surface,
                         shape = CircleShape,

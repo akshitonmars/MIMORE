@@ -203,12 +203,28 @@ class SemanticUiAnalyzer @Inject constructor() {
             else -> ScreenDialogKind.NONE
         }
 
+        val isYouTubePlayer = pkgLower.contains("youtube") && (
+            nodes.any { it.resId.orEmpty().contains("player_overlays", ignoreCase = true) } ||
+                nodes.any { it.text?.trim().equals("video player", ignoreCase = true) || it.desc?.trim().equals("video player", ignoreCase = true) }
+            )
+        val hasYouTubeAd = isYouTubePlayer && (
+            nodes.any {
+                val rid = it.resId.orEmpty().lowercase()
+                rid.contains("ad_progress_text") || rid.contains("skip_ad_button") || rid.contains("player_learn_more")
+            } ||
+                allText.contains("skip ad") ||
+                allText.contains("visit advertiser") ||
+                nodes.any { it.text?.trim().equals("sponsored", ignoreCase = true) || it.desc?.trim().equals("sponsored", ignoreCase = true) }
+            )
+
         val navState = when {
             dialogKind == ScreenDialogKind.PERMISSION -> ScreenNavigationState.PERMISSION_PROMPT
             dialogKind != ScreenDialogKind.NONE -> ScreenNavigationState.SYSTEM_DIALOG
             pkgLower.contains("settings") -> ScreenNavigationState.SETTINGS_PANEL
             pkgLower.contains("resolver") || pkgLower.contains("chooser") || pkgLower.contains("intentresolver") ->
                 ScreenNavigationState.SHARE_CHOOSER
+            hasYouTubeAd -> ScreenNavigationState.VIDEO_AD
+            isYouTubePlayer -> ScreenNavigationState.VIDEO_PLAYER
             roles.contains(UiSemanticRole.CHECKOUT_CTA) && (allText.contains("payment") || allText.contains("total") || allText.contains("checkout")) ->
                 ScreenNavigationState.CHECKOUT_OR_PAYMENT
             roles.contains(UiSemanticRole.FILE_PICKER_OPTION) && roles.contains(UiSemanticRole.MEDIA_OR_GALLERY) ->

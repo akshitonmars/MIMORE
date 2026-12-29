@@ -130,24 +130,26 @@ fun UsageDashboardScreen(
             )
 
             // Tactile quota cards
+            val dailyUsedClamped = usageSnapshot.dailyUsed.coerceIn(0, usageSnapshot.dailyLimit.coerceAtLeast(1))
+            val hourlyUsedClamped = usageSnapshot.hourlyUsed.coerceIn(0, usageSnapshot.hourlyLimit.coerceAtLeast(1))
             MimoreSurfaceCard {
                 Column {
                     QuotaRow(
                         title = "Daily tasks",
-                        counter = "${usageSnapshot.dailyUsed} / ${usageSnapshot.dailyLimit}",
-                        progress = usageSnapshot.dailyUsed.toFloat() / usageSnapshot.dailyLimit.coerceAtLeast(1),
+                        counter = "$dailyUsedClamped / ${usageSnapshot.dailyLimit}",
+                        progress = (dailyUsedClamped.toFloat() / usageSnapshot.dailyLimit.coerceAtLeast(1)).coerceIn(0f, 1f),
                         note = if (usageSnapshot.limitReason == LimitReason.DAILY_LIMIT) {
                             "Limit reached. Resets at midnight ($resetTime)."
                         } else {
-                            "${usageSnapshot.dailyRemaining} left · resets at $resetTime. Retries don't count."
+                            "${(usageSnapshot.dailyLimit - dailyUsedClamped).coerceAtLeast(0)} left · resets at $resetTime. Retries don't count."
                         },
                     )
                     HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
 
                     QuotaRow(
                         title = "Rolling hour",
-                        counter = "${usageSnapshot.hourlyUsed} / ${usageSnapshot.hourlyLimit}",
-                        progress = usageSnapshot.hourlyUsed.toFloat() / usageSnapshot.hourlyLimit.coerceAtLeast(1),
+                        counter = "$hourlyUsedClamped / ${usageSnapshot.hourlyLimit}",
+                        progress = (hourlyUsedClamped.toFloat() / usageSnapshot.hourlyLimit.coerceAtLeast(1)).coerceIn(0f, 1f),
                         note = if (usageSnapshot.limitReason == LimitReason.HOURLY_LIMIT && nextEligibleTime != null) {
                             "Next task unlocks at $nextEligibleTime."
                         } else {
@@ -164,7 +166,7 @@ fun UsageDashboardScreen(
                             "Max ${usageSnapshot.maxStepsPerTask}"
                         },
                         progress = if (currentTaskStepsUsed > 0) {
-                            currentTaskStepsUsed.toFloat() / usageSnapshot.maxStepsPerTask.coerceAtLeast(1)
+                            (currentTaskStepsUsed.toFloat() / usageSnapshot.maxStepsPerTask.coerceAtLeast(1)).coerceIn(0f, 1f)
                         } else {
                             null
                         },

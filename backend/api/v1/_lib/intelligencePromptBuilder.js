@@ -15,6 +15,8 @@ Rules:
 5. SHOPPING-ADD: On shopping apps, tap ADD (...) directly; if a product details page opens for the wrong item, press back instead of scrolling into 'Similar products'.
 6. MESSAGING-ROW: On messaging apps, tap the chat row—never [AVATAR]. If a profile popup or Group icon viewer opens, tap Message contact or press back.
 7. SEARCH-ONLY-DONE: If goal only asks to search/find X (no add/buy/order/play/click/open/cart/cheapest verb) and SCREEN shows nav=search_results with matching results, return done immediately.
+8. YOUTUBE-AD: On nav=video_ad, if skip_ad_button ("Skip ad") is visible, tap its exact #node_id; otherwise wait 3s. NEVER tap "Visit advertiser" (player_learn_more_button) or blind top coordinates.
+9. YOUTUBE-PLAYING: On nav=video_player, if the visible video title matches the user's play/watch YouTube goal and playback is active ("Pause video" or elapsed playback time present), return done immediately.
 For open_app set app_name/text. For tap_xy use 0-1000 normalized x,y. Never repeat BLOCKED_ACTIONS or invent unlisted node_id. Never tap checkout/pay/place-order/send without ask_user.`;
 
 export const MODULAR_PLAN_SYSTEM_PROMPT = `You are Mimore, a fast native Android voice assistant performing intent triage.

@@ -641,6 +641,61 @@ class AgentOrchestrator @Inject constructor(
                     return
                 }
 
+                // YouTube player & pre-roll ad deterministic guards (Trace #4160 fix):
+                // - video_ad: tap skip_ad_button if visible, else wait 3s (never blind-tap "Visit advertiser").
+                // - video_player: auto-complete Play/Watch YouTube goal when matching video is actively playing.
+                if (screen.navigationState == ScreenNavigationState.VIDEO_AD) {
+                    val skipNode = screen.nodes.firstOrNull { node ->
+                        node.enabled && node.clickable && (
+                            node.resId.orEmpty().contains("skip_ad_button", ignoreCase = true) ||
+                                node.text?.contains("skip ad", ignoreCase = true) == true ||
+                                node.desc?.contains("skip ad", ignoreCase = true) == true
+                            )
+                    }
+                    if (skipNode != null) {
+                        updateState(
+                            AgentRuntimeState.Running(
+                                taskId = taskId,
+                                goal = goal,
+                                step = step,
+                                maxSteps = maxSteps,
+                                statusLabel = "Skipping ad",
+                                lastThought = "Tapping Skip ad button on YouTube",
+                                activeProvider = "YouTubeGuard-Local",
+                                currentApp = activeAppLabel,
+                            ),
+                        )
+                        val skipRes = actionGateway.tap(skipNode.nodeId, screen.screenHash)
+                        lastActionSummary = "Skipped YouTube ad: ${skipRes.describe()}"
+                        taskLogSink.recordStep(taskId, step, screen.packageName, "Skipped ad", "Tapped skip_ad_button", "tap(${skipNode.nodeId})", lastActionSummary, "YouTubeGuard-Local")
+                    } else {
+                        updateState(
+                            AgentRuntimeState.Running(
+                                taskId = taskId,
+                                goal = goal,
+                                step = step,
+                                maxSteps = maxSteps,
+                                statusLabel = "Waiting for ad",
+                                lastThought = "YouTube ad playing; waiting for skip button",
+                                activeProvider = "YouTubeGuard-Local",
+                                currentApp = activeAppLabel,
+                            ),
+                        )
+                        lastActionSummary = "Waiting 3s for YouTube ad to finish or become skippable"
+                        delay(3_000L)
+                    }
+                    continue
+                }
+
+                if (screen.navigationState == ScreenNavigationState.VIDEO_PLAYER && isYouTubePlayGoalSatisfied(redactedGoal, screen)) {
+                    val summary = "Now playing your video on YouTube."
+                    completeGoalWithStep(taskId, goal, step, screen.packageName, "Playing video", "yt_playing_done", summary, "YouTubeGuard-Local")
+                    lastInterruptedContext = null
+                    lastProviderUsed = "YouTubeGuard-Local"
+                    emitTelemetryOnce("COMPLETED")
+                    return
+                }
+
                 // Universal install-in-progress detection. Never scroll away from an active download/install screen.
                 when (
                     val installGuard = handleInstallInProgress(
@@ -1345,8 +1400,9 @@ class AgentOrchestrator @Inject constructor(
                     }
                 }
                 if (saveVisualTrace) {
-                    val tapCoords = if (decision.actionType == AgentActionType.TAP) {
-                        actionGateway.lastTapNormalizedXY() ?: if (decision.xPct != null && decision.yPct != null) {
+                    // Bind crosshair strictly to THIS step's executed tap coordinates — never carry over previous steps.
+                    val tapCoords = if (decision.actionType == AgentActionType.TAP && !execution.isStaleTarget) {
+                        actionGateway.lastTapNormalizedXY() ?: if (execution.succeeded && decision.xPct != null && decision.yPct != null) {
                             decision.xPct to decision.yPct
                         } else {
                             null
@@ -2079,6 +2135,30 @@ class AgentOrchestrator @Inject constructor(
                 clauseCount >= 3 ||
                 MULTI_APP_WORKFLOW_REGEX.containsMatchIn(lower)
             return if (isComplex) maxOf(configuredCap, 28).coerceAtMost(30) else configuredCap.coerceIn(1, 30)
+        }
+
+        private val YT_PLAY_GOAL_REGEX = Regex(
+            """\b(?:play|watch)\s+(.+?)(?:\s+on\s+youtube|\s+in\s+youtube|\s*$)|(?:youtube).*?\b(?:play|watch)\s+(.+)$""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val YT_TIME_REGEX = Regex("""\b\d+\s+minutes?\s+\d+\s+seconds?\b|\b\d{1,2}:\d{2}\b""", RegexOption.IGNORE_CASE)
+        private val YT_STOP_WORDS = setOf("play", "watch", "on", "in", "the", "a", "an", "song", "video", "music", "official", "youtube", "by", "from")
+
+        fun isYouTubePlayGoalSatisfied(goal: String, screen: PrunedScreen): Boolean {
+            if (screen.navigationState != ScreenNavigationState.VIDEO_PLAYER) return false
+            if (!screen.packageName.contains("youtube", ignoreCase = true)) return false
+            val match = YT_PLAY_GOAL_REGEX.find(goal.trim()) ?: return false
+            val rawQuery = match.groupValues.drop(1).firstOrNull { it.isNotBlank() }.orEmpty()
+            val tokens = Regex("""[a-z0-9]{3,}""").findAll(rawQuery.lowercase())
+                .map { it.value }
+                .filter { it !in YT_STOP_WORDS }
+                .toList()
+            val allText = screen.nodes.joinToString(" ") {
+                listOfNotNull(it.text, it.desc).joinToString(" ")
+            }.lowercase()
+            val hasPlaybackActive = allText.contains("pause video") || YT_TIME_REGEX.containsMatchIn(allText)
+            if (!hasPlaybackActive) return false
+            return tokens.isEmpty() || tokens.any { tok -> allText.contains(tok) }
         }
     }
 }

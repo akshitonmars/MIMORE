@@ -640,8 +640,9 @@ class NeonAuthClient @Inject constructor(
                     hourlyUsed = snap.hourlyUsed,
                     hourlyLimit = snap.hourlyLimit,
                     maxStepsPerTask = snap.maxStepsPerTask,
-                    dailyResetAtMs = parseIsoMs(snap.dailyResetAt) ?: UsagePolicy.nextLocalMidnightMs(System.currentTimeMillis()),
-                    nextEligibleAtMs = parseIsoMs(snap.nextEligibleAt),
+                    dailyResetAtMs = parseIsoMs(snap.dailyResetAt ?: snap.dailyResetAtSnake)
+                        ?: UsagePolicy.nextLocalMidnightMs(System.currentTimeMillis()),
+                    nextEligibleAtMs = parseIsoMs(snap.nextUnlockAtSnake ?: snap.nextEligibleAt),
                     limitReason = when (snap.limitReason) {
                         "daily_limit" -> LimitReason.DAILY_LIMIT
                         "hourly_limit" -> LimitReason.HOURLY_LIMIT
@@ -787,8 +788,8 @@ class NeonAuthClient @Inject constructor(
         hourlyUsed = hourlyUsed,
         hourlyLimit = hourlyLimit,
         maxStepsPerTask = maxStepsPerTask,
-        dailyResetAtMs = parseIsoMs(resetsAt) ?: UsagePolicy.nextLocalMidnightMs(System.currentTimeMillis()),
-        nextEligibleAtMs = parseIsoMs(nextEligibleAt),
+        dailyResetAtMs = parseIsoMs(dailyResetAt ?: resetsAt) ?: UsagePolicy.nextLocalMidnightMs(System.currentTimeMillis()),
+        nextEligibleAtMs = parseIsoMs(nextUnlockAt ?: nextEligibleAt),
         limitReason = when (limitReason) {
             "daily_limit" -> LimitReason.DAILY_LIMIT
             "hourly_limit" -> LimitReason.HOURLY_LIMIT
@@ -842,7 +843,9 @@ class NeonAuthClient @Inject constructor(
         val maxStepsPerTask: Int = 15,
         val tier: String = "free",
         @SerialName("resets_at") val resetsAt: String? = null,
+        @SerialName("daily_reset_at") val dailyResetAt: String? = null,
         @SerialName("next_eligible_at") val nextEligibleAt: String? = null,
+        @SerialName("next_unlock_at") val nextUnlockAt: String? = null,
         @SerialName("limit_reason") val limitReason: String? = null,
     )
 
@@ -870,7 +873,9 @@ class NeonAuthClient @Inject constructor(
         val hourlyLimit: Int = 3,
         val maxStepsPerTask: Int = 15,
         val dailyResetAt: String? = null,
+        @SerialName("daily_reset_at") val dailyResetAtSnake: String? = null,
         val nextEligibleAt: String? = null,
+        @SerialName("next_unlock_at") val nextUnlockAtSnake: String? = null,
         val limitReason: String? = null,
         val monthlyTasks: Int = 0,
         val completedTasks: Int = 0,

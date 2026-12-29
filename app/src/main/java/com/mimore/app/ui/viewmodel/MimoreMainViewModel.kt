@@ -394,6 +394,10 @@ class MimoreMainViewModel @Inject constructor(
         }
     }
 
+    fun setMainActivityResumed(resumed: Boolean) {
+        accessibilityBridge.isMainActivityResumed = resumed
+    }
+
     fun refreshPermissions() {
         _permissions.value = permissionChecker.snapshot()
         voiceEnrollmentController.refreshInitialState()

@@ -259,6 +259,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                    viewModel.setMainActivityResumed(true)
                     viewModel.refreshPermissions()
                     val now = System.currentTimeMillis()
                     if (pendingUpdate == null && now - updateCheckAt > 6 * 60 * 60 * 1000L) {
@@ -269,6 +270,10 @@ class MainActivity : ComponentActivity() {
                             }.getOrNull()
                         }
                     }
+                }
+
+                LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+                    viewModel.setMainActivityResumed(false)
                 }
 
                 BackHandler(

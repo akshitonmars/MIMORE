@@ -1,6 +1,9 @@
 /**
- * Server-side Cloudflare Browser Run `/snapshot` REST client.
- * Fetches screenshot (compressed JPEG base64), markdown, and extracted links in ONE API call.
+ * Server-side Cloudflare Browser Run `/snapshot` REST client with:
+ * - Search-engine guard (never sends DuckDuckGo / Google Search URLs to Browser Run)
+ * - Free-tier pacing guard (1 req / 10.5s via `lastCfSnapshotAt`)
+ * - Automatic server-side HTTP fetch + HTML-to-Markdown fallback when paced or on HTTP 429
+ * - Safe URL validation, markdown truncation, link filtering, and bot/login detection
  *
  * Uses existing Vercel environment variables:
  * - CLOUDFLARE_ACCOUNT_ID
@@ -8,9 +11,21 @@
  */
 
 const DEFAULT_SNAPSHOT_TIMEOUT_MS = 19000;
+const HTTP_FALLBACK_TIMEOUT_MS = 9000;
 const MAX_MARKDOWN_CHARS = 12000;
 const MAX_LINKS = 25;
 const MAX_SCREENSHOT_BASE64_CHARS = 1600000;
+export const CF_MIN_INTERVAL_MS = 10500;
+
+let lastCfSnapshotAt = 0;
+
+export function resetCfRateLimitForTests() {
+  lastCfSnapshotAt = 0;
+}
+
+export function getLastCfSnapshotAt() {
+  return lastCfSnapshotAt;
+}
 
 const CHALLENGE_OR_LOGIN_RE = /\b(just a moment\.\.\.|checking your browser before accessing|cf-browser-verification|attention required!?\s*\|\s*cloudflare|captcha|recaptcha|hcaptcha|turnstile|verify you are human|are you a robot|sign in to continue|log in to continue|sign in to your account|enter (?:your )?otp|one[- ]time password|two[- ]factor|2fa verification|proceed to checkout|complete payment|place your order|pay now|card number|cvv|access denied|request blocked)\b/i;
 
@@ -19,6 +34,41 @@ const BLOCKED_URL_RE = /\/(checkout|payment|billing\/pay|challenge\/|captcha|cdn
 const NON_CONTENT_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|ico|css|js|mjs|woff2?|ttf|eot|mp4|webm|mp3|zip|gz|exe|apk)(?:[?#]|$)/i;
 
 const LOW_VALUE_HOST_RE = /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|googleadservices\.com|googletagmanager\.com|facebook\.com\/sharer|twitter\.com\/intent|x\.com\/intent|pinterest\.com\/pin|addtoany\.com|mailto:)/i;
+
+/**
+ * Identifies search-engine result pages that trigger datacenter bot CAPTCHAs on Browser Run.
+ */
+export function isSearchEngineUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  const path = parsed.pathname.toLowerCase();
+  if (host === 'html.duckduckgo.com' || host === 'lite.duckduckgo.com') return true;
+  if (host === 'duckduckgo.com' && (parsed.searchParams.has('q') || path === '/html/' || path === '/')) {
+    return parsed.searchParams.has('q');
+  }
+  if (/^google\.[a-z.]+$/.test(host) && path.startsWith('/search')) return true;
+  if (host === 'bing.com' && path.startsWith('/search')) return true;
+  if (host === 'search.yahoo.com' || host === 'search.brave.com') return true;
+  return false;
+}
+
+/**
+ * Extracts query string from a search-engine URL so Desk can route it to fast text search.
+ */
+export function extractSearchQueryFromUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    const q = parsed.searchParams.get('q') || parsed.searchParams.get('p') || '';
+    return q.trim().slice(0, 200);
+  } catch {
+    return '';
+  }
+}
 
 /**
  * Validates that a target URL is safe public HTTP(S) (prevents SSRF against local/internal hosts).
@@ -35,7 +85,6 @@ export function isSafePublicHttpUrl(rawUrl) {
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
     return false;
   }
-  // Block loopback, link-local, RFC1918, unspecified IPv4 & IPv6 literals.
   if (host === '::1' || host === '0.0.0.0' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) {
     return false;
   }
@@ -75,6 +124,63 @@ function inferTitleFromMarkdown(markdown, fallbackUrl) {
   return extractDomain(fallbackUrl);
 }
 
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ' ';
+    });
+}
+
+/**
+ * Lightweight HTML-to-Markdown + link extractor for zero-Browser-Run HTTP fallback.
+ */
+export function htmlToMarkdownAndLinks(html, baseUrl = '') {
+  const raw = String(html || '');
+  const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? decodeHtmlEntities(titleMatch[1]).replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+
+  const links = [];
+  const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let am;
+  while ((am = anchorRe.exec(raw)) !== null && links.length < 120) {
+    const href = decodeHtmlEntities(am[1]).trim();
+    const label = decodeHtmlEntities(am[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (href) links.push({ href, text: label });
+  }
+
+  const cleaned = raw
+    .replace(/<(?:script|style|noscript|svg|iframe|header|footer|nav)[^>]*>[\s\S]*?<\/(?:script|style|noscript|svg|iframe|header|footer|nav)>/gi, '\n')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n# $1\n')
+    .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n')
+    .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n')
+    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, '\n- $1')
+    .replace(/<(?:p|div|tr|br|section|article)[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ');
+
+  const markdown = truncateMarkdown(
+    decodeHtmlEntities(cleaned)
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n[ \t]+/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim(),
+    MAX_MARKDOWN_CHARS,
+  );
+
+  return {
+    title: title || inferTitleFromMarkdown(markdown, baseUrl),
+    markdown,
+    links: filterRelevantLinks(links, baseUrl, MAX_LINKS),
+  };
+}
+
 /**
  * Truncates markdown cleanly at a line/word boundary within maxChars.
  */
@@ -91,7 +197,7 @@ export function truncateMarkdown(rawMarkdown, maxChars = MAX_MARKDOWN_CHARS) {
 }
 
 /**
- * Normalizes, deduplicates, filters, and ranks extracted links from Cloudflare `/snapshot`.
+ * Normalizes, deduplicates, filters, and ranks extracted links from Cloudflare `/snapshot` or HTML.
  */
 export function filterRelevantLinks(rawLinks, baseUrl = '', maxLinks = MAX_LINKS) {
   if (!Array.isArray(rawLinks) || rawLinks.length === 0) return [];
@@ -118,7 +224,6 @@ export function filterRelevantLinks(rawLinks, baseUrl = '', maxLinks = MAX_LINKS
     if (NON_CONTENT_EXT_RE.test(absUrl)) continue;
     if (LOW_VALUE_HOST_RE.test(absUrl)) continue;
 
-    // Strip fragment hash for dedupe
     const canonical = absUrl.split('#')[0];
     if (seen.has(canonical)) continue;
     seen.add(canonical);
@@ -172,6 +277,139 @@ export function detectBlockedOrLoginPage({ url = '', title = '', markdown = '', 
 }
 
 /**
+ * Fast server-side HTTP fetch + HTML-to-Markdown fallback used when Cloudflare Free Tier
+ * `1 req / 10s` pacing window hasn't elapsed or when Browser Run returns HTTP 429.
+ */
+export async function fetchHttpPageMarkdown(
+  targetUrl,
+  { fetchImpl = fetch, timeoutMs = HTTP_FALLBACK_TIMEOUT_MS } = {},
+) {
+  const cleanUrl = String(targetUrl || '').trim();
+  if (!isSafePublicHttpUrl(cleanUrl)) {
+    return {
+      ok: false,
+      needs_user_browser: false,
+      status: 400,
+      error: 'Desk can only browse public HTTP or HTTPS web pages.',
+      url: cleanUrl,
+      title: '',
+      screenshot_base64: '',
+      markdown: '',
+      links: [],
+      source: 'http_fallback',
+    };
+  }
+  try {
+    const resp = await fetchImpl(cleanUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const finalUrl = resp.url || cleanUrl;
+    if (resp.status === 403 || resp.status === 429) {
+      const check = detectBlockedOrLoginPage({ url: finalUrl, httpStatus: resp.status });
+      return {
+        ok: false,
+        needs_user_browser: check.needs_user_browser,
+        reason: check.reason,
+        error: check.reason,
+        fallback_url: finalUrl,
+        url: finalUrl,
+        title: extractDomain(finalUrl),
+        screenshot_base64: '',
+        markdown: '',
+        links: [],
+        status: resp.status,
+        source: 'http_fallback',
+      };
+    }
+    if (!resp.ok) {
+      return {
+        ok: false,
+        needs_user_browser: false,
+        status: resp.status,
+        error: `Couldn't load ${extractDomain(finalUrl)} right now (HTTP ${resp.status}).`,
+        fallback_url: finalUrl,
+        url: finalUrl,
+        title: extractDomain(finalUrl),
+        screenshot_base64: '',
+        markdown: '',
+        links: [],
+        source: 'http_fallback',
+      };
+    }
+    const html = await resp.text();
+    const { title, markdown, links } = htmlToMarkdownAndLinks(html, finalUrl);
+    const blockCheck = detectBlockedOrLoginPage({ url: finalUrl, title, markdown, httpStatus: resp.status });
+    if (blockCheck.needs_user_browser) {
+      return {
+        ok: false,
+        needs_user_browser: true,
+        reason: blockCheck.reason,
+        fallback_url: finalUrl,
+        url: finalUrl,
+        title,
+        screenshot_base64: '',
+        markdown: '',
+        links: [],
+        status: resp.status,
+        source: 'http_fallback',
+      };
+    }
+    if (!markdown || markdown.length < 40) {
+      return {
+        ok: false,
+        needs_user_browser: false,
+        status: 502,
+        error: `Couldn't extract readable text from ${extractDomain(finalUrl)}.`,
+        fallback_url: finalUrl,
+        url: finalUrl,
+        title,
+        screenshot_base64: '',
+        markdown: '',
+        links,
+        source: 'http_fallback',
+      };
+    }
+    return {
+      ok: true,
+      needs_user_browser: false,
+      reason: null,
+      fallback_url: null,
+      url: finalUrl,
+      title,
+      screenshot_base64: '',
+      markdown,
+      links,
+      status: resp.status,
+      source: 'http_fallback',
+    };
+  } catch (err) {
+    const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+    return {
+      ok: false,
+      needs_user_browser: false,
+      status: isTimeout ? 504 : 502,
+      error: isTimeout
+        ? `${extractDomain(cleanUrl)} took too long to load.`
+        : `Couldn't reach ${extractDomain(cleanUrl)} right now.`,
+      fallback_url: cleanUrl,
+      url: cleanUrl,
+      title: extractDomain(cleanUrl),
+      screenshot_base64: '',
+      markdown: '',
+      links: [],
+      source: 'http_fallback',
+    };
+  }
+}
+
+/**
  * Parses Cloudflare `/browser-run/snapshot` JSON payload into normalized Desk snapshot structure.
  */
 export function parseCloudflareSnapshotResponse(payload, fallbackUrl = '', httpStatus = 200) {
@@ -206,6 +444,7 @@ export function parseCloudflareSnapshotResponse(payload, fallbackUrl = '', httpS
       markdown: '',
       links: [],
       status: httpStatus,
+      source: 'cloudflare',
     };
   }
 
@@ -220,6 +459,7 @@ export function parseCloudflareSnapshotResponse(payload, fallbackUrl = '', httpS
     markdown,
     links,
     status: httpStatus,
+    source: 'cloudflare',
   };
 }
 
@@ -227,14 +467,22 @@ export function parseCloudflareSnapshotResponse(payload, fallbackUrl = '', httpS
  * Calls Cloudflare Browser Run unified `/snapshot` REST endpoint once to fetch
  * screenshot (JPEG base64), markdown, and links together.
  *
- * Never throws on 403 / 429 / timeouts / config issues — returns structured results.
+ * - Never hits search engine pages (html.duckduckgo.com / Google Search).
+ * - Enforces Cloudflare Free Tier `1 req / 10.5s` pacing (`lastCfSnapshotAt`).
+ * - Falls back automatically to fast server-side HTTP fetch + HTML-to-Markdown
+ *   when inside the pacing cooldown OR on HTTP 429 rate-limit responses.
  */
 export async function fetchCloudflareSnapshot(
   targetUrl,
   {
     env = process.env,
     fetchImpl = fetch,
+    httpFallbackImpl = (u) => fetchHttpPageMarkdown(u, { fetchImpl }),
     timeoutMs = DEFAULT_SNAPSHOT_TIMEOUT_MS,
+    nowFn = () => Date.now(),
+    sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
+    preferHttpIfRateLimited = true,
+    waitForSlot = false,
   } = {},
 ) {
   const cleanUrl = String(targetUrl || '').trim();
@@ -253,9 +501,31 @@ export async function fetchCloudflareSnapshot(
     };
   }
 
+  // Never send search-engine result pages to Cloudflare Browser Run (instant datacenter CAPTCHA).
+  if (isSearchEngineUrl(cleanUrl)) {
+    return {
+      ok: false,
+      needs_user_browser: false,
+      redirect_to_search: true,
+      search_query: extractSearchQueryFromUrl(cleanUrl),
+      status: 422,
+      error: 'Search pages should use the fast search API instead of Browser Run.',
+      fallback_url: cleanUrl,
+      url: cleanUrl,
+      title: extractDomain(cleanUrl),
+      screenshot_base64: '',
+      markdown: '',
+      links: [],
+    };
+  }
+
   const accountId = String(env.CLOUDFLARE_ACCOUNT_ID || '').trim();
   const apiToken = String(env.CLOUDFLARE_API_TOKEN || '').trim();
   if (!accountId || !apiToken) {
+    if (preferHttpIfRateLimited) {
+      const fb = await httpFallbackImpl(cleanUrl);
+      if (fb?.ok) return fb;
+    }
     return {
       ok: false,
       needs_user_browser: false,
@@ -270,6 +540,20 @@ export async function fetchCloudflareSnapshot(
     };
   }
 
+  // Respect Cloudflare Free Tier 1 req / 10s limit.
+  const now = nowFn();
+  const elapsed = lastCfSnapshotAt > 0 ? now - lastCfSnapshotAt : CF_MIN_INTERVAL_MS;
+  if (elapsed < CF_MIN_INTERVAL_MS) {
+    const remainingMs = CF_MIN_INTERVAL_MS - elapsed;
+    if (waitForSlot && remainingMs <= CF_MIN_INTERVAL_MS) {
+      await sleepFn(remainingMs);
+    } else if (preferHttpIfRateLimited) {
+      console.log(`[cloudflareBrowser] pacing window (${remainingMs}ms left) — using HTTP fallback for ${extractDomain(cleanUrl)}`);
+      return httpFallbackImpl(cleanUrl);
+    }
+  }
+
+  lastCfSnapshotAt = nowFn();
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/browser-run/snapshot`;
   const payload = {
     url: cleanUrl,
@@ -300,8 +584,12 @@ export async function fetchCloudflareSnapshot(
 
     if (!resp.ok) {
       const cfErrorMsg = data?.errors?.[0]?.message || `HTTP ${resp.status}`;
-      // Cloudflare returning 403/429 can be either token permission / rate-limit OR target site block.
       if (resp.status === 429) {
+        console.warn('[cloudflareBrowser] HTTP 429 — falling back to HTTP fetch for', extractDomain(cleanUrl));
+        if (preferHttpIfRateLimited) {
+          const fb = await httpFallbackImpl(cleanUrl);
+          if (fb?.ok || fb?.needs_user_browser) return fb;
+        }
         return {
           ok: false,
           needs_user_browser: true,
@@ -321,6 +609,10 @@ export async function fetchCloudflareSnapshot(
         const isAuthOrPerm = lower.includes('authentication') || lower.includes('unauthorized') || lower.includes('permission') || lower.includes('not authorized') || lower.includes('invalid');
         if (isAuthOrPerm) {
           console.error('[cloudflareBrowser] API auth/permission 403:', cfErrorMsg);
+          if (preferHttpIfRateLimited) {
+            const fb = await httpFallbackImpl(cleanUrl);
+            if (fb?.ok) return fb;
+          }
           return {
             ok: false,
             needs_user_browser: false,
@@ -349,6 +641,10 @@ export async function fetchCloudflareSnapshot(
         };
       }
       console.warn('[cloudflareBrowser] snapshot HTTP error:', resp.status, cfErrorMsg.slice(0, 180));
+      if (preferHttpIfRateLimited && resp.status >= 500) {
+        const fb = await httpFallbackImpl(cleanUrl);
+        if (fb?.ok) return fb;
+      }
       return {
         ok: false,
         needs_user_browser: false,
@@ -367,6 +663,10 @@ export async function fetchCloudflareSnapshot(
       const cfMsg = data?.errors?.[0]?.message || 'Snapshot request failed';
       console.warn('[cloudflareBrowser] snapshot success=false:', cfMsg.slice(0, 180));
       const blocked = /\b(403|429|captcha|blocked|challenge|timeout|timed out)\b/i.test(cfMsg);
+      if (/\b429|rate limit\b/i.test(cfMsg) && preferHttpIfRateLimited) {
+        const fb = await httpFallbackImpl(cleanUrl);
+        if (fb?.ok || fb?.needs_user_browser) return fb;
+      }
       return {
         ok: false,
         needs_user_browser: blocked && !/timeout|timed out/i.test(cfMsg),
@@ -386,6 +686,10 @@ export async function fetchCloudflareSnapshot(
   } catch (err) {
     const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError' || /timeout|aborted/i.test(String(err?.message || ''));
     console.warn('[cloudflareBrowser] snapshot exception:', isTimeout ? 'timeout' : (err?.message || err));
+    if (preferHttpIfRateLimited) {
+      const fb = await httpFallbackImpl(cleanUrl);
+      if (fb?.ok) return fb;
+    }
     return {
       ok: false,
       needs_user_browser: false,

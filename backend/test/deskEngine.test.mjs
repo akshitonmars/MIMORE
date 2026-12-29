@@ -10,13 +10,19 @@ import {
   runDeskChatStreamLoop,
 } from '../api/v1/_lib/deskEngine.js';
 import {
+  CF_MIN_INTERVAL_MS,
   detectBlockedOrLoginPage,
+  extractSearchQueryFromUrl,
   fetchCloudflareSnapshot,
   filterRelevantLinks,
+  htmlToMarkdownAndLinks,
   isSafePublicHttpUrl,
+  isSearchEngineUrl,
   parseCloudflareSnapshotResponse,
+  resetCfRateLimitForTests,
   truncateMarkdown,
 } from '../api/v1/_lib/cloudflareBrowser.js';
+import { evaluateUsageSnapshot, toFlatUsageSummary } from '../api/v1/_lib/usagePolicy.js';
 
 test('detectHumanHandoff catches captcha, login, OTP, and checkout pages', () => {
   assert.ok(detectHumanHandoff({ visibleText: 'Please verify you are human via reCAPTCHA' }));
@@ -161,21 +167,26 @@ test('detectBlockedOrLoginPage and fetchCloudflareSnapshot handle 403/429/CAPTCH
   const mock429 = await fetchCloudflareSnapshot('https://example.com/item', {
     env: { CLOUDFLARE_ACCOUNT_ID: 'acc_123', CLOUDFLARE_API_TOKEN: 'tok_123' },
     fetchImpl: async () => new Response(JSON.stringify({ success: false, errors: [{ message: 'Rate limited' }] }), { status: 429 }),
+    preferHttpIfRateLimited: false,
   });
   assert.equal(mock429.ok, false);
   assert.equal(mock429.needs_user_browser, true);
   assert.equal(mock429.fallback_url, 'https://example.com/item');
 
+  resetCfRateLimitForTests();
   const mockAuth403 = await fetchCloudflareSnapshot('https://example.com/item', {
     env: { CLOUDFLARE_ACCOUNT_ID: 'acc_123', CLOUDFLARE_API_TOKEN: 'bad_tok' },
     fetchImpl: async () => new Response(JSON.stringify({ success: false, errors: [{ message: 'Authentication error' }] }), { status: 403 }),
+    preferHttpIfRateLimited: false,
   });
   assert.equal(mockAuth403.ok, false);
   assert.equal(mockAuth403.needs_user_browser, false);
   assert.ok(mockAuth403.error.includes('API token'));
 
+  resetCfRateLimitForTests();
   const mockTimeout = await fetchCloudflareSnapshot('https://example.com/slow', {
     env: { CLOUDFLARE_ACCOUNT_ID: 'acc_123', CLOUDFLARE_API_TOKEN: 'tok_123' },
+    preferHttpIfRateLimited: false,
     fetchImpl: async () => {
       const e = new Error('The operation was aborted due to timeout');
       e.name = 'TimeoutError';
@@ -184,6 +195,147 @@ test('detectBlockedOrLoginPage and fetchCloudflareSnapshot handle 403/429/CAPTCH
   });
   assert.equal(mockTimeout.ok, false);
   assert.equal(mockTimeout.status, 504);
+});
+
+test('cloudflareBrowser blocks search engines, paces 1 req/10.5s, and falls back to HTTP on 429', async () => {
+  assert.equal(isSearchEngineUrl('https://html.duckduckgo.com/html/?q=moto+edge+60'), true);
+  assert.equal(isSearchEngineUrl('https://www.google.com/search?q=redmi+note+14'), true);
+  assert.equal(isSearchEngineUrl('https://www.gsmarena.com/motorola_edge_60-12345.php'), false);
+  assert.equal(extractSearchQueryFromUrl('https://html.duckduckgo.com/html/?q=moto+edge+60'), 'moto edge 60');
+
+  const redirectRes = await fetchCloudflareSnapshot('https://html.duckduckgo.com/html/?q=moto+edge+60', {
+    env: { CLOUDFLARE_ACCOUNT_ID: 'acc_123', CLOUDFLARE_API_TOKEN: 'tok_123' },
+  });
+  assert.equal(redirectRes.ok, false);
+  assert.equal(redirectRes.redirect_to_search, true);
+  assert.equal(redirectRes.search_query, 'moto edge 60');
+
+  // Verify htmlToMarkdownAndLinks extracts readable specs cleanly.
+  const extracted = htmlToMarkdownAndLinks(
+    '<html><head><title>Redmi Note 14 Pro Specs</title></head><body><h1>Redmi Note 14 Pro</h1><p>5500mAh battery</p><a href="/compare">Compare phones</a></body></html>',
+    'https://www.gsmarena.com/redmi_note_14_pro.php',
+  );
+  assert.equal(extracted.title, 'Redmi Note 14 Pro Specs');
+  assert.ok(extracted.markdown.includes('5500mAh battery'));
+  assert.equal(extracted.links[0].url, 'https://www.gsmarena.com/compare');
+
+  // Verify 10.5s pacing triggers HTTP fallback on second rapid call.
+  resetCfRateLimitForTests();
+  let cfCalls = 0;
+  let httpFallbackCalls = 0;
+  const fakeNowBase = 1_700_000_000_000;
+  const first = await fetchCloudflareSnapshot('https://www.gsmarena.com/page1.php', {
+    env: { CLOUDFLARE_ACCOUNT_ID: 'acc_123', CLOUDFLARE_API_TOKEN: 'tok_123' },
+    nowFn: () => fakeNowBase,
+    fetchImpl: async () => {
+      cfCalls += 1;
+      return new Response(JSON.stringify({ success: true, result: { title: 'Page 1', markdown: '# Page 1\nDetails', links: [] } }), { status: 200 });
+    },
+    httpFallbackImpl: async () => {
+      httpFallbackCalls += 1;
+      return { ok: true, url: 'https://www.gsmarena.com/page2.php', title: 'Page 2', markdown: 'Fallback markdown', links: [], screenshot_base64: '', source: 'http_fallback' };
+    },
+  });
+  assert.equal(first.ok, true);
+  assert.equal(cfCalls, 1);
+  assert.equal(httpFallbackCalls, 0);
+
+  const second = await fetchCloudflareSnapshot('https://www.gsmarena.com/page2.php', {
+    env: { CLOUDFLARE_ACCOUNT_ID: 'acc_123', CLOUDFLARE_API_TOKEN: 'tok_123' },
+    nowFn: () => fakeNowBase + 3000, // < CF_MIN_INTERVAL_MS
+    fetchImpl: async () => {
+      cfCalls += 1;
+      throw new Error('Should not hit CF within pacing window');
+    },
+    httpFallbackImpl: async () => {
+      httpFallbackCalls += 1;
+      return { ok: true, url: 'https://www.gsmarena.com/page2.php', title: 'Page 2', markdown: 'Fallback markdown', links: [], screenshot_base64: '', source: 'http_fallback' };
+    },
+  });
+  assert.equal(second.ok, true);
+  assert.equal(second.source, 'http_fallback');
+  assert.equal(cfCalls, 1);
+  assert.equal(httpFallbackCalls, 1);
+
+  // Verify HTTP 429 automatically falls back to HTTP fetch instead of aborting.
+  const third = await fetchCloudflareSnapshot('https://www.gsmarena.com/page3.php', {
+    env: { CLOUDFLARE_ACCOUNT_ID: 'acc_123', CLOUDFLARE_API_TOKEN: 'tok_123' },
+    nowFn: () => fakeNowBase + CF_MIN_INTERVAL_MS + 500,
+    fetchImpl: async () => new Response(JSON.stringify({ success: false, errors: [{ message: 'Rate limited' }] }), { status: 429 }),
+    httpFallbackImpl: async () => {
+      httpFallbackCalls += 1;
+      return { ok: true, url: 'https://www.gsmarena.com/page3.php', title: 'Page 3', markdown: 'Recovered via HTTP', links: [], screenshot_base64: '', source: 'http_fallback' };
+    },
+  });
+  assert.equal(third.ok, true);
+  assert.equal(third.source, 'http_fallback');
+  assert.equal(httpFallbackCalls, 2);
+});
+
+test('runDeskChatStreamLoop intercepts search engine browse URLs into fast search API and exposes UTC usage timestamps', async () => {
+  const events = [];
+  let searchCalls = 0;
+  let cfCalls = 0;
+  let round = 0;
+
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'Moto Edge 60 vs Redmi Note 14 Pro?' }],
+    emit: (type, data) => events.push({ type, data }),
+    searchWeb: async (q) => {
+      searchCalls += 1;
+      return {
+        provider: 'gemini_grounding',
+        summary: `Quick comparison for ${q}: Moto Edge 60 is lighter; Redmi has a bigger battery.`,
+        sources: [{ title: 'GSMArena', url: 'https://www.gsmarena.com/compare', domain: 'gsmarena.com', snippet: 'Specs' }],
+      };
+    },
+    fetchSnapshot: async () => {
+      cfCalls += 1;
+      return { ok: false, error: 'Should not scrape DDG' };
+    },
+    callLlm: async () => {
+      round += 1;
+      if (round === 1) {
+        return {
+          parsed: {
+            mode: 'browse',
+            url: 'https://html.duckduckgo.com/html/?q=moto+edge+60+vs+redmi+note+14+pro',
+            status_text: 'Searching specs…',
+          },
+        };
+      }
+      return {
+        parsed: {
+          mode: 'chat',
+          reply_markdown: 'Both are strong mid-rangers.',
+          sources: [{ title: 'GSMArena', url: 'https://www.gsmarena.com/compare' }],
+        },
+      };
+    },
+    onChargeQuota: async () => true,
+  });
+
+  assert.equal(searchCalls, 1);
+  assert.equal(cfCalls, 0);
+  assert.equal(events[events.length - 1].data.sources.length, 1);
+
+  const nowMs = Date.parse('2026-12-29T06:00:00.000Z');
+  const snap = evaluateUsageSnapshot({
+    nowMs,
+    timeZone: 'Asia/Kolkata',
+    events: [
+      { client_request_id: 'a', status: 'completed', steps_used: 3, started_at: '2026-12-29T05:10:00.000Z' },
+      { client_request_id: 'b', status: 'completed', steps_used: 2, started_at: '2026-12-29T05:20:00.000Z' },
+      { client_request_id: 'c', status: 'completed', steps_used: 4, started_at: '2026-12-29T05:30:00.000Z' },
+      { client_request_id: 'f', status: 'failed', steps_used: 2, started_at: '2026-12-29T05:40:00.000Z' },
+    ],
+  });
+  const flat = toFlatUsageSummary({ uid: 'u1', serverUserId: 's1', snapshot: snap });
+  assert.equal(snap.hourlyUsed, 3);
+  assert.equal(snap.dailyUsed, 3);
+  assert.equal(snap.failedTasks, 1);
+  assert.ok(flat.daily_reset_at.endsWith('Z'));
+  assert.equal(flat.next_unlock_at, '2026-12-29T06:10:00.000Z');
 });
 
 test('runDeskChatStreamLoop streams step, tab_update, frame, done and charges quota once', async () => {

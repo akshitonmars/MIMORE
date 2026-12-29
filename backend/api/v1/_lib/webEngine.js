@@ -566,6 +566,49 @@ async function searchWithWikipedia(query) {
   }
 }
 
+/**
+ * Fast text-only web search API helper for Desk's Search Stage (zero Browser Run quota).
+ * Avoids sending datacenter IPs to DuckDuckGo HTML / Google Search CAPTCHA pages.
+ */
+export async function runFastWebSearch(rawQuery, env = process.env) {
+  const query = normalizeQueryTypos(String(rawQuery || '').trim());
+  if (!query) return null;
+  return (
+    (await searchWithGeminiGrounding(query, env)) ||
+    (await searchWithTavily(query, env)) ||
+    (await searchWithBrave(query, env)) ||
+    (await searchWithDuckDuckGoIaOnly(query)) ||
+    (await searchWithWikipedia(query))
+  );
+}
+
+async function searchWithDuckDuckGoIaOnly(query) {
+  try {
+    const ia = await fetchJsonWithTimeout(
+      `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`,
+      {},
+      4000,
+    );
+    const abstract = String(ia.json?.AbstractText || '').trim();
+    const abstractUrl = String(ia.json?.AbstractURL || '').trim();
+    const sources = [];
+    if (abstractUrl && /^https?:\/\//i.test(abstractUrl)) {
+      sources.push({
+        title: String(ia.json?.Heading || safeDomain(abstractUrl)).slice(0, 80),
+        url: abstractUrl,
+        domain: safeDomain(abstractUrl),
+        snippet: abstract.slice(0, 280),
+      });
+    }
+    if (abstract && sources.length > 0) {
+      return { provider: 'duckduckgo_ia', summary: abstract, sources };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 async function synthesizeAnswerWithGroq(query, sources, env) {
   const groqKey = String(env.GROQ_API_KEY || '').trim();
   const context = sources

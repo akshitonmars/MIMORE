@@ -43,11 +43,17 @@ export default async function handler(req, res) {
       return res.status(500).json({ ok: false, error: 'Neon returned an invalid reservation result.' });
     }
 
-    const dailyUsed = Number(result.daily_used ?? result.used ?? 0);
+    const dailyUsed = Math.min(limits.dailyLimit, Number(result.daily_used ?? result.used ?? 0));
     const dailyLimit = Number(result.daily_limit ?? result.limit ?? limits.dailyLimit);
-    const hourlyUsed = Number(result.hourly_used ?? 0);
+    const hourlyUsed = Math.min(limits.hourlyLimit, Number(result.hourly_used ?? 0));
     const hourlyLimit = Number(result.hourly_limit ?? limits.hourlyLimit);
-    const resetsAt = result.resets_at || result.reset_at || null;
+    const toIsoUtc = (raw) => {
+      if (!raw) return null;
+      const ms = typeof raw === 'number' ? raw : Date.parse(String(raw));
+      return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+    };
+    const resetsAt = toIsoUtc(result.daily_reset_at || result.resets_at || result.reset_at);
+    const nextUnlockAt = toIsoUtc(result.next_unlock_at || result.next_eligible_at);
     const usage = {
       uid: auth.user.firebaseUid || auth.user.id,
       serverUserId: auth.user.id,
@@ -60,7 +66,9 @@ export default async function handler(req, res) {
       maxStepsPerTask: limits.maxStepsPerTask,
       tier: limits.plan,
       resets_at: resetsAt,
-      next_eligible_at: result.next_eligible_at || null,
+      daily_reset_at: resetsAt,
+      next_eligible_at: nextUnlockAt,
+      next_unlock_at: nextUnlockAt,
       limit_reason: result.allowed ? null : (result.reason || 'daily_limit'),
     };
 
@@ -71,8 +79,11 @@ export default async function handler(req, res) {
       return res.status(429).json({
         ok: false,
         code: 'QUOTA_EXCEEDED',
-        resets_at: resetsAt,
         ...result,
+        resets_at: resetsAt,
+        daily_reset_at: resetsAt,
+        next_eligible_at: nextUnlockAt,
+        next_unlock_at: nextUnlockAt,
         usage,
         message,
       });
@@ -80,8 +91,11 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       enforcement: 'server_atomic',
-      resets_at: resetsAt,
       ...result,
+      resets_at: resetsAt,
+      daily_reset_at: resetsAt,
+      next_eligible_at: nextUnlockAt,
+      next_unlock_at: nextUnlockAt,
       usage,
     });
   } catch {

@@ -140,6 +140,8 @@ export function evaluateUsageSnapshot({
   const monthlyEvents = normalized.filter((ev) => (ev.localDate || formatLocalDate(ev.startedMs, tz)).startsWith(monthPrefix));
   const completedCount = normalized.filter((ev) => ev.status === 'completed').length;
   const failedCount = normalized.filter((ev) => ev.status === 'failed' || ev.status === 'cancelled').length;
+  const dailyResetAtIso = new Date(dailyResetAtMs).toISOString();
+  const nextUnlockAtIso = nextEligibleAtMs ? new Date(nextEligibleAtMs).toISOString() : null;
 
   return {
     plan: limits.plan,
@@ -151,8 +153,10 @@ export function evaluateUsageSnapshot({
     hourlyLimit: limits.hourlyLimit,
     hourlyRemaining,
     maxStepsPerTask: limits.maxStepsPerTask,
-    dailyResetAt: new Date(dailyResetAtMs).toISOString(),
-    nextEligibleAt: nextEligibleAtMs ? new Date(nextEligibleAtMs).toISOString() : null,
+    dailyResetAt: dailyResetAtIso,
+    daily_reset_at: dailyResetAtIso,
+    nextEligibleAt: nextUnlockAtIso,
+    next_unlock_at: nextUnlockAtIso,
     limitReason: dailyUsed >= limits.dailyLimit
       ? 'daily_limit'
       : hourlyUsed >= limits.hourlyLimit
@@ -222,7 +226,9 @@ export function toFlatUsageSummary({ uid = '', serverUserId = '', snapshot }) {
     maxStepsPerTask: safe.maxStepsPerTask,
     tier: safe.plan,
     resets_at: safe.dailyResetAt,
+    daily_reset_at: safe.dailyResetAt,
     next_eligible_at: safe.nextEligibleAt || null,
+    next_unlock_at: safe.nextEligibleAt || null,
     limit_reason: safe.limitReason || null,
   };
 }

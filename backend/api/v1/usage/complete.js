@@ -30,7 +30,7 @@ export default async function handler(req, res) {
     const [updated] = await sql`
       UPDATE public.task_usage_events
       SET status = ${status},
-          steps_used = ${stepsUsed},
+          steps_used = CASE WHEN ${stepsUsed} > 0 THEN ${stepsUsed} ELSE steps_used END,
           finished_at = CASE WHEN ${status} = 'running' THEN NULL ELSE now() END
       WHERE client_request_id = ${clientRequestId}
         AND user_id = ${auth.user.id}::uuid

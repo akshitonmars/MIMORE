@@ -43,6 +43,14 @@ class AccessibilityBridge @Inject constructor(
     @Volatile
     private var service: MimoreAccessibilityService? = null
 
+    /**
+     * Tracks whether Mimore's MainActivity is genuinely resumed in the foreground.
+     * When false, any window reporting package `com.mimore.app` is our own floating HUD overlay
+     * and must be ignored when resolving the target foreground app.
+     */
+    @Volatile
+    var isMainActivityResumed: Boolean = false
+
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
@@ -79,7 +87,30 @@ class AccessibilityBridge @Inject constructor(
         clearNodeCache()
     }
 
+    private fun isTransientSystemOrOverlayPackage(pkg: String, ownPackage: String): Boolean {
+        if (pkg.isBlank()) return true
+        val lower = pkg.lowercase()
+        if (lower == "com.android.systemui") return true
+        if ((lower == ownPackage.lowercase() || lower == "com.mimore.app") && !isMainActivityResumed) {
+            return true
+        }
+        return false
+    }
+
+    private fun resolveActiveAppRoot(svc: MimoreAccessibilityService): AccessibilityNodeInfo? {
+        val activeRoot = svc.rootInActiveWindow
+        val activePkg = activeRoot?.packageName?.toString().orEmpty()
+        if (activeRoot != null && !isTransientSystemOrOverlayPackage(activePkg, svc.packageName)) {
+            return activeRoot
+        }
+        return findFallbackApplicationRoot(svc) ?: activeRoot
+    }
+
     fun onForegroundPackageChanged(packageName: String, signals: List<String> = emptyList()) {
+        val ownPkg = service?.packageName ?: "com.mimore.app"
+        if (isTransientSystemOrOverlayPackage(packageName, ownPkg)) {
+            return
+        }
         _activePackage.value = packageName
         floatingHudManager?.updateForegroundPackage(packageName)
         val check = hardBlockGuard.evaluate(
@@ -128,7 +159,7 @@ class AccessibilityBridge @Inject constructor(
             lastUnavailableReason = PerceptionUnavailableReason.SERVICE_DISCONNECTED
             return PerceptionState.Unavailable
         }
-        val root = svc.rootInActiveWindow ?: findFallbackApplicationRoot(svc)
+        val root = resolveActiveAppRoot(svc)
         if (root == null) {
             lastUnavailableReason = PerceptionUnavailableReason.NO_ACTIVE_WINDOW
             return PerceptionState.Unavailable
@@ -166,8 +197,9 @@ class AccessibilityBridge @Inject constructor(
 
     override suspend fun captureCompressedScreenshot(): ByteArray? {
         val svc = service ?: return null
-        val pkg = svc.rootInActiveWindow?.packageName?.toString().orEmpty()
-        val signals = svc.rootInActiveWindow?.let(::collectQuickSignals).orEmpty()
+        val activeRoot = resolveActiveAppRoot(svc)
+        val pkg = activeRoot?.packageName?.toString().orEmpty()
+        val signals = activeRoot?.let(::collectQuickSignals).orEmpty()
         if (hardBlockGuard.evaluate(
                 packageName = pkg,
                 screenSignals = signals,
@@ -209,8 +241,9 @@ class AccessibilityBridge @Inject constructor(
             return HybridVisualCapture(screen = screen, somJpegBytes = null, ocrEnriched = false)
         }
         val svc = service ?: return HybridVisualCapture(screen = screen)
-        val pkg = svc.rootInActiveWindow?.packageName?.toString().orEmpty()
-        val signals = svc.rootInActiveWindow?.let(::collectQuickSignals).orEmpty()
+        val activeRoot = resolveActiveAppRoot(svc)
+        val pkg = activeRoot?.packageName?.toString().orEmpty()
+        val signals = activeRoot?.let(::collectQuickSignals).orEmpty()
         if (hardBlockGuard.evaluate(
                 packageName = pkg,
                 screenSignals = signals,
@@ -275,8 +308,9 @@ class AccessibilityBridge @Inject constructor(
 
     override suspend fun captureDHash(): Long? {
         val svc = service ?: return null
-        val pkg = svc.rootInActiveWindow?.packageName?.toString().orEmpty()
-        val signals = svc.rootInActiveWindow?.let(::collectQuickSignals).orEmpty()
+        val activeRoot = resolveActiveAppRoot(svc)
+        val pkg = activeRoot?.packageName?.toString().orEmpty()
+        val signals = activeRoot?.let(::collectQuickSignals).orEmpty()
         if (hardBlockGuard.evaluate(
                 packageName = pkg,
                 screenSignals = signals,
@@ -347,7 +381,7 @@ class AccessibilityBridge @Inject constructor(
             return cached
         }
         val target = lastPrunedScreen?.nodeTargets?.get(nodeId) ?: return null
-        val root = service?.rootInActiveWindow ?: service?.let(::findFallbackApplicationRoot) ?: return null
+        val root = service?.let(::resolveActiveAppRoot) ?: return null
         return findNodeByBounds(root, target.bounds, target.className)
     }
 
@@ -356,7 +390,7 @@ class AccessibilityBridge @Inject constructor(
             val preferred = getLiveNode(preferredNodeId)
             if (preferred?.isScrollable == true) return preferred
         }
-        val root = service?.rootInActiveWindow ?: service?.let(::findFallbackApplicationRoot) ?: return null
+        val root = service?.let(::resolveActiveAppRoot) ?: return null
         return findFirstScrollable(root)
     }
 
@@ -428,7 +462,7 @@ class AccessibilityBridge @Inject constructor(
     }
 
     fun findFocusedEditableNode(): AccessibilityNodeInfo? {
-        val root = service?.rootInActiveWindow ?: service?.let(::findFallbackApplicationRoot) ?: return null
+        val root = service?.let(::resolveActiveAppRoot) ?: return null
         fun walk(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
             if (depth > 30) return null
             if (node.isEditable && node.isVisibleToUser && node.isFocused) return node
@@ -442,7 +476,7 @@ class AccessibilityBridge @Inject constructor(
     }
 
     fun findFirstFocusedEditableNode(): AccessibilityNodeInfo? {
-        val root = service?.rootInActiveWindow ?: service?.let(::findFallbackApplicationRoot) ?: return null
+        val root = service?.let(::resolveActiveAppRoot) ?: return null
         fun walk(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
             if (depth > 30) return null
             if (node.isEditable && node.isVisibleToUser && node.isFocused) return node
@@ -562,11 +596,17 @@ class AccessibilityBridge @Inject constructor(
                 )
             for (win in candidates) {
                 val root = win.root ?: continue
-                if (root.packageName?.toString() != svc.packageName) {
+                val pkg = root.packageName?.toString().orEmpty()
+                if (!isTransientSystemOrOverlayPackage(pkg, svc.packageName)) {
                     return@runCatching root
                 }
             }
-            candidates.firstNotNullOfOrNull { it.root }
+            candidates
+                .firstOrNull { win ->
+                    val p = win.root?.packageName?.toString().orEmpty().lowercase()
+                    p.isNotBlank() && p != "com.android.systemui" && p != svc.packageName.lowercase() && p != "com.mimore.app"
+                }
+                ?.root
         }.getOrNull()
     }
 

@@ -43,6 +43,7 @@ class ActionExecutor @Inject constructor(
     override fun lastDiffHamming(): Int? = lastDiffHamming
 
     override suspend fun tap(nodeId: Int, expectedScreenHash: String?): ActionResult {
+        lastTapNormalizedXY = null
         checkBlocked()?.let { return it }
         val plannedScreen = accessibilityBridge.lastPrunedScreen
         val preTarget = plannedScreen?.nodeTargets?.get(nodeId)
@@ -175,6 +176,7 @@ class ActionExecutor @Inject constructor(
         yPct: Float,
         expectedScreenHash: String?,
     ): ActionResult {
+        lastTapNormalizedXY = null
         checkBlocked()?.let { return it }
         when (val check = validateAndResolveTarget(expectedScreenHash, null, allowCoordinateContinuity = true)) {
             is TargetResolution.Ready -> Unit
@@ -201,6 +203,7 @@ class ActionExecutor @Inject constructor(
         submit: Boolean,
         expectedScreenHash: String?,
     ): ActionResult {
+        lastTapNormalizedXY = null
         checkBlocked()?.let { return it }
         val resolvedId = when (val check = validateAndResolveTarget(expectedScreenHash, nodeId)) {
             is TargetResolution.Ready -> check.nodeId ?: nodeId
@@ -311,6 +314,7 @@ class ActionExecutor @Inject constructor(
         submit: Boolean,
         expectedScreenHash: String?,
     ): ActionResult {
+        lastTapNormalizedXY = null
         checkBlocked()?.let { return it }
         val editableNode = accessibilityBridge.findFirstFocusedEditableNode()
             ?: return ActionResult.Failed("No focused or visible editable field found for type#null")
@@ -363,6 +367,7 @@ class ActionExecutor @Inject constructor(
         nodeId: Int?,
         expectedScreenHash: String?,
     ): ActionResult {
+        lastTapNormalizedXY = null
         checkBlocked()?.let { return it }
         val resolvedScrollId = when (
             val check = validateAndResolveTarget(expectedScreenHash, nodeId, allowScrollDrift = true)
@@ -402,6 +407,7 @@ class ActionExecutor @Inject constructor(
     }
 
     override fun back(): ActionResult {
+        lastTapNormalizedXY = null
         checkBlocked()?.let { return it }
         return if (accessibilityBridge.performGlobalBack()) {
             ActionResult.Success("Navigated back")
@@ -411,6 +417,7 @@ class ActionExecutor @Inject constructor(
     }
 
     override fun home(): ActionResult {
+        lastTapNormalizedXY = null
         return if (accessibilityBridge.performGlobalHome()) {
             ActionResult.Success("Navigated home")
         } else {
