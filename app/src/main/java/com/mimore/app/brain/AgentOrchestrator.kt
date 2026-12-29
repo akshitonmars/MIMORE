@@ -641,59 +641,29 @@ class AgentOrchestrator @Inject constructor(
                     return
                 }
 
-                // YouTube player & pre-roll ad deterministic guards (Trace #4160 fix):
-                // - video_ad: tap skip_ad_button if visible, else wait 3s (never blind-tap "Visit advertiser").
-                // - video_player: auto-complete Play/Watch YouTube goal when matching video is actively playing.
-                if (screen.navigationState == ScreenNavigationState.VIDEO_AD) {
-                    val skipNode = screen.nodes.firstOrNull { node ->
-                        node.enabled && node.clickable && (
-                            node.resId.orEmpty().contains("skip_ad_button", ignoreCase = true) ||
-                                node.text?.contains("skip ad", ignoreCase = true) == true ||
-                                node.desc?.contains("skip ad", ignoreCase = true) == true
-                            )
+                // YouTube player & pre-roll ad deterministic guards (Trace #4160 fix).
+                when (
+                    val ytGuard = handleYouTubePlayerGuard(
+                        taskId = taskId,
+                        goal = goal,
+                        redactedGoal = redactedGoal,
+                        screen = screen,
+                        step = step,
+                        maxSteps = maxSteps,
+                        activeAppLabel = activeAppLabel,
+                    )
+                ) {
+                    is YouTubeGuardOutcome.Completed -> {
+                        lastInterruptedContext = null
+                        lastProviderUsed = "YouTubeGuard-Local"
+                        emitTelemetryOnce("COMPLETED")
+                        return
                     }
-                    if (skipNode != null) {
-                        updateState(
-                            AgentRuntimeState.Running(
-                                taskId = taskId,
-                                goal = goal,
-                                step = step,
-                                maxSteps = maxSteps,
-                                statusLabel = "Skipping ad",
-                                lastThought = "Tapping Skip ad button on YouTube",
-                                activeProvider = "YouTubeGuard-Local",
-                                currentApp = activeAppLabel,
-                            ),
-                        )
-                        val skipRes = actionGateway.tap(skipNode.nodeId, screen.screenHash)
-                        lastActionSummary = "Skipped YouTube ad: ${skipRes.describe()}"
-                        taskLogSink.recordStep(taskId, step, screen.packageName, "Skipped ad", "Tapped skip_ad_button", "tap(${skipNode.nodeId})", lastActionSummary, "YouTubeGuard-Local")
-                    } else {
-                        updateState(
-                            AgentRuntimeState.Running(
-                                taskId = taskId,
-                                goal = goal,
-                                step = step,
-                                maxSteps = maxSteps,
-                                statusLabel = "Waiting for ad",
-                                lastThought = "YouTube ad playing; waiting for skip button",
-                                activeProvider = "YouTubeGuard-Local",
-                                currentApp = activeAppLabel,
-                            ),
-                        )
-                        lastActionSummary = "Waiting 3s for YouTube ad to finish or become skippable"
-                        delay(3_000L)
+                    is YouTubeGuardOutcome.Continued -> {
+                        lastActionSummary = ytGuard.detail
+                        continue
                     }
-                    continue
-                }
-
-                if (screen.navigationState == ScreenNavigationState.VIDEO_PLAYER && isYouTubePlayGoalSatisfied(redactedGoal, screen)) {
-                    val summary = "Now playing your video on YouTube."
-                    completeGoalWithStep(taskId, goal, step, screen.packageName, "Playing video", "yt_playing_done", summary, "YouTubeGuard-Local")
-                    lastInterruptedContext = null
-                    lastProviderUsed = "YouTubeGuard-Local"
-                    emitTelemetryOnce("COMPLETED")
-                    return
+                    YouTubeGuardOutcome.NotHandled -> Unit
                 }
 
                 // Universal install-in-progress detection. Never scroll away from an active download/install screen.
@@ -1400,47 +1370,21 @@ class AgentOrchestrator @Inject constructor(
                     }
                 }
                 if (saveVisualTrace) {
-                    // Bind crosshair strictly to THIS step's executed tap coordinates — never carry over previous steps.
-                    val tapCoords = if (decision.actionType == AgentActionType.TAP && !execution.isStaleTarget) {
-                        actionGateway.lastTapNormalizedXY() ?: if (execution.succeeded && decision.xPct != null && decision.yPct != null) {
-                            decision.xPct to decision.yPct
-                        } else {
-                            null
-                        }
-                    } else {
-                        null
-                    }
-                    val afterDHash = if (stepDHashBefore != null) perceptionGateway.captureDHash() else null
-                    val compactJson = """{"action":"${decision.action}","node_id":${decision.nodeId},"x_pct":${decision.xPct},"y_pct":${decision.yPct},"text":${decision.text?.let { "\"$it\"" } ?: "null"},"thought":"${decision.thought.replace("\"", "'")}"}"""
-                    val tracePrunedXml = localSecretVault?.maskSecretsInText(screen.compactText) ?: screen.compactText
-                    val traceModelJson = localSecretVault?.maskSecretsInText(compactJson) ?: compactJson
-                    val traceActionSummary = localSecretVault?.maskSecretsInText(execution.detail) ?: execution.detail
-                    traceRecorder?.recordStep(
+                    recordVisualTraceStep(
                         taskId = taskId,
-                        step = VisualTraceStep(
-                            step = step,
-                            packageName = screen.packageName,
-                            perceptionMode = stepModeLabel,
-                            somJpegBytes = stepSomBytes,
-                            tapXNorm = tapCoords?.first,
-                            tapYNorm = tapCoords?.second,
-                            dHashBefore = stepDHashBefore,
-                            dHashAfter = afterDHash,
-                            nodesCount = screen.nodes.size,
-                            clickableCount = screen.clickableCount,
-                            ocrCount = screen.ocrEnrichedCount,
-                            prunedXml = tracePrunedXml,
-                            rawModelJson = traceModelJson,
-                            providerAttempts = stepDebugEntry.backendAttempts.joinToString(" -> ") {
-                                "${it.provider}:${if (it.ok) "OK(${it.latencyMs}ms)" else "ERR(${it.status ?: "?"})"}"
-                            }.ifBlank { providerUsed },
-                            actionSummary = traceActionSummary,
-                            captureMs = stepCaptureMs,
-                            ocrMs = stepOcrMs,
-                            networkMs = stepNetworkMs,
-                            llmMs = stepDebugEntry.backendLatencyMs,
-                            execMs = stepExecMs,
-                        ),
+                        step = step,
+                        screen = screen,
+                        decision = decision,
+                        execution = execution,
+                        stepModeLabel = stepModeLabel,
+                        stepSomBytes = stepSomBytes,
+                        stepDHashBefore = stepDHashBefore,
+                        stepDebugEntry = stepDebugEntry,
+                        providerUsed = providerUsed,
+                        stepCaptureMs = stepCaptureMs,
+                        stepOcrMs = stepOcrMs,
+                        stepNetworkMs = stepNetworkMs,
+                        stepExecMs = stepExecMs,
                     )
                 }
                 debugSteps += stepDebugEntry.copy(
@@ -2087,6 +2031,148 @@ class AgentOrchestrator @Inject constructor(
                 return
             }
         }
+    }
+
+    private sealed interface YouTubeGuardOutcome {
+        data object NotHandled : YouTubeGuardOutcome
+        data class Continued(val detail: String) : YouTubeGuardOutcome
+        data object Completed : YouTubeGuardOutcome
+    }
+
+    private suspend fun handleYouTubePlayerGuard(
+        taskId: Long,
+        goal: String,
+        redactedGoal: String,
+        screen: PrunedScreen,
+        step: Int,
+        maxSteps: Int,
+        activeAppLabel: String,
+    ): YouTubeGuardOutcome {
+        if (screen.navigationState == ScreenNavigationState.VIDEO_AD) {
+            val skipNode = screen.nodes.firstOrNull { node ->
+                node.enabled && node.clickable && (
+                    node.resId.orEmpty().contains("skip_ad_button", ignoreCase = true) ||
+                        node.text?.contains("skip ad", ignoreCase = true) == true ||
+                        node.desc?.contains("skip ad", ignoreCase = true) == true
+                    )
+            }
+            if (skipNode != null) {
+                updateState(
+                    AgentRuntimeState.Running(
+                        taskId = taskId,
+                        goal = goal,
+                        step = step,
+                        maxSteps = maxSteps,
+                        statusLabel = "Skipping ad",
+                        lastThought = "Tapping Skip ad button on YouTube",
+                        activeProvider = "YouTubeGuard-Local",
+                        currentApp = activeAppLabel,
+                    ),
+                )
+                val skipRes = actionGateway.tap(skipNode.nodeId, screen.screenHash)
+                val detail = "Skipped YouTube ad: ${skipRes.describe()}"
+                taskLogSink.recordStep(
+                    taskId,
+                    step,
+                    screen.packageName,
+                    "Skipped ad",
+                    "Tapped skip_ad_button",
+                    "tap(${skipNode.nodeId})",
+                    detail,
+                    "YouTubeGuard-Local",
+                )
+                return YouTubeGuardOutcome.Continued(detail)
+            }
+            updateState(
+                AgentRuntimeState.Running(
+                    taskId = taskId,
+                    goal = goal,
+                    step = step,
+                    maxSteps = maxSteps,
+                    statusLabel = "Waiting for ad",
+                    lastThought = "YouTube ad playing; waiting for skip button",
+                    activeProvider = "YouTubeGuard-Local",
+                    currentApp = activeAppLabel,
+                ),
+            )
+            delay(3_000L)
+            return YouTubeGuardOutcome.Continued("Waiting 3s for YouTube ad to finish or become skippable")
+        }
+
+        if (screen.navigationState == ScreenNavigationState.VIDEO_PLAYER && isYouTubePlayGoalSatisfied(redactedGoal, screen)) {
+            completeGoalWithStep(
+                taskId = taskId,
+                goal = goal,
+                step = step,
+                packageName = screen.packageName,
+                shortLabel = "Playing video",
+                actionSig = "yt_playing_done",
+                summary = "Now playing your video on YouTube.",
+                provider = "YouTubeGuard-Local",
+            )
+            return YouTubeGuardOutcome.Completed
+        }
+        return YouTubeGuardOutcome.NotHandled
+    }
+
+    private suspend fun recordVisualTraceStep(
+        taskId: Long,
+        step: Int,
+        screen: PrunedScreen,
+        decision: AgentDecision,
+        execution: ExecutionOutcome,
+        stepModeLabel: String,
+        stepSomBytes: ByteArray?,
+        stepDHashBefore: Long?,
+        stepDebugEntry: StepDebugTrace,
+        providerUsed: String,
+        stepCaptureMs: Long,
+        stepOcrMs: Long,
+        stepNetworkMs: Long,
+        stepExecMs: Long,
+    ) {
+        // Bind crosshair strictly to THIS step's executed tap coordinates — never carry over previous steps.
+        val tapCoords = if (decision.actionType == AgentActionType.TAP && !execution.isStaleTarget) {
+            actionGateway.lastTapNormalizedXY() ?: if (execution.succeeded && decision.xPct != null && decision.yPct != null) {
+                decision.xPct to decision.yPct
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        val afterDHash = if (stepDHashBefore != null) perceptionGateway.captureDHash() else null
+        val compactJson = """{"action":"${decision.action}","node_id":${decision.nodeId},"x_pct":${decision.xPct},"y_pct":${decision.yPct},"text":${decision.text?.let { "\"$it\"" } ?: "null"},"thought":"${decision.thought.replace("\"", "'")}"}"""
+        val tracePrunedXml = localSecretVault?.maskSecretsInText(screen.compactText) ?: screen.compactText
+        val traceModelJson = localSecretVault?.maskSecretsInText(compactJson) ?: compactJson
+        val traceActionSummary = localSecretVault?.maskSecretsInText(execution.detail) ?: execution.detail
+        traceRecorder?.recordStep(
+            taskId = taskId,
+            step = VisualTraceStep(
+                step = step,
+                packageName = screen.packageName,
+                perceptionMode = stepModeLabel,
+                somJpegBytes = stepSomBytes,
+                tapXNorm = tapCoords?.first,
+                tapYNorm = tapCoords?.second,
+                dHashBefore = stepDHashBefore,
+                dHashAfter = afterDHash,
+                nodesCount = screen.nodes.size,
+                clickableCount = screen.clickableCount,
+                ocrCount = screen.ocrEnrichedCount,
+                prunedXml = tracePrunedXml,
+                rawModelJson = traceModelJson,
+                providerAttempts = stepDebugEntry.backendAttempts.joinToString(" -> ") {
+                    "${it.provider}:${if (it.ok) "OK(${it.latencyMs}ms)" else "ERR(${it.status ?: "?"})"}"
+                }.ifBlank { providerUsed },
+                actionSummary = traceActionSummary,
+                captureMs = stepCaptureMs,
+                ocrMs = stepOcrMs,
+                networkMs = stepNetworkMs,
+                llmMs = stepDebugEntry.backendLatencyMs,
+                execMs = stepExecMs,
+            ),
+        )
     }
 
     companion object {
