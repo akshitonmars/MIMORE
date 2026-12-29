@@ -3,12 +3,18 @@ import assert from 'node:assert/strict';
 import {
   buildStreamPromptContext,
   detectHumanHandoff,
+  isPassiveRefusalText,
   normalizeDeskAction,
   normalizeDeskChatResponse,
   normalizeDeskStreamDecision,
   normalizeWatchEvaluation,
+  rankCandidateUrls,
   runDeskChatStreamLoop,
 } from '../api/v1/_lib/deskEngine.js';
+import {
+  fetchSteelScrape,
+  parseSteelScrapeResponse,
+} from '../api/v1/_lib/steelBrowser.js';
 import {
   CF_MIN_INTERVAL_MS,
   detectBlockedOrLoginPage,
@@ -272,52 +278,186 @@ test('cloudflareBrowser blocks search engines, paces 1 req/10.5s, and falls back
   assert.equal(httpFallbackCalls, 2);
 });
 
-test('runDeskChatStreamLoop intercepts search engine browse URLs into fast search API and exposes UTC usage timestamps', async () => {
+test('steelBrowser parses screenshot URL/data URI, falls back to CF when key missing, and handles 429 cleanly', async () => {
+  const parsedDataUri = await parseSteelScrapeResponse(
+    {
+      content: { markdown: '# Kasol Trip\nVolvo fare ₹1,300' },
+      metadata: { title: 'Kasol Guide', canonical: 'https://travel.example.com/kasol', statusCode: 200 },
+      links: [{ url: 'https://travel.example.com/hostels', text: 'Best Hostels' }],
+      screenshot: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    },
+    'https://travel.example.com/kasol',
+  );
+  assert.equal(parsedDataUri.ok, true);
+  assert.equal(parsedDataUri.source, 'steel');
+  assert.equal(parsedDataUri.screenshot_base64, '/9j/4AAQSkZJRg==');
+  assert.equal(parsedDataUri.links.length, 1);
+
+  // Screenshot URL is downloaded & base64-encoded cleanly.
+  const parsedUrlSs = await parseSteelScrapeResponse(
+    {
+      content: { markdown: '# Example\nHello' },
+      metadata: { title: 'Example' },
+      links: [],
+      screenshot: { url: 'https://app.steel.dev/files/screenshots/abc.jpg' },
+    },
+    'https://example.com',
+    {
+      apiKey: 'steel_test_key',
+      fetchImpl: async (u, opts) => {
+        assert.equal(opts.headers['steel-api-key'], 'steel_test_key');
+        return new Response(Buffer.from('fake_jpeg_bytes'), { status: 200, headers: { 'content-type': 'image/jpeg' } });
+      },
+    },
+  );
+  assert.equal(parsedUrlSs.screenshot_base64, Buffer.from('fake_jpeg_bytes').toString('base64'));
+
+  // Missing STEEL_API_KEY silently falls back to Cloudflare.
+  let cfCalled = 0;
+  const noKeyRes = await fetchSteelScrape('https://example.com', {
+    env: {},
+    cloudflareFallbackImpl: async (url) => {
+      cfCalled += 1;
+      return { ok: true, url, title: 'CF', markdown: 'From CF', links: [], screenshot_base64: '', source: 'cloudflare' };
+    },
+  });
+  assert.equal(cfCalled, 1);
+  assert.equal(noKeyRes.source, 'cloudflare');
+
+  // Search engine URL redirects to fast search API.
+  const searchRedirect = await fetchSteelScrape('https://html.duckduckgo.com/html/?q=kasol+bus+fare', {
+    env: { STEEL_API_KEY: 'steel_key' },
+  });
+  assert.equal(searchRedirect.ok, false);
+  assert.equal(searchRedirect.redirect_to_search, true);
+
+  // HTTP 429 retries once if retry-after is small, then falls back cleanly to HTTP fetch.
+  let steelCalls = 0;
+  let httpCalls = 0;
+  const rateRes = await fetchSteelScrape('https://www.gsmarena.com/moto.php', {
+    env: { STEEL_API_KEY: 'steel_key' },
+    sleepFn: async () => {},
+    fetchImpl: async () => {
+      steelCalls += 1;
+      return new Response(JSON.stringify({ message: 'Rate limited' }), { status: 429, headers: { 'retry-after': '1' } });
+    },
+    httpFallbackImpl: async (url) => {
+      httpCalls += 1;
+      return { ok: true, url, title: 'Moto', markdown: 'Fallback HTTP markdown', links: [], screenshot_base64: '', source: 'http_fallback' };
+    },
+  });
+  assert.equal(steelCalls, 2);
+  assert.equal(httpCalls, 1);
+  assert.equal(rateRes.ok, true);
+  assert.equal(rateRes.source, 'http_fallback');
+});
+
+test('runDeskChatStreamLoop runs multi-wave Deep Research (Wave 1 + Wave 2), streams frames, rejects passive refusals, and charges quota once', async () => {
   const events = [];
-  let searchCalls = 0;
-  let cfCalls = 0;
-  let round = 0;
+  let chargeCount = 0;
+  let chargedSteps = 0;
+  let llmCallCount = 0;
+  const searches = [];
+  const httpReads = [];
+  const steelReads = [];
 
   await runDeskChatStreamLoop({
-    messages: [{ role: 'user', content: 'Moto Edge 60 vs Redmi Note 14 Pro?' }],
+    messages: [{ role: 'user', content: 'Plan a 3-day Kasol trip under ₹6,000 with live bus fares & hostels' }],
     emit: (type, data) => events.push({ type, data }),
+    wave1HttpLimit: 4,
+    wave1SteelLimit: 2,
+    wave2HttpLimit: 2,
+    wave2SteelLimit: 1,
+    onChargeQuota: async (steps) => {
+      chargeCount += 1;
+      chargedSteps = steps;
+      return true;
+    },
     searchWeb: async (q) => {
-      searchCalls += 1;
+      searches.push(q);
       return {
         provider: 'gemini_grounding',
-        summary: `Quick comparison for ${q}: Moto Edge 60 is lighter; Redmi has a bigger battery.`,
-        sources: [{ title: 'GSMArena', url: 'https://www.gsmarena.com/compare', domain: 'gsmarena.com', snippet: 'Specs' }],
+        summary: `Findings for ${q}`,
+        sources: [
+          { title: `Guide ${searches.length}A`, url: `https://travel.example.com/guide-${searches.length}`, domain: 'travel.example.com', snippet: 'Details' },
+          { title: `Hostel ${searches.length}B`, url: `https://www.zostel.com/kasol-${searches.length}`, domain: 'zostel.com', snippet: 'Dorm ₹899' },
+        ],
       };
     },
-    fetchSnapshot: async () => {
-      cfCalls += 1;
-      return { ok: false, error: 'Should not scrape DDG' };
+    fetchHttp: async (url) => {
+      httpReads.push(url);
+      return { ok: true, url, title: 'Travel Page', markdown: `Markdown content for ${url} `.repeat(10), links: [], source: 'http_fallback' };
     },
-    callLlm: async () => {
-      round += 1;
-      if (round === 1) {
+    fetchSnapshot: async (url) => {
+      steelReads.push(url);
+      return {
+        ok: true,
+        url,
+        title: 'Zostel Kasol',
+        screenshot_base64: 'ZmFrZV9qcGVn',
+        markdown: '# Zostel Kasol\nDorm bed ₹899/night',
+        links: [],
+        source: 'steel',
+      };
+    },
+    callLlm: async ({ userPrompt }) => {
+      llmCallCount += 1;
+      if (llmCallCount === 1) {
         return {
           parsed: {
-            mode: 'browse',
-            url: 'https://html.duckduckgo.com/html/?q=moto+edge+60+vs+redmi+note+14+pro',
-            status_text: 'Searching specs…',
+            mode: 'research',
+            queries: [
+              'Delhi to Kasol HRTC Volvo bus fare 2026',
+              'Kasol hostels under 1500 per night',
+              'Kasol weather forecast next 3 days',
+              'Kasol food and local bus budget',
+            ],
+            checklist: ['Bus fares', '2 specific hostels under ₹1,500', 'Weather forecast', 'Food budget'],
           },
         };
       }
+      assert.ok(userPrompt.includes('CHECKLIST'));
       return {
         parsed: {
-          mode: 'chat',
-          reply_markdown: 'Both are strong mid-rangers.',
-          sources: [{ title: 'GSMArena', url: 'https://www.gsmarena.com/compare' }],
+          mode: 'research',
+          complete: false,
+          missing_items: ['Exact HRTC ordinary bus fare'],
+          followup_queries: ['HRTC ordinary bus fare Delhi Bhuntar Kasol'],
         },
       };
     },
-    onChargeQuota: async () => true,
+    callSynthesis: async ({ userPrompt }) => {
+      assert.ok(userPrompt.includes('EVIDENCE_LEDGER'));
+      return {
+        text: '## 3-Day Kasol Plan\n\n| Item | Cost |\n|---|---|\n| Volvo bus | ₹1,300 |\n| Zostel Kasol | ₹899/night |',
+      };
+    },
   });
 
-  assert.equal(searchCalls, 1);
-  assert.equal(cfCalls, 0);
-  assert.equal(events[events.length - 1].data.sources.length, 1);
+  assert.equal(chargeCount, 1);
+  assert.ok(chargedSteps >= 5);
+  assert.equal(searches.length, 5); // 4 Wave 1 + 1 Wave 2
+  assert.ok(httpReads.length >= 4);
+  assert.ok(steelReads.length >= 2);
+  const types = events.map((e) => e.type);
+  assert.ok(types.includes('frame'));
+  assert.ok(types.includes('tab_update'));
+  assert.equal(types[types.length - 1], 'done');
+  assert.ok(events[events.length - 1].data.reply_markdown.includes('Zostel Kasol'));
+  assert.equal(events[events.length - 1].data.quota_charged, true);
+
+  // Verify passive refusal text detector catches punt phrases & forces research mode.
+  assert.equal(isPassiveRefusalText("I haven't fetched the latest fares yet. Just let me know to proceed!"), true);
+  assert.equal(isPassiveRefusalText('I can perform a quick web search if you would like.'), true);
+  assert.equal(isPassiveRefusalText('Zostel Kasol dorms start at ₹899/night.'), false);
+
+  const ranked = rankCandidateUrls([
+    { url: 'https://www.instagram.com/kasol', title: 'IG' },
+    { url: 'https://www.zostel.com/zostel/kasol/', title: 'Zostel Kasol' },
+    { url: 'https://html.duckduckgo.com/html/?q=kasol', title: 'DDG' },
+  ]);
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].url, 'https://www.zostel.com/zostel/kasol/');
 
   const nowMs = Date.parse('2026-12-29T06:00:00.000Z');
   const snap = evaluateUsageSnapshot({
@@ -338,69 +478,15 @@ test('runDeskChatStreamLoop intercepts search engine browse URLs into fast searc
   assert.equal(flat.next_unlock_at, '2026-12-29T06:10:00.000Z');
 });
 
-test('runDeskChatStreamLoop streams step, tab_update, frame, done and charges quota once', async () => {
-  const events = [];
-  let chargeCount = 0;
-  let llmRound = 0;
-
-  await runDeskChatStreamLoop({
-    messages: [{ role: 'user', content: 'Price of Moto Edge 60?' }],
-    emit: (type, data) => events.push({ type, data }),
-    onChargeQuota: async () => {
-      chargeCount += 1;
-      return true;
-    },
-    fetchSnapshot: async (url) => ({
-      ok: true,
-      needs_user_browser: false,
-      url,
-      title: 'Moto Edge 60 — Store',
-      screenshot_base64: 'ZmFrZV9qcGVn',
-      markdown: '# Moto Edge 60\nPrice: ₹24,999',
-      links: [{ title: 'Specs', url: 'https://shop.example.com/specs' }],
-    }),
-    callLlm: async () => {
-      llmRound += 1;
-      if (llmRound === 1) {
-        return {
-          parsed: {
-            mode: 'browse',
-            status_text: 'Checking Moto Edge 60 price…',
-            url: 'https://shop.example.com/moto-edge-60',
-          },
-        };
-      }
-      return {
-        parsed: {
-          mode: 'chat',
-          reply_markdown: 'The **Moto Edge 60** is listed at **₹24,999**.',
-          sources: [{ title: 'Store', url: 'https://shop.example.com/moto-edge-60' }],
-        },
-      };
-    },
-  });
-
-  assert.equal(chargeCount, 1);
-  const types = events.map((e) => e.type);
-  assert.ok(types.includes('step'));
-  assert.ok(types.includes('tab_update'));
-  assert.ok(types.includes('frame'));
-  assert.equal(types[types.length - 1], 'done');
-  const done = events[events.length - 1].data;
-  assert.equal(done.quota_charged, true);
-  assert.ok(done.reply_markdown.includes('₹24,999'));
-  assert.equal(done.sources.length, 1);
-});
-
-test('runDeskChatStreamLoop emits handoff and skips quota on login/CAPTCHA block', async () => {
-  const events = [];
-  let chargeCount = 0;
-
+test('runDeskChatStreamLoop emits handoff on blocked seedUrl, answers direct chat, and skips quota on outage', async () => {
+  const handoffEvents = [];
+  let handoffCharge = 0;
   await runDeskChatStreamLoop({
     messages: [{ role: 'user', content: 'Open my bank statement' }],
-    emit: (type, data) => events.push({ type, data }),
+    seedUrl: 'https://portal.example.com/login',
+    emit: (type, data) => handoffEvents.push({ type, data }),
     onChargeQuota: async () => {
-      chargeCount += 1;
+      handoffCharge += 1;
       return true;
     },
     fetchSnapshot: async (url) => ({
@@ -414,25 +500,13 @@ test('runDeskChatStreamLoop emits handoff and skips quota on login/CAPTCHA block
       markdown: '',
       links: [],
     }),
-    callLlm: async () => ({
-      parsed: {
-        mode: 'browse',
-        status_text: 'Opening portal…',
-        url: 'https://portal.example.com/login',
-      },
-    }),
   });
+  assert.equal(handoffCharge, 0);
+  assert.ok(handoffEvents.some((e) => e.type === 'handoff'));
+  assert.equal(handoffEvents[handoffEvents.length - 1].data.quota_charged, false);
 
-  assert.equal(chargeCount, 0);
-  const types = events.map((e) => e.type);
-  assert.ok(types.includes('handoff'));
-  assert.equal(events.find((e) => e.type === 'handoff').data.url, 'https://portal.example.com/login');
-  assert.equal(events[events.length - 1].data.quota_charged, false);
-});
-
-test('runDeskChatStreamLoop answers direct chat without calling Cloudflare and skips quota on browse failure', async () => {
   const chatEvents = [];
-  let cfCalls = 0;
+  let searchCalls = 0;
   let chatCharge = 0;
   await runDeskChatStreamLoop({
     messages: [{ role: 'user', content: 'What is 15% of 200?' }],
@@ -441,30 +515,30 @@ test('runDeskChatStreamLoop answers direct chat without calling Cloudflare and s
       chatCharge += 1;
       return true;
     },
-    fetchSnapshot: async () => {
-      cfCalls += 1;
-      return { ok: false, error: 'Should not be called' };
+    searchWeb: async () => {
+      searchCalls += 1;
+      return null;
     },
     callLlm: async () => ({
-      parsed: { mode: 'chat', reply_markdown: '15% of 200 is **30**.', sources: [] },
+      parsed: { mode: 'chat', reply_markdown: '15% of 200 is **30**.' },
     }),
   });
-  assert.equal(cfCalls, 0);
+  assert.equal(searchCalls, 0);
   assert.equal(chatCharge, 1);
   assert.equal(chatEvents[chatEvents.length - 1].data.reply_markdown, '15% of 200 is **30**.');
 
   const errEvents = [];
   let errCharge = 0;
   await runDeskChatStreamLoop({
-    messages: [{ role: 'user', content: 'Check flaky.example.com' }],
+    messages: [{ role: 'user', content: 'Check live news today' }],
     emit: (type, data) => errEvents.push({ type, data }),
     onChargeQuota: async () => {
       errCharge += 1;
       return true;
     },
-    fetchSnapshot: async () => ({ ok: false, needs_user_browser: false, error: 'Timeout loading page.' }),
+    searchWeb: async () => null,
     callLlm: async () => ({
-      parsed: { mode: 'browse', status_text: 'Opening flaky site…', url: 'https://flaky.example.com/' },
+      parsed: { mode: 'research', queries: ['latest news'], checklist: ['Headlines'] },
     }),
   });
   assert.equal(errCharge, 0);

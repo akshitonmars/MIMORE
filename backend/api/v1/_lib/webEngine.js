@@ -332,14 +332,18 @@ async function fetchOpenMeteoWeather({ lat, lon, city }) {
   };
 }
 
-async function searchWithGeminiGrounding(query, env) {
+async function searchWithGeminiGrounding(query, env, { maxSources = 5, concise = true, timeoutMs = 7500 } = {}) {
   const apiKey = String(env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
   const models = [
     String(env.GEMINI_GROUNDING_MODEL || '').trim(),
-    String(env.GEMINI_VISION_MODEL || 'gemini-3.8-flash').trim(),
     String(env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
+    String(env.GEMINI_VISION_MODEL || 'gemini-3.8-flash').trim(),
   ].filter(Boolean);
+
+  const instruction = concise
+    ? `Answer concisely in 1 to 3 short factual sentences suitable for voice readout. Include exact numbers/dates if relevant. No markdown bullets.\nQuestion: ${query}`
+    : `Find the most relevant, authoritative, up-to-date pages and concrete facts (exact prices, numbers, dates, names) for this research query.\nQuery: ${query}`;
 
   for (const model of [...new Set(models)]) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -353,21 +357,17 @@ async function searchWithGeminiGrounding(query, env) {
             contents: [
               {
                 role: 'user',
-                parts: [
-                  {
-                    text: `Answer concisely in 1 to 3 short factual sentences suitable for voice readout. Include exact numbers/dates if relevant. No markdown bullets.\nQuestion: ${query}`,
-                  },
-                ],
+                parts: [{ text: instruction }],
               },
             ],
             tools: [{ google_search: {} }],
             generationConfig: {
-              maxOutputTokens: 280,
+              maxOutputTokens: concise ? 280 : 650,
               temperature: 0.2,
             },
           }),
         },
-        7500,
+        timeoutMs,
       );
       if (!res.ok) {
         console.warn(`[webEngine] Gemini grounding (${model}) HTTP ${res.status}:`, (res.text || '').slice(0, 180));
@@ -375,8 +375,6 @@ async function searchWithGeminiGrounding(query, env) {
       }
       const candidate = res.json?.candidates?.[0];
       const summary = candidate?.content?.parts?.map((p) => p.text || '').join(' ').trim();
-      if (!summary) continue;
-
       const chunks = candidate?.groundingMetadata?.groundingChunks || [];
       const seen = new Set();
       const sources = [];
@@ -390,12 +388,13 @@ async function searchWithGeminiGrounding(query, env) {
           url: uri,
           domain: safeDomain(uri),
         });
-        if (sources.length >= 5) break;
+        if (sources.length >= maxSources) break;
       }
+      if (!summary && sources.length === 0) continue;
 
       return {
         provider: `gemini_grounding:${model}`,
-        summary,
+        summary: summary || '',
         sources,
       };
     } catch (err) {
@@ -570,11 +569,11 @@ async function searchWithWikipedia(query) {
  * Fast text-only web search API helper for Desk's Search Stage (zero Browser Run quota).
  * Avoids sending datacenter IPs to DuckDuckGo HTML / Google Search CAPTCHA pages.
  */
-export async function runFastWebSearch(rawQuery, env = process.env) {
+export async function runFastWebSearch(rawQuery, env = process.env, { maxSources = 5, concise = true, timeoutMs = 8500 } = {}) {
   const query = normalizeQueryTypos(String(rawQuery || '').trim());
   if (!query) return null;
   return (
-    (await searchWithGeminiGrounding(query, env)) ||
+    (await searchWithGeminiGrounding(query, env, { maxSources, concise, timeoutMs })) ||
     (await searchWithTavily(query, env)) ||
     (await searchWithBrave(query, env)) ||
     (await searchWithDuckDuckGoIaOnly(query)) ||
