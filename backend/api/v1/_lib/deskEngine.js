@@ -845,6 +845,41 @@ export function isPassiveRefusalText(text) {
   return PASSIVE_REFUSAL_RE.test(String(text || ''));
 }
 
+const LOGIN_INTENT_RE = /\b(log\s*in|login|sign\s*in|signin|enter\s+(?:my\s+|the\s+)?(?:password|email|otp|credentials|pin)|i(?:'ll|\s+will)\s+(?:tell|give|share|send)\s+(?:you\s+)?(?:my\s+|the\s+)?(?:password|email|otp|credentials|login)|with\s+my\s+(?:password|email|login|account))\b/i;
+
+const EXPLICIT_FULL_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/i;
+const EXPLICIT_BARE_DOMAIN_RE = /\b((?:[a-z0-9-]+\.)+(?:app|dev|com|org|net|io|ai|in|co\.in|me|co|xyz|info|tech|site|online|gov|edu|uk|us|ca|au|de|fr|jp|sg|store|shop|cloud|pages\.dev|vercel\.app|netlify\.app)(?:\/[^\s<>"'`)\]]*)?)\b/i;
+
+const LOGIN_HANDOFF_REASON =
+  "For your security, Desk doesn't accept passwords in chat. Tap below to sign in directly in your browser.";
+
+export function isLoginOrCredentialRequest(text) {
+  return LOGIN_INTENT_RE.test(String(text || ''));
+}
+
+/**
+ * Extracts and normalizes an explicit public URL or bare domain (e.g. `sparksin.vercel.app`)
+ * from a user message, skipping non-URL abbreviations.
+ */
+export function extractExplicitUrlFromMessage(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+
+  const fullMatch = raw.match(EXPLICIT_FULL_URL_RE);
+  if (fullMatch) {
+    const cleaned = fullMatch[0].replace(/[.,;:!?)'"\]]+$/, '');
+    return isSafePublicHttpUrl(cleaned) ? cleaned : '';
+  }
+
+  const domainMatch = raw.match(EXPLICIT_BARE_DOMAIN_RE);
+  if (domainMatch) {
+    const rawDomain = domainMatch[1].replace(/[.,;:!?)'"\]]+$/, '');
+    const normalized = `https://${rawDomain}`;
+    return isSafePublicHttpUrl(normalized) ? normalized : '';
+  }
+  return '';
+}
+
 const DESK_ROUTER_PLAN_SYSTEM_PROMPT = `You are Desk's autonomous Deep Research Planner inside Mimore.
 Given the user's conversation and latest message, decide whether to answer directly from existing thread context ("chat") OR run autonomous multi-wave Deep Research ("research").
 
@@ -1297,7 +1332,7 @@ export async function runDeskChatStreamLoop({
     return true;
   };
 
-  const inspectWithSteel = async (targetUrl, labelPrefix = 'Inspecting') => {
+  const inspectWithSteel = async (targetUrl, labelPrefix = 'Inspecting', { forceHandoffOnBlock = false } = {}) => {
     const cleanUrl = String(targetUrl || '').trim().split('#')[0];
     if (!isSafePublicHttpUrl(cleanUrl) || isSearchEngineUrl(cleanUrl)) return { skipped: true };
     if (isAborted() || remainingMs() < 20000) return { skipped: true };
@@ -1307,7 +1342,7 @@ export async function runDeskChatStreamLoop({
     if (isAborted()) return { aborted: true };
 
     steelUsedCount += 1;
-    if (snap.needs_user_browser && seedUrl && cleanUrl.toLowerCase() === seedUrl.split('#')[0].toLowerCase()) {
+    if (snap.needs_user_browser && (forceHandoffOnBlock || (seedUrl && cleanUrl.toLowerCase() === seedUrl.split('#')[0].toLowerCase()))) {
       const handoffUrl = snap.fallback_url || cleanUrl;
       const reason = snap.reason || 'This page requires your browser (login, CAPTCHA, or human check).';
       visitedTabs = upsertVisitedTab(visitedTabs, handoffUrl, snap.title || extractDomain(handoffUrl));
@@ -1418,16 +1453,48 @@ export async function runDeskChatStreamLoop({
     return { readCount, sparseUrls };
   };
 
-  // Optional direct seed URL -> inspect visually first via Steel.dev.
-  if (seedUrl && isSafePublicHttpUrl(seedUrl)) {
-    const seeded = await inspectWithSteel(seedUrl, 'Inspecting');
+  // Direct URL fast-path + clean login handoff (BEFORE LLM planning — never triggers blunt refusals!).
+  const effectiveSeedUrl = (seedUrl && isSafePublicHttpUrl(seedUrl))
+    ? seedUrl
+    : extractExplicitUrlFromMessage(lastUserMsg);
+  const wantsLogin = isLoginOrCredentialRequest(lastUserMsg);
+
+  if (effectiveSeedUrl) {
+    const seeded = await inspectWithSteel(effectiveSeedUrl, 'Opening', { forceHandoffOnBlock: true });
     if (seeded.aborted || seeded.terminated) return;
-    // Feed links discovered on the seed page into candidate pool.
+
+    if (wantsLogin) {
+      const handoffUrl = seeded.page?.url || effectiveSeedUrl;
+      visitedTabs = upsertVisitedTab(visitedTabs, handoffUrl, seeded.page?.title || extractDomain(handoffUrl));
+      emit('tab_update', { tabs: visitedTabs });
+      emit('handoff', { reason: LOGIN_HANDOFF_REASON, url: handoffUrl });
+      emit('done', {
+        reply_markdown: '',
+        sources: [],
+        steps_summary: stepsSummary,
+        handoff: { reason: LOGIN_HANDOFF_REASON, url: handoffUrl },
+        error: false,
+        quota_charged: false,
+      });
+      return;
+    }
+
+    // Feed links discovered on the direct target page into candidate pool.
     if (seeded.ok && Array.isArray(seeded.page?.links)) {
       for (const l of seeded.page.links.slice(0, 10)) {
         if (l?.url) candidatePool.push({ url: l.url, title: l.title, snippet: '' });
       }
     }
+  } else if (wantsLogin) {
+    emitStep('Security handoff');
+    emit('done', {
+      reply_markdown: "For your security, Desk doesn't accept passwords or OTPs in chat. Share the site link so I can open it, then tap \"Open in browser\" to sign in directly.",
+      sources: [],
+      steps_summary: stepsSummary,
+      error: false,
+      quota_charged: false,
+    });
+    return;
   }
 
   // Stage 0 — Mode Router & Stage 1 — Query Decomposition
@@ -1448,9 +1515,9 @@ export async function runDeskChatStreamLoop({
 
   const planMode = String(plan?.mode || 'research').trim().toLowerCase();
   const directReply = String(plan?.reply_markdown || '').trim();
-  // Pure chat fast-path ONLY when no seedUrl, no passive refusal, and valid direct reply.
+  // Pure chat fast-path ONLY when no explicit URL, no passive refusal, and valid direct reply.
   if (
-    !seedUrl &&
+    !effectiveSeedUrl &&
     planMode === 'chat' &&
     directReply &&
     !isPassiveRefusalText(directReply)

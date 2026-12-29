@@ -332,70 +332,170 @@ async function fetchOpenMeteoWeather({ lat, lon, city }) {
   };
 }
 
-async function searchWithGeminiGrounding(query, env, { maxSources = 5, concise = true, timeoutMs = 7500 } = {}) {
+const GROUNDING_REDIRECT_RE = /vertexaisearch\.cloud\.google\.com\/grounding-api-redirect\//i;
+const INLINE_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
+
+function isGroundingRedirectUrl(url) {
+  return GROUNDING_REDIRECT_RE.test(String(url || ''));
+}
+
+export function extractUrlsFromText(text) {
+  const out = [];
+  const raw = String(text || '');
+  const matches = raw.match(INLINE_URL_RE) || [];
+  for (const m of matches) {
+    const cleaned = m.replace(/[.,;:!?)'"\]]+$/, '').trim();
+    if (/^https?:\/\//i.test(cleaned) && !isGroundingRedirectUrl(cleaned)) {
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+export async function resolveGroundingRedirectUrl(rawUrl, { fetchImpl = fetch, timeoutMs = 2500 } = {}) {
+  const clean = String(rawUrl || '').trim();
+  if (!isGroundingRedirectUrl(clean)) return clean;
+  try {
+    const headResp = await fetchImpl(clean, {
+      method: 'HEAD',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const loc = headResp.headers?.get?.('location');
+    if (loc && /^https?:\/\//i.test(loc) && !isGroundingRedirectUrl(loc)) {
+      return loc;
+    }
+    const getResp = await fetchImpl(clean, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const finalUrl = String(getResp.url || '').trim();
+    try { getResp.body?.cancel?.(); } catch {}
+    if (finalUrl && /^https?:\/\//i.test(finalUrl) && !isGroundingRedirectUrl(finalUrl)) {
+      return finalUrl;
+    }
+  } catch {
+    // Keep original redirect URI cleanly so Steel.dev / fetch can follow it.
+  }
+  return clean;
+}
+
+export async function searchWithGeminiGrounding(
+  query,
+  env = process.env,
+  { maxSources = 5, concise = true, timeoutMs = 9500, fetchImpl = fetch, resolveRedirects = true } = {},
+) {
   const apiKey = String(env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
+
+  // Prefer GA grounded models first (gemini-2.5-flash / gemini-2.5-flash-lite).
+  // Do NOT set responseSchema or responseMimeType: 'application/json' — keeps groundingMetadata intact.
   const models = [
     String(env.GEMINI_GROUNDING_MODEL || '').trim(),
-    String(env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
-    String(env.GEMINI_VISION_MODEL || 'gemini-3.8-flash').trim(),
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    String(env.GEMINI_MODEL || '').trim(),
+    'gemini-2.0-flash',
   ].filter(Boolean);
 
   const instruction = concise
-    ? `Answer concisely in 1 to 3 short factual sentences suitable for voice readout. Include exact numbers/dates if relevant. No markdown bullets.\nQuestion: ${query}`
-    : `Find the most relevant, authoritative, up-to-date pages and concrete facts (exact prices, numbers, dates, names) for this research query.\nQuery: ${query}`;
+    ? `Search the web and answer concisely in 1 to 3 short factual sentences suitable for voice readout. Include exact numbers/dates if relevant. No markdown bullets.\nQuestion: ${query}`
+    : `Search the web thoroughly for this query. Return concise factual findings (exact prices, numbers, dates, names) and include direct https:// source URLs for the best pages found.\nQuery: ${query}`;
 
   for (const model of [...new Set(models)]) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     try {
-      const res = await fetchJsonWithTimeout(
-        url,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [{ text: instruction }],
-              },
-            ],
-            tools: [{ google_search: {} }],
-            generationConfig: {
-              maxOutputTokens: concise ? 280 : 650,
-              temperature: 0.2,
+      const resp = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: instruction }],
             },
-          }),
-        },
-        timeoutMs,
-      );
-      if (!res.ok) {
-        console.warn(`[webEngine] Gemini grounding (${model}) HTTP ${res.status}:`, (res.text || '').slice(0, 180));
+          ],
+          tools: [{ google_search: {} }],
+          generationConfig: {
+            maxOutputTokens: concise ? 320 : 850,
+            temperature: 0.2,
+          },
+        }),
+      });
+      const rawText = await resp.text().catch(() => '');
+      let json = null;
+      try { json = rawText ? JSON.parse(rawText) : null; } catch { json = null; }
+      if (!resp.ok) {
+        console.warn(`[webEngine] Gemini grounding (${model}) HTTP ${resp.status}:`, rawText.slice(0, 180));
         continue;
       }
-      const candidate = res.json?.candidates?.[0];
-      const summary = candidate?.content?.parts?.map((p) => p.text || '').join(' ').trim();
-      const chunks = candidate?.groundingMetadata?.groundingChunks || [];
+
+      const candidate = json?.candidates?.[0];
+      // Filter out `thought: true` parts before extracting summary & inline URLs.
+      const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+      const summary = parts
+        .filter((p) => !p?.thought && typeof p?.text === 'string')
+        .map((p) => p.text)
+        .join('\n')
+        .trim();
+
+      const rawChunks = Array.isArray(candidate?.groundingMetadata?.groundingChunks)
+        ? candidate.groundingMetadata.groundingChunks
+        : [];
       const seen = new Set();
-      const sources = [];
-      for (const chunk of chunks) {
-        const uri = chunk?.web?.uri;
-        const title = chunk?.web?.title;
+      const rawSources = [];
+
+      // 1. Grounding metadata web chunks
+      for (const chunk of rawChunks) {
+        const uri = String(chunk?.web?.uri || '').trim();
+        const title = String(chunk?.web?.title || '').trim();
         if (!uri || !/^https?:\/\//i.test(uri) || seen.has(uri)) continue;
         seen.add(uri);
-        sources.push({
-          title: String(title || safeDomain(uri) || 'Source').slice(0, 80),
-          url: uri,
-          domain: safeDomain(uri),
-        });
-        if (sources.length >= maxSources) break;
+        rawSources.push({ uri, title });
+        if (rawSources.length >= maxSources) break;
       }
-      if (!summary && sources.length === 0) continue;
+
+      // 2. Direct https:// URLs emitted inside grounded text response
+      if (rawSources.length < maxSources && summary) {
+        for (const inlineUrl of extractUrlsFromText(summary)) {
+          if (seen.has(inlineUrl)) continue;
+          seen.add(inlineUrl);
+          rawSources.push({ uri: inlineUrl, title: safeDomain(inlineUrl) });
+          if (rawSources.length >= maxSources) break;
+        }
+      }
+
+      if (!summary && rawSources.length === 0) continue;
+
+      // Resolve Vertex AI grounding redirect URLs cleanly in parallel (bounded 2.5s timeout each).
+      const resolvedList = await Promise.all(
+        rawSources.map(async ({ uri, title }) => {
+          const finalUrl = resolveRedirects && isGroundingRedirectUrl(uri)
+            ? await resolveGroundingRedirectUrl(uri, { fetchImpl })
+            : uri;
+          return {
+            title: String(title || safeDomain(finalUrl) || 'Source').slice(0, 80),
+            url: finalUrl,
+            domain: safeDomain(finalUrl),
+          };
+        }),
+      );
+
+      const dedupedSources = [];
+      const finalSeen = new Set();
+      for (const s of resolvedList) {
+        const key = s.url.split('#')[0].toLowerCase();
+        if (finalSeen.has(key)) continue;
+        finalSeen.add(key);
+        dedupedSources.push(s);
+      }
 
       return {
         provider: `gemini_grounding:${model}`,
-        summary: summary || '',
-        sources,
+        summary,
+        sources: dedupedSources,
       };
     } catch (err) {
       console.warn(`[webEngine] Gemini grounding (${model}) err:`, err?.message || err);
@@ -569,7 +669,7 @@ async function searchWithWikipedia(query) {
  * Fast text-only web search API helper for Desk's Search Stage (zero Browser Run quota).
  * Avoids sending datacenter IPs to DuckDuckGo HTML / Google Search CAPTCHA pages.
  */
-export async function runFastWebSearch(rawQuery, env = process.env, { maxSources = 5, concise = true, timeoutMs = 8500 } = {}) {
+export async function runFastWebSearch(rawQuery, env = process.env, { maxSources = 5, concise = true, timeoutMs = 9500 } = {}) {
   const query = normalizeQueryTypos(String(rawQuery || '').trim());
   if (!query) return null;
   return (
@@ -579,6 +679,13 @@ export async function runFastWebSearch(rawQuery, env = process.env, { maxSources
     (await searchWithDuckDuckGoIaOnly(query)) ||
     (await searchWithWikipedia(query))
   );
+}
+
+/**
+ * Primary grounded web search helper exported for Desk Deep Research and smoke tests.
+ */
+export async function searchWeb(query, env = process.env, opts = {}) {
+  return runFastWebSearch(query, env, { maxSources: 8, concise: false, timeoutMs: 10000, ...opts });
 }
 
 async function searchWithDuckDuckGoIaOnly(query) {

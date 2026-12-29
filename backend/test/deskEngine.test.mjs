@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   buildStreamPromptContext,
   detectHumanHandoff,
+  extractExplicitUrlFromMessage,
+  isLoginOrCredentialRequest,
   isPassiveRefusalText,
   normalizeDeskAction,
   normalizeDeskChatResponse,
@@ -11,6 +13,10 @@ import {
   rankCandidateUrls,
   runDeskChatStreamLoop,
 } from '../api/v1/_lib/deskEngine.js';
+import {
+  extractUrlsFromText,
+  searchWithGeminiGrounding,
+} from '../api/v1/_lib/webEngine.js';
 import {
   fetchSteelScrape,
   parseSteelScrapeResponse,
@@ -544,6 +550,120 @@ test('runDeskChatStreamLoop emits handoff on blocked seedUrl, answers direct cha
   assert.equal(errCharge, 0);
   assert.equal(errEvents[errEvents.length - 1].data.error, true);
   assert.equal(errEvents[errEvents.length - 1].data.quota_charged, false);
+});
+
+test('searchWithGeminiGrounding extracts chunks + inline URLs, skips thought parts, resolves Vertex redirects, and omits responseSchema', async () => {
+  const inline = extractUrlsFromText('See https://www.hrtc.gov.in/fares, and https://www.accuweather.com/manali.');
+  assert.deepEqual(inline, ['https://www.hrtc.gov.in/fares', 'https://www.accuweather.com/manali']);
+
+  let capturedBody = null;
+  const res = await searchWithGeminiGrounding(
+    'Manali weekend weather HRTC Volvo bus fare',
+    { GEMINI_API_KEY: 'test_gem_key' },
+    {
+      maxSources: 5,
+      concise: false,
+      fetchImpl: async (url, opts) => {
+        if (String(url).includes('generativelanguage.googleapis.com')) {
+          assert.ok(String(url).includes('gemini-2.5-flash'));
+          capturedBody = JSON.parse(opts.body);
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      { thought: true, text: 'Internal thought https://ignored.example.com' },
+                      { text: 'Manali weekend highs ~10°C. HRTC Volvo fare is ₹1,400–₹1,700. Details: https://www.hrtc.gov.in/volvo' },
+                    ],
+                  },
+                  groundingMetadata: {
+                    groundingChunks: [
+                      {
+                        web: {
+                          uri: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ123',
+                          title: 'AccuWeather Manali',
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        // Vertex redirect resolution
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://www.accuweather.com/en/in/manali/weather-forecast' },
+        });
+      },
+    },
+  );
+
+  assert.ok(capturedBody);
+  assert.deepEqual(capturedBody.tools, [{ google_search: {} }]);
+  assert.equal(capturedBody.generationConfig.responseSchema, undefined);
+  assert.equal(capturedBody.generationConfig.responseMimeType, undefined);
+  assert.ok(res);
+  assert.ok(!res.summary.includes('Internal thought'));
+  assert.equal(res.sources.length, 2);
+  assert.equal(res.sources[0].url, 'https://www.accuweather.com/en/in/manali/weather-forecast');
+  assert.equal(res.sources[1].url, 'https://www.hrtc.gov.in/volvo');
+});
+
+test('direct URL fast-path + login handoff opens target in Steel.dev without calling LLM or charging quota', async () => {
+  assert.equal(
+    extractExplicitUrlFromMessage('open sparksin.vercel.app and login I will tell you the password or email'),
+    'https://sparksin.vercel.app',
+  );
+  assert.equal(
+    isLoginOrCredentialRequest('open sparksin.vercel.app and login I will tell you the password or email'),
+    true,
+  );
+  assert.equal(extractExplicitUrlFromMessage('Compare Moto Edge 60 vs Redmi Note 14 Pro'), '');
+  assert.equal(isLoginOrCredentialRequest('Compare Moto Edge 60 vs Redmi Note 14 Pro'), false);
+
+  const events = [];
+  let llmCalls = 0;
+  let steelUrl = '';
+  let chargeCount = 0;
+
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'open sparksin.vercel.app and login I will tell you the password or email' }],
+    emit: (type, data) => events.push({ type, data }),
+    callLlm: async () => {
+      llmCalls += 1;
+      throw new Error('LLM should NOT be called for direct login handoff');
+    },
+    onChargeQuota: async () => {
+      chargeCount += 1;
+      return true;
+    },
+    fetchSnapshot: async (url) => {
+      steelUrl = url;
+      return {
+        ok: true,
+        url: 'https://sparksin.vercel.app/',
+        title: 'Sparksin — Sign In',
+        screenshot_base64: 'c3BhcmtzaW4=',
+        markdown: '# Sparksin\nSign in with email and password',
+        links: [],
+        source: 'steel',
+      };
+    },
+  });
+
+  assert.equal(steelUrl, 'https://sparksin.vercel.app');
+  assert.equal(llmCalls, 0);
+  assert.equal(chargeCount, 0);
+  assert.ok(events.some((e) => e.type === 'frame'));
+  assert.ok(events.some((e) => e.type === 'tab_update'));
+  const handoff = events.find((e) => e.type === 'handoff');
+  assert.ok(handoff);
+  assert.ok(handoff.data.reason.includes("doesn't accept passwords"));
+  assert.equal(events[events.length - 1].data.quota_charged, false);
 });
 
 test('buildStreamPromptContext budgets latest page more generously and normalizeDeskStreamDecision enforces forceChat', () => {
