@@ -389,14 +389,16 @@ export async function searchWithGeminiGrounding(
   const apiKey = String(env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
 
-  // Prefer GA grounded models first (gemini-2.5-flash / gemini-2.5-flash-lite).
+  // Prefer live Gemini Search Grounding models available on this account:
+  // gemini-3.5-flash-lite & gemini-3.8-flash (2.5/2.0 return 404 for new keys as of Dec 2026).
   // Do NOT set responseSchema or responseMimeType: 'application/json' — keeps groundingMetadata intact.
   const models = [
     String(env.GEMINI_GROUNDING_MODEL || '').trim(),
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
     String(env.GEMINI_MODEL || '').trim(),
-    'gemini-2.0-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.8-flash',
+    String(env.GEMINI_VISION_MODEL || '').trim(),
+    'gemini-2.5-flash',
   ].filter(Boolean);
 
   const instruction = concise

@@ -565,7 +565,7 @@ test('searchWithGeminiGrounding extracts chunks + inline URLs, skips thought par
       concise: false,
       fetchImpl: async (url, opts) => {
         if (String(url).includes('generativelanguage.googleapis.com')) {
-          assert.ok(String(url).includes('gemini-2.5-flash'));
+          assert.ok(String(url).includes('gemini-3.5-flash-lite'));
           capturedBody = JSON.parse(opts.body);
           return new Response(
             JSON.stringify({
