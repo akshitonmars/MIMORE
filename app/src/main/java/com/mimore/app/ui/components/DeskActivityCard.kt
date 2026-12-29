@@ -165,14 +165,12 @@ fun DeskActivityCard(
         return
     }
 
-    // Full expanded Live Browser & Activity Card
+    // Full expanded Live Browser & Activity Card (no animateContentSize fighting LazyColumn scroll!)
     Surface(
         color = p.surface,
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(0.75.dp, if (message.isRunning) p.accent.copy(alpha = 0.28f) else p.hairline),
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 360f)),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -216,11 +214,11 @@ fun DeskActivityCard(
                 DeskChevronDownIcon(tint = p.mutedText, flipped = expanded, size = 13.dp)
             }
 
-            // Polished Live Browser Viewport (16:10) with chrome bar + Crossfade + Shimmer
+            // Show full 16:10 browser monitor only when a real frame exists (avoids 220dp collapse jump on pure chat/search turns!)
             AnimatedVisibility(
-                visible = message.isRunning || hasFrame,
+                visible = hasFrame,
                 enter = expandVertically(tween(220)) + fadeIn(tween(200)),
-                exit = shrinkVertically(tween(220)) + fadeOut(tween(150)),
+                exit = shrinkVertically(tween(200)) + fadeOut(tween(150)),
             ) {
                 val activeDomain = if (frameUrl.isNotBlank()) DeskUrlHelper.extractDomain(frameUrl) else "Live browser"
                 Surface(
@@ -319,6 +317,18 @@ fun DeskActivityCard(
                             }
                         }
                     }
+                }
+            }
+
+            // Subtle slim shimmer progress strip while running before Frame 1 arrives
+            if (message.isRunning && !hasFrame) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape),
+                ) {
+                    DeskFrameShimmer(label = "")
                 }
             }
 

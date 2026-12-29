@@ -3,8 +3,6 @@ package com.mimore.app.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,6 +42,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
@@ -74,13 +73,12 @@ sealed interface MarkdownBlock {
 }
 
 /**
- * Native Compose editorial Markdown renderer built for Mimore Desk reports:
- * - Newsreader display headings (H1/H2) + Figtree subheadings (H3/H4)
- * - **bold**, *italic*, __underline__ / <u>underline</u>, ==highlight==, `code`
- * - Clickable [label](url) links and tiny inline [1] citation pill badges
- * - Bordered horizontally-scrollable GFM tables with alternating row shading
- * - Warm-accent left-bordered callout blocks (>)
- * - Fenced code cards with language pill + 1-tap Copy button
+ * Stable, zero-jank native Compose editorial Markdown renderer for Mimore Desk:
+ * - No animateContentSize inside LazyColumn items (eliminates scroll jumps & jitter)
+ * - Full recursive inline parser (**bold**, *italic*, __underline__/<u>, ==highlight==,
+ *   `code`, clickable [label](url), and centered [1] citation pill badges)
+ * - Bordered horizontally-scrollable GFM tables with cleaned column-width estimation
+ * - Warm-accent callout cards (>), hairline dividers, and fenced code cards with Copy
  */
 @Composable
 fun DeskRichMarkdown(
@@ -93,16 +91,14 @@ fun DeskRichMarkdown(
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
 
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .animateContentSize(spring(dampingRatio = 0.88f, stiffness = 360f)),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         blocks.forEachIndexed { idx, block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
                     val isDisplay = block.level <= 2
-                    if (idx > 0) Spacer(Modifier.height(if (isDisplay) 10.dp else 5.dp))
+                    if (idx > 0) Spacer(Modifier.height(if (isDisplay) 9.dp else 4.dp))
                     val style = if (isDisplay) {
                         MaterialTheme.typography.titleLarge.copy(
                             fontFamily = NewsreaderFontFamily,
@@ -277,10 +273,10 @@ private fun DeskMarkdownTable(
     val colWidths = remember(headers, rows, colCount) {
         (0 until colCount).map { colIdx ->
             val maxLen = maxOf(
-                headers.getOrNull(colIdx)?.length ?: 4,
-                rows.maxOfOrNull { it.getOrNull(colIdx)?.length ?: 0 } ?: 0,
+                stripInlineMarkersForWidth(headers.getOrNull(colIdx).orEmpty()).length,
+                rows.maxOfOrNull { stripInlineMarkersForWidth(it.getOrNull(colIdx).orEmpty()).length } ?: 0,
             )
-            (maxLen * 7.8f + 26f).coerceIn(96f, 210f).dp
+            (maxLen * 7.6f + 26f).coerceIn(88f, 188f).dp
         }
     }
 
@@ -294,7 +290,6 @@ private fun DeskMarkdownTable(
     ) {
         Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
             Column {
-                // Header row
                 Row(
                     modifier = Modifier.background(palette.elevatedSurface),
                     verticalAlignment = Alignment.CenterVertically,
@@ -322,7 +317,6 @@ private fun DeskMarkdownTable(
                 }
                 HorizontalDivider(thickness = 0.75.dp, color = palette.border)
 
-                // Body rows with subtle alternating tint
                 rows.forEachIndexed { rIdx, row ->
                     val rowBg = if (rIdx % 2 == 1) {
                         palette.secondaryBackground.copy(alpha = if (palette.isDark) 0.55f else 0.65f)
@@ -489,214 +483,260 @@ private fun buildRichAnnotated(
     val codeBg = palette.secondaryBackground
 
     val text = buildAnnotatedString {
-        var i = 0
-        while (i < raw.length) {
-            when {
-                // Fenced/inline `code`
-                raw[i] == '`' -> {
-                    val end = raw.indexOf('`', i + 1)
-                    if (end > i + 1) {
-                        val s = length
-                        append(" ${raw.substring(i + 1, end)} ")
-                        addStyle(
-                            SpanStyle(
-                                fontFamily = FontFamily.Monospace,
-                                background = codeBg,
-                                color = palette.primaryText,
-                                fontSize = 12.5.sp,
-                            ),
-                            s,
-                            length,
-                        )
-                        i = end + 1
-                    } else {
-                        append('`')
-                        i += 1
+        fun appendRange(str: String, offsetBase: Int, depth: Int) {
+            if (depth > 4) {
+                append(str)
+                return
+            }
+            var i = 0
+            while (i < str.length) {
+                when {
+                    // Inline `code`
+                    str[i] == '`' -> {
+                        val end = str.indexOf('`', i + 1)
+                        if (end > i + 1) {
+                            val s = length
+                            append(str.substring(i + 1, end))
+                            addStyle(
+                                SpanStyle(
+                                    fontFamily = FontFamily.Monospace,
+                                    background = codeBg,
+                                    color = palette.primaryText,
+                                    fontSize = 12.5.sp,
+                                ),
+                                s,
+                                length,
+                            )
+                            i = end + 1
+                        } else {
+                            append('`')
+                            i += 1
+                        }
                     }
-                }
 
-                // ==highlight==
-                raw.startsWith("==", i) -> {
-                    val end = raw.indexOf("==", i + 2)
-                    if (end > i + 2) {
-                        val s = length
-                        append(" ${raw.substring(i + 2, end)} ")
-                        addStyle(
-                            SpanStyle(
-                                background = highlightBg,
-                                color = highlightFg,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            s,
-                            length,
-                        )
-                        i = end + 2
-                    } else {
-                        append("==")
-                        i += 2
+                    // ==highlight== (recursively parses nested bold/citations cleanly)
+                    str.startsWith("==", i) -> {
+                        val end = str.indexOf("==", i + 2)
+                        if (end > i + 2) {
+                            val inner = str.substring(i + 2, end)
+                            val s = length
+                            appendRange(inner, offsetBase + i + 2, depth + 1)
+                            addStyle(
+                                SpanStyle(
+                                    background = highlightBg,
+                                    color = highlightFg,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                s,
+                                length,
+                            )
+                            i = end + 2
+                        } else {
+                            append("==")
+                            i += 2
+                        }
                     }
-                }
 
-                // <u>underline</u>
-                raw.startsWith("<u>", i, ignoreCase = true) -> {
-                    val end = raw.indexOf("</u>", i + 3, ignoreCase = true)
-                    if (end > i + 3) {
-                        val s = length
-                        append(raw.substring(i + 3, end))
-                        addStyle(SpanStyle(textDecoration = TextDecoration.Underline), s, length)
-                        i = end + 4
-                    } else {
-                        append("<u>")
-                        i += 3
+                    // <u>underline</u>
+                    str.startsWith("<u>", i, ignoreCase = true) -> {
+                        val end = str.indexOf("</u>", i + 3, ignoreCase = true)
+                        if (end > i + 3) {
+                            val inner = str.substring(i + 3, end)
+                            val s = length
+                            appendRange(inner, offsetBase + i + 3, depth + 1)
+                            addStyle(SpanStyle(textDecoration = TextDecoration.Underline), s, length)
+                            i = end + 4
+                        } else {
+                            append("<u>")
+                            i += 3
+                        }
                     }
-                }
 
-                // __underline__
-                raw.startsWith("__", i) -> {
-                    val end = raw.indexOf("__", i + 2)
-                    if (end > i + 2) {
-                        val s = length
-                        append(raw.substring(i + 2, end))
-                        addStyle(SpanStyle(textDecoration = TextDecoration.Underline), s, length)
-                        i = end + 2
-                    } else {
-                        append("__")
-                        i += 2
+                    // __underline__
+                    str.startsWith("__", i) -> {
+                        val end = str.indexOf("__", i + 2)
+                        if (end > i + 2) {
+                            val inner = str.substring(i + 2, end)
+                            val s = length
+                            appendRange(inner, offsetBase + i + 2, depth + 1)
+                            addStyle(SpanStyle(textDecoration = TextDecoration.Underline), s, length)
+                            i = end + 2
+                        } else {
+                            append("__")
+                            i += 2
+                        }
                     }
-                }
 
-                // ***bold italic***
-                raw.startsWith("***", i) -> {
-                    val end = raw.indexOf("***", i + 3)
-                    if (end > i + 3) {
-                        val s = length
-                        append(raw.substring(i + 3, end))
-                        addStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic), s, length)
-                        i = end + 3
-                    } else {
-                        append('*')
-                        i += 1
+                    // ***bold italic***
+                    str.startsWith("***", i) -> {
+                        val end = str.indexOf("***", i + 3)
+                        if (end > i + 3) {
+                            val inner = str.substring(i + 3, end)
+                            val s = length
+                            appendRange(inner, offsetBase + i + 3, depth + 1)
+                            addStyle(
+                                SpanStyle(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontStyle = FontStyle.Italic,
+                                    color = palette.primaryText,
+                                ),
+                                s,
+                                length,
+                            )
+                            i = end + 3
+                        } else {
+                            append('*')
+                            i += 1
+                        }
                     }
-                }
 
-                // **bold**
-                raw.startsWith("**", i) -> {
-                    val end = raw.indexOf("**", i + 2)
-                    if (end > i + 2) {
-                        val inner = raw.substring(i + 2, end)
-                        val s = length
-                        append(inner)
-                        addStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = palette.primaryText), s, length)
-                        i = end + 2
-                    } else {
-                        append('*')
-                        i += 1
+                    // **bold** (supports nested highlights, links, and citation pills!)
+                    str.startsWith("**", i) -> {
+                        val end = str.indexOf("**", i + 2)
+                        if (end > i + 2) {
+                            val inner = str.substring(i + 2, end)
+                            val s = length
+                            appendRange(inner, offsetBase + i + 2, depth + 1)
+                            addStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = palette.primaryText), s, length)
+                            i = end + 2
+                        } else {
+                            append('*')
+                            i += 1
+                        }
                     }
-                }
 
-                // *italic*
-                raw[i] == '*' && i + 1 < raw.length && !raw[i + 1].isWhitespace() -> {
-                    val end = raw.indexOf('*', i + 1)
-                    if (end > i + 1) {
-                        val s = length
-                        append(raw.substring(i + 1, end))
-                        addStyle(SpanStyle(fontStyle = FontStyle.Italic), s, length)
-                        i = end + 1
-                    } else {
-                        append('*')
-                        i += 1
+                    // *italic* (strict delimiter guards so multiplication or orphan * never break)
+                    str[i] == '*' && i + 1 < str.length && !str[i + 1].isWhitespace() -> {
+                        val end = findClosingSingleAsterisk(str, i + 1)
+                        if (end > i + 1) {
+                            val inner = str.substring(i + 1, end)
+                            val s = length
+                            appendRange(inner, offsetBase + i + 1, depth + 1)
+                            addStyle(SpanStyle(fontStyle = FontStyle.Italic), s, length)
+                            i = end + 1
+                        } else {
+                            append('*')
+                            i += 1
+                        }
                     }
-                }
 
-                // Clickable Markdown link [Label](https://...) OR citation pill [1] / [2]
-                raw[i] == '[' -> {
-                    val closeBracket = raw.indexOf(']', i + 1)
-                    if (closeBracket > i + 1) {
-                        val label = raw.substring(i + 1, closeBracket)
-                        // Check [label](url)
-                        if (closeBracket + 1 < raw.length && raw[closeBracket + 1] == '(') {
-                            val closeParen = raw.indexOf(')', closeBracket + 2)
-                            if (closeParen > closeBracket + 2) {
-                                val targetUrl = raw.substring(closeBracket + 2, closeParen).trim()
-                                val startIdx = length
-                                if (targetUrl.startsWith("http", ignoreCase = true)) {
-                                    pushLink(
-                                        LinkAnnotation.Clickable(
-                                            tag = "url_$startIdx",
-                                            styles = TextLinkStyles(
-                                                style = SpanStyle(
-                                                    color = palette.accent,
-                                                    fontWeight = FontWeight.Medium,
-                                                    textDecoration = TextDecoration.Underline,
+                    // Clickable Markdown link [Label](https://...) OR citation pill [1]
+                    str[i] == '[' -> {
+                        val closeBracket = str.indexOf(']', i + 1)
+                        if (closeBracket > i + 1) {
+                            val label = str.substring(i + 1, closeBracket)
+                            if (closeBracket + 1 < str.length && str[closeBracket + 1] == '(') {
+                                val closeParen = str.indexOf(')', closeBracket + 2)
+                                if (closeParen > closeBracket + 2) {
+                                    val targetUrl = str.substring(closeBracket + 2, closeParen).trim()
+                                    val startIdx = length
+                                    if (targetUrl.startsWith("http", ignoreCase = true)) {
+                                        pushLink(
+                                            LinkAnnotation.Clickable(
+                                                tag = "url_${offsetBase}_$startIdx",
+                                                styles = TextLinkStyles(
+                                                    style = SpanStyle(
+                                                        color = palette.accent,
+                                                        fontWeight = FontWeight.Medium,
+                                                        textDecoration = TextDecoration.Underline,
+                                                    ),
                                                 ),
+                                                linkInteractionListener = { onOpenUrl(targetUrl) },
                                             ),
-                                            linkInteractionListener = { onOpenUrl(targetUrl) },
-                                        ),
-                                    )
-                                    append(label)
-                                    pop()
-                                } else {
-                                    append(label)
-                                    addStyle(SpanStyle(color = palette.accent, fontWeight = FontWeight.Medium), startIdx, length)
+                                        )
+                                        append(label)
+                                        pop()
+                                    } else {
+                                        append(label)
+                                        addStyle(SpanStyle(color = palette.accent, fontWeight = FontWeight.Medium), startIdx, length)
+                                    }
+                                    i = closeParen + 1
+                                    continue
                                 }
-                                i = closeParen + 1
+                            }
+                            val num = label.trim().toIntOrNull()
+                            if (num != null && num in 1..99 && label.trim() == num.toString()) {
+                                val sourceUrl = sources.getOrNull(num - 1)?.url
+                                val pillId = "cite_${num}_${offsetBase}_$i"
+                                inlineMap[pillId] = InlineTextContent(
+                                    placeholder = Placeholder(
+                                        width = if (num >= 10) 24.sp else 20.sp,
+                                        height = 19.sp,
+                                        placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
+                                    ),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(horizontal = 1.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.14f))
+                                            .clickable(enabled = !sourceUrl.isNullOrBlank()) {
+                                                sourceUrl?.let(onOpenUrl)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = num.toString(),
+                                            style = TextStyle(
+                                                fontSize = 10.sp,
+                                                lineHeight = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.accent,
+                                                textAlign = TextAlign.Center,
+                                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                            ),
+                                        )
+                                    }
+                                }
+                                appendInlineContent(pillId, "[$num]")
+                                i = closeBracket + 1
                                 continue
                             }
                         }
-                        // Check numeric citation pill [1], [2]
-                        val num = label.trim().toIntOrNull()
-                        if (num != null && num in 1..99 && label.trim() == num.toString()) {
-                            val sourceUrl = sources.getOrNull(num - 1)?.url
-                            val pillId = "cite_${num}_${i}"
-                            inlineMap[pillId] = InlineTextContent(
-                                placeholder = Placeholder(
-                                    width = if (num >= 10) 22.sp else 18.sp,
-                                    height = 17.sp,
-                                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
-                                ),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(horizontal = 1.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.14f))
-                                        .clickable(enabled = !sourceUrl.isNullOrBlank()) {
-                                            sourceUrl?.let(onOpenUrl)
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = num.toString(),
-                                        style = TextStyle(
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = palette.accent,
-                                            textAlign = TextAlign.Center,
-                                        ),
-                                    )
-                                }
-                            }
-                            appendInlineContent(pillId, "[$num]")
-                            i = closeBracket + 1
-                            continue
-                        }
+                        append('[')
+                        i += 1
                     }
-                    append('[')
-                    i += 1
-                }
 
-                else -> {
-                    append(raw[i])
-                    i += 1
+                    else -> {
+                        append(str[i])
+                        i += 1
+                    }
                 }
             }
         }
+
+        appendRange(raw, 0, 0)
     }
     return text to inlineMap
 }
 
+private fun findClosingSingleAsterisk(str: String, start: Int): Int {
+    var j = start
+    while (j < str.length) {
+        if (str[j] == '*') {
+            val isDouble = j + 1 < str.length && str[j + 1] == '*'
+            val prevIsSpace = j > start && str[j - 1].isWhitespace()
+            if (!isDouble && !prevIsSpace) return j
+            if (isDouble) j += 2 else j += 1
+        } else {
+            j += 1
+        }
+    }
+    return -1
+}
+
+private fun stripInlineMarkersForWidth(raw: String): String = raw
+    .replace(Regex("""\[([^\]]+)\]\([^)]+\)"""), "$1")
+    .replace(Regex("""\[(\d+)\]"""), " ")
+    .replace(Regex("""</?u>""", RegexOption.IGNORE_CASE), "")
+    .replace(Regex("""[*_`=]+"""), "")
+    .trim()
+
 fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
-    val lines = raw.replace("\r\n", "\n").split('\n')
+    val cleanedRaw = raw
+        .replace("\r\n", "\n")
+        .replace(Regex("""<!--[\s\S]*?-->"""), "")
+    val lines = cleanedRaw.split('\n')
     val blocks = mutableListOf<MarkdownBlock>()
     var i = 0
 
@@ -709,7 +749,6 @@ fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             continue
         }
 
-        // Fenced code block ```lang
         if (trimmed.startsWith("```")) {
             val lang = trimmed.removePrefix("```").trim()
             val buf = mutableListOf<String>()
@@ -723,14 +762,12 @@ fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             continue
         }
 
-        // Horizontal rule --- / *** / ___
         if (HR_RE.matches(trimmed)) {
             blocks.add(MarkdownBlock.Divider)
             i += 1
             continue
         }
 
-        // GFM Table (header row with '|' + separator row '| :--- |')
         if (trimmed.contains('|') && i + 1 < lines.size && isTableSeparator(lines[i + 1].trim())) {
             val headers = splitTableRow(trimmed)
             val rows = mutableListOf<List<String>>()
@@ -745,7 +782,6 @@ fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             continue
         }
 
-        // Blockquote / Callout (group consecutive '>' lines)
         if (trimmed.startsWith(">")) {
             val quoteLines = mutableListOf<String>()
             while (i < lines.size && lines[i].trim().startsWith(">")) {
@@ -757,7 +793,6 @@ fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             continue
         }
 
-        // Headings # H1 .. #### H4
         val headingMatch = HEADING_RE.find(trimmed)
         if (headingMatch != null) {
             blocks.add(
@@ -770,7 +805,6 @@ fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             continue
         }
 
-        // Bullet list (- or * or •)
         val leadingSpaces = line.takeWhile { it == ' ' }.length
         val bulletMatch = BULLET_RE.find(trimmed)
         if (bulletMatch != null) {
@@ -784,7 +818,6 @@ fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             continue
         }
 
-        // Numbered list (1. Item)
         val numberedMatch = NUMBERED_RE.find(trimmed)
         if (numberedMatch != null) {
             blocks.add(
@@ -797,7 +830,6 @@ fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             continue
         }
 
-        // Paragraph (merge consecutive plain lines until blank/structural break)
         val para = mutableListOf(trimmed)
         i += 1
         while (i < lines.size) {
@@ -823,7 +855,7 @@ fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
     return blocks
 }
 
-private val HR_RE = Regex("""^(?:-{3,}|\*{3,}|_{3,})$""")
+private val HR_RE = Regex("""^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$""")
 private val HEADING_RE = Regex("""^(#{1,4})\s+(.*)$""")
 private val BULLET_RE = Regex("""^(?:[-*•])\s+(.*)$""")
 private val NUMBERED_RE = Regex("""^(\d{1,2})\.\s+(.*)$""")
@@ -839,9 +871,6 @@ private fun splitTableRow(row: String): List<String> =
         .split('|')
         .map { it.trim() }
 
-/**
- * Strips Markdown symbols, citations, tables pipes, and highlights so TextToSpeech reads naturally.
- */
 fun stripMarkdownForSpeech(markdown: String): String {
     return markdown
         .replace(Regex("""```[\s\S]*?```"""), " code block omitted. ")
