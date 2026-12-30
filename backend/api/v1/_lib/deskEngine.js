@@ -236,29 +236,50 @@ function buildGeminiUserParts(textPrompt, images = []) {
   return parts;
 }
 
-async function callDeskJsonLlm({ systemPrompt, userPrompt, images = [], maxTokens = 650, temperature = 0.15, env = process.env, fetchImpl = fetch }) {
+function combineAbortSignals(externalSignal, timeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!externalSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([externalSignal, timeoutSignal]);
+  }
+  const ctrl = new AbortController();
+  const abort = (r) => ctrl.abort(r);
+  if (externalSignal.aborted) abort(externalSignal.reason);
+  else externalSignal.addEventListener('abort', () => abort(externalSignal.reason), { once: true });
+  timeoutSignal.addEventListener('abort', () => abort(timeoutSignal.reason), { once: true });
+  return ctrl.signal;
+}
+
+async function callDeskJsonLlm({ systemPrompt, userPrompt, images = [], maxTokens = 650, temperature = 0.15, signal = null, env = process.env, fetchImpl = fetch }) {
   const safeImages = sanitizeAttachedImages(images);
   const providers = getFastDeskProviders(env);
-  // When images are attached, prioritize Gemini native multimodal vision first.
+  // When images are attached, prioritize Gemini native multimodal vision models with deduplication.
   const ordered = safeImages.length > 0
-    ? [
-        ...providers.filter((p) => p.kind === 'gemini'),
-        ...(env.GEMINI_API_KEY
-          ? [{
-              id: 'gemini_vision_alt',
-              kind: 'gemini',
-              apiKey: String(env.GEMINI_API_KEY).trim(),
-              model: String(env.GEMINI_VISION_MODEL || 'gemini-3.8-flash').trim(),
-              timeoutMs: 14000,
-            }]
-          : []),
-      ]
+    ? (() => {
+        const geminiKey = String(env.GEMINI_API_KEY || '').trim();
+        if (!geminiKey) return [];
+        const modelCandidates = [...new Set([
+          String(env.GEMINI_VISION_MODEL || '').trim(),
+          String(env.GEMINI_MODEL || '').trim(),
+          'gemini-3.5-flash-lite',
+          'gemini-3.8-flash',
+          'gemini-2.5-flash',
+        ].filter(Boolean))];
+        return modelCandidates.map((model) => ({
+          id: `gemini_vision_${model}`,
+          kind: 'gemini',
+          apiKey: geminiKey,
+          model,
+          timeoutMs: 18000,
+        }));
+      })()
     : providers;
   if (ordered.length === 0) {
     throw new Error(safeImages.length > 0 ? 'Vision provider key not configured.' : 'No AI provider keys configured.');
   }
   const errors = [];
   for (const p of ordered) {
+    if (signal?.aborted) throw new Error('Aborted');
     try {
       if (p.kind === 'openai') {
         const resp = await fetchImpl(p.url, {
@@ -267,7 +288,7 @@ async function callDeskJsonLlm({ systemPrompt, userPrompt, images = [], maxToken
             'Content-Type': 'application/json',
             Authorization: `Bearer ${p.apiKey}`,
           },
-          signal: AbortSignal.timeout(p.timeoutMs),
+          signal: combineAbortSignals(signal, p.timeoutMs),
           body: JSON.stringify({
             model: p.model,
             temperature,
@@ -294,7 +315,7 @@ async function callDeskJsonLlm({ systemPrompt, userPrompt, images = [], maxToken
         const resp = await fetchImpl(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(safeImages.length > 0 ? Math.max(p.timeoutMs, 15000) : p.timeoutMs),
+          signal: combineAbortSignals(signal, safeImages.length > 0 ? Math.max(p.timeoutMs, 18000) : p.timeoutMs),
           body: JSON.stringify({
             system_instruction: { parts: [{ text: systemPrompt }] },
             contents: [{ role: 'user', parts: buildGeminiUserParts(userPrompt, safeImages) }],
@@ -322,27 +343,24 @@ async function callDeskJsonLlm({ systemPrompt, userPrompt, images = [], maxToken
   throw new Error(`Desk AI failed: ${errors.join(' | ')}`);
 }
 
-async function callDeskSynthesisLlm({ systemPrompt, userPrompt, images = [], maxTokens = 2400, temperature = 0.25, env = process.env, fetchImpl = fetch }) {
+async function callDeskSynthesisLlm({ systemPrompt, userPrompt, images = [], maxTokens = 2400, temperature = 0.25, signal = null, env = process.env, fetchImpl = fetch }) {
   const safeImages = sanitizeAttachedImages(images);
   const groqKey = String(env.GROQ_API_KEY || '').trim();
   const geminiKey = String(env.GEMINI_API_KEY || '').trim();
   const providers = [];
   // Prefer Gemini first for large multi-source synthesis and native vision understanding.
   if (geminiKey) {
-    providers.push({
-      id: 'gemini_flash',
-      kind: 'gemini',
-      apiKey: geminiKey,
-      model: String(env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
-      timeoutMs: 22000,
-    });
-    const visionModel = String(env.GEMINI_VISION_MODEL || 'gemini-3.8-flash').trim();
-    if (visionModel && visionModel !== providers[0].model) {
+    const geminiModels = [...new Set([
+      String(env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
+      String(env.GEMINI_VISION_MODEL || 'gemini-3.8-flash').trim(),
+      ...(safeImages.length > 0 ? ['gemini-2.5-flash'] : []),
+    ].filter(Boolean))];
+    for (const model of geminiModels) {
       providers.push({
-        id: 'gemini_alt',
+        id: `gemini_${model}`,
         kind: 'gemini',
         apiKey: geminiKey,
-        model: visionModel,
+        model,
         timeoutMs: 22000,
       });
     }
@@ -362,6 +380,7 @@ async function callDeskSynthesisLlm({ systemPrompt, userPrompt, images = [], max
 
   const errors = [];
   for (const p of providers) {
+    if (signal?.aborted) throw new Error('Aborted');
     try {
       const promptText = p.compactPrompt ? userPrompt.slice(0, 18000) : userPrompt;
       if (p.kind === 'gemini') {
@@ -369,7 +388,7 @@ async function callDeskSynthesisLlm({ systemPrompt, userPrompt, images = [], max
         const resp = await fetchImpl(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(p.timeoutMs),
+          signal: combineAbortSignals(signal, p.timeoutMs),
           body: JSON.stringify({
             system_instruction: { parts: [{ text: systemPrompt }] },
             contents: [{ role: 'user', parts: buildGeminiUserParts(promptText, safeImages) }],
@@ -394,7 +413,7 @@ async function callDeskSynthesisLlm({ systemPrompt, userPrompt, images = [], max
             'Content-Type': 'application/json',
             Authorization: `Bearer ${p.apiKey}`,
           },
-          signal: AbortSignal.timeout(p.timeoutMs),
+          signal: combineAbortSignals(signal, p.timeoutMs),
           body: JSON.stringify({
             model: p.model,
             temperature,
@@ -1105,6 +1124,39 @@ export function extractExplicitUrlFromMessage(text) {
   return '';
 }
 
+const DESK_VISION_INSPECT_SYSTEM_PROMPT = `You are Desk's vision assistant inside Mimore. Look directly and carefully at the attached image(s) and read the user's message.
+
+RULES:
+- First accurately identify what is ACTUALLY visible in the image(s) (objects, sky/phenomena, text/OCR, products, charts, UI, location clues). Be concrete and honest — never invent details you cannot see.
+- Decide "needs_web_search":
+  - Set "needs_web_search": false for pure visual prompts like "see this", "what is this?", "explain this photo", "describe it", "read this", "solve this", "how does this look?", or anything answerable directly from the image. Put your complete, natural, well-structured Markdown answer in "reply_markdown".
+  - Set "needs_web_search": true ONLY if the user explicitly wants live web info about what's in the image (e.g., current price, reviews, where to buy, latest news, detailed product specs, comparisons).
+- When "needs_web_search": true, write 2–4 concrete "queries" that explicitly name the identified "subject" from the image (NEVER write vague queries like "see this" or "this photo").
+- Always write a clean 3–6 word "thread_title" matching what's actually in the image.
+- Use clean natural Markdown (Claude/ChatGPT/Gemini style): plain opening sentences, clean headings/bullets only when helpful, NO ">" callout boxes, NO "==highlight==" markers.
+
+Return ONLY valid JSON:
+{
+  "thread_title": "Short Polished Title",
+  "image_description": "Concrete 1-3 sentence visual description of what is actually in the image",
+  "subject": "Short 2-5 word subject label",
+  "needs_web_search": false,
+  "reply_markdown": "Complete natural answer when needs_web_search is false",
+  "queries": [],
+  "checklist": [],
+  "follow_ups": ["2-3 relevant 4-8 word follow-up prompts"]
+}`;
+
+const PURE_VISUAL_PROMPT_RE = /^\s*(?:see\s+this|look\s+at\s+this|check\s+this|what(?:'s|\s+is)\s+this(?:\s+(?:image|photo|picture|screenshot|pic|thing|object))?|explain\s+(?:this|it)(?:\s+(?:image|photo|picture|screenshot))?|describe\s+(?:this|it)(?:\s+(?:image|photo|picture|screenshot))?|what\s+(?:do\s+you\s+)?see|read\s+this|transcribe\s+this|tell\s+me\s+about\s+this(?:\s+(?:image|photo|picture|screenshot))?|analyze\s+this|review\s+this|what\s+is\s+in\s+this\s+(?:image|photo|picture|screenshot))[?!.\s]*$/i;
+const WEB_LOOKUP_PROMPT_RE = /\b(price|cost|buy|where to buy|reviews?|specs?|specifications?|compare|vs\.?|latest|news|release date|how much|worth it|alternatives?|discount|flipkart|amazon|india price)\b/i;
+
+export function isPureVisualRequest(text) {
+  const cleaned = String(text || '').trim();
+  if (!cleaned) return true;
+  if (WEB_LOOKUP_PROMPT_RE.test(cleaned)) return false;
+  return PURE_VISUAL_PROMPT_RE.test(cleaned);
+}
+
 const DESK_ROUTER_PLAN_SYSTEM_PROMPT = `You are Desk's autonomous Research Planner inside Mimore.
 Given the user's conversation, latest message, any attached image(s), and requested TASK_MODE ("quick" or "deep"), decide whether to answer directly ("chat") OR run live web research ("research").
 
@@ -1500,12 +1552,13 @@ export async function runDeskChatStreamLoop({
   taskMode = 'quick',
   isContinuation = false,
   emit,
+  signal = null,
   isAborted = () => false,
   callLlm = callDeskJsonLlm,
   callSynthesis = callDeskSynthesisLlm,
   fetchSnapshot = (url, opts) => fetchSteelScrape(url, opts),
-  fetchHttp = (url) => fetchHttpPageMarkdown(url, { timeoutMs: HTTP_PAGE_TIMEOUT_MS }),
-  searchWeb = (q) => runFastWebSearch(q, process.env, { maxSources: 10, concise: false, timeoutMs: 9000 }),
+  fetchHttp = (url, opts) => fetchHttpPageMarkdown(url, { timeoutMs: HTTP_PAGE_TIMEOUT_MS, ...(opts || {}) }),
+  searchWeb = (q, opts) => runFastWebSearch(q, process.env, { maxSources: 10, concise: false, timeoutMs: 9000, ...(opts || {}) }),
   onChargeQuota = async () => {},
   budgetMs,
   wave1HttpLimit,
@@ -1516,6 +1569,7 @@ export async function runDeskChatStreamLoop({
   wave3SteelLimit,
   nowFn = () => Date.now(),
 } = {}) {
+  const checkAborted = () => Boolean(signal?.aborted || isAborted());
   const safeImages = sanitizeAttachedImages(images);
   const cfg = getResearchModeConfig(taskMode);
   const effectiveBudgetMs = Number.isFinite(budgetMs) ? budgetMs : cfg.budgetMs;
@@ -1562,10 +1616,15 @@ export async function runDeskChatStreamLoop({
     .join('\n');
 
   const emitStep = (statusText, url = '') => {
+    if (checkAborted()) return;
     stepCounter += 1;
+    const cleanText = String(statusText || 'Thinking')
+      .replace(/[…]+$/g, '')
+      .trim()
+      .slice(0, 90);
     const entry = {
       step_id: stepCounter,
-      status_text: String(statusText || 'Researching…').slice(0, 110),
+      status_text: cleanText || 'Thinking',
       ...(url ? { url } : {}),
     };
     stepsSummary.push(entry);
@@ -1622,14 +1681,14 @@ export async function runDeskChatStreamLoop({
     return true;
   };
 
-  const inspectWithSteel = async (targetUrl, labelPrefix = 'Inspecting', { forceHandoffOnBlock = false } = {}) => {
+  const inspectWithSteel = async (targetUrl, { forceHandoffOnBlock = false } = {}) => {
     const cleanUrl = String(targetUrl || '').trim().split('#')[0];
     if (!isSafePublicHttpUrl(cleanUrl) || isSearchEngineUrl(cleanUrl)) return { skipped: true };
-    if (isAborted() || remainingMs() < cfg.minRemainingForSteelMs) return { skipped: true };
+    if (checkAborted() || remainingMs() < cfg.minRemainingForSteelMs) return { skipped: true };
 
-    emitStep(`${labelPrefix} ${extractDomain(cleanUrl)}…`, cleanUrl);
-    const snap = await fetchSnapshot(cleanUrl, { screenshot: true, delayMs: 1000, preferHttpFallback: true });
-    if (isAborted()) return { aborted: true };
+    emitStep(`Reading ${extractDomain(cleanUrl)}`, cleanUrl);
+    const snap = await fetchSnapshot(cleanUrl, { screenshot: true, delayMs: 1000, preferHttpFallback: true, signal });
+    if (checkAborted()) return { aborted: true };
 
     steelUsedCount += 1;
     if (snap.needs_user_browser && (forceHandoffOnBlock || (seedUrl && cleanUrl.toLowerCase() === seedUrl.split('#')[0].toLowerCase()))) {
@@ -1684,8 +1743,8 @@ export async function runDeskChatStreamLoop({
     }
     if (cleanQueries.length === 0) return 0;
 
-    const settled = await Promise.allSettled(cleanQueries.map((q) => searchWeb(q)));
-    if (isAborted()) return 0;
+    const settled = await Promise.allSettled(cleanQueries.map((q) => searchWeb(q, { signal })));
+    if (checkAborted()) return 0;
 
     let addedUrls = 0;
     settled.forEach((res, idx) => {
@@ -1714,10 +1773,10 @@ export async function runDeskChatStreamLoop({
     let readCount = 0;
 
     for (let i = 0; i < queue.length; i += HTTP_BATCH_SIZE) {
-      if (isAborted() || remainingMs() < cfg.minRemainingForHttpMs) break;
+      if (checkAborted() || remainingMs() < cfg.minRemainingForHttpMs) break;
       const chunk = queue.slice(i, i + HTTP_BATCH_SIZE);
-      const settled = await Promise.allSettled(chunk.map((item) => fetchHttp(item.url)));
-      if (isAborted()) break;
+      const settled = await Promise.allSettled(chunk.map((item) => fetchHttp(item.url, { signal })));
+      if (checkAborted()) break;
 
       let chunkAdded = false;
       settled.forEach((res, idx) => {
@@ -1753,7 +1812,7 @@ export async function runDeskChatStreamLoop({
     if (shouldGenerateTitle) {
       generatedTitle = extractDomain(effectiveSeedUrl);
     }
-    const seeded = await inspectWithSteel(effectiveSeedUrl, 'Opening', { forceHandoffOnBlock: true });
+    const seeded = await inspectWithSteel(effectiveSeedUrl, { forceHandoffOnBlock: true });
     if (seeded.aborted || seeded.terminated) return;
 
     if (wantsLogin) {
@@ -1779,7 +1838,7 @@ export async function runDeskChatStreamLoop({
       }
     }
   } else if (wantsLogin) {
-    emitStep('Security handoff');
+    emitStep('Opening your browser');
     emit('done', {
       reply_markdown: "For your security, Desk doesn't accept passwords or OTPs in chat. Share the site link so I can open it, then tap \"Open in browser\" to sign in directly.",
       sources: [],
@@ -1791,31 +1850,116 @@ export async function runDeskChatStreamLoop({
     return;
   }
 
-  // Stage 0 — Mode Router & Stage 1 — Query Decomposition (with native vision when images attached!)
-  emitStep(
-    safeImages.length > 0
-      ? `Analyzing ${safeImages.length === 1 ? 'image' : `${safeImages.length} images`}…`
-      : cfg.mode === 'deep'
-        ? 'Deep Research · planning strategy…'
-        : 'Planning research strategy…',
-  );
+  // Dedicated multimodal vision inspection FIRST when images are attached.
+  // Never blindly search unrelated text like "see this" if vision fails or if the prompt is purely visual.
+  let visionContext = null;
   let plan = null;
-  try {
-    const routerRes = await callLlm({
-      systemPrompt: DESK_ROUTER_PLAN_SYSTEM_PROMPT,
-      userPrompt: `TASK_MODE: ${cfg.mode}\nATTACHED_IMAGES: ${safeImages.length}\nCONVERSATION:\n${conversationText}${seedUrl ? `\nSEED_URL: ${seedUrl}` : ''}`,
-      images: safeImages,
-      maxTokens: safeImages.length > 0 ? 1500 : 900,
-      temperature: 0.15,
-    });
-    plan = routerRes?.parsed || null;
-  } catch (err) {
-    console.warn('[deskEngine] planner LLM fallback:', err?.message || err);
+  if (safeImages.length > 0) {
+    emitStep(safeImages.length === 1 ? 'Looking at your image' : 'Looking at your images');
+    try {
+      const visionRes = await callLlm({
+        systemPrompt: DESK_VISION_INSPECT_SYSTEM_PROMPT,
+        userPrompt: `TASK_MODE: ${cfg.mode}\nATTACHED_IMAGES: ${safeImages.length}\nUSER_MESSAGE: ${lastUserMsg || 'What is in this image?'}\nCONVERSATION:\n${conversationText}`,
+        images: safeImages,
+        maxTokens: 1600,
+        temperature: 0.2,
+        signal,
+      });
+      visionContext = visionRes?.parsed || null;
+    } catch (err) {
+      console.warn('[deskEngine] vision JSON inspection fallback:', err?.message || err);
+    }
+    if (checkAborted()) return;
+
+    // Fallback to plain multimodal synthesis if structured JSON failed on the attached image.
+    if (!visionContext) {
+      try {
+        const directSynth = await callSynthesis({
+          systemPrompt: 'You are Desk, a calm visual assistant inside Mimore. Look closely at the attached image(s) and directly answer the user in clean, natural Markdown. Never invent details you cannot see and never use ">" callout boxes or "==highlight==" markers.',
+          userPrompt: lastUserMsg || 'Describe what is in this image clearly.',
+          images: safeImages,
+          maxTokens: 1200,
+          temperature: 0.25,
+          signal,
+        });
+        const directText = String(directSynth?.text || '').trim();
+        if (checkAborted()) return;
+        if (directText) {
+          const charged = !checkAborted() && Boolean(await onChargeQuota(Math.max(1, stepsSummary.length)));
+          emit('done', {
+            reply_markdown: stripTrailingSourcesSection(directText),
+            sources: [],
+            steps_summary: stepsSummary,
+            error: false,
+            quota_charged: charged,
+            ...buildDoneMeta(0, []),
+          });
+          return;
+        }
+      } catch (err) {
+        console.warn('[deskEngine] vision text fallback failed:', err?.message || err);
+      }
+      if (checkAborted()) return;
+      emit('done', {
+        reply_markdown: "I couldn't look at your image right now. Quota unchanged — please try again.",
+        sources: [],
+        steps_summary: stepsSummary,
+        error: true,
+        quota_charged: false,
+        ...buildDoneMeta(0),
+      });
+      return;
+    }
+
+    if (shouldGenerateTitle && visionContext?.thread_title) {
+      generatedTitle = sanitizeThreadTitle(visionContext.thread_title, visionContext.subject || lastUserMsg);
+    }
+
+    const visionNeedsSearch = Boolean(visionContext?.needs_web_search) && !isPureVisualRequest(lastUserMsg);
+    const visionReply = String(visionContext?.reply_markdown || visionContext?.image_description || '').trim();
+    if (!effectiveSeedUrl && !visionNeedsSearch && visionReply && !isPassiveRefusalText(visionReply)) {
+      const visionFollowUps = Array.isArray(visionContext?.follow_ups)
+        ? visionContext.follow_ups.map((x) => String(x || '').trim()).filter((x) => x.length >= 6 && x.length <= 72).slice(0, 3)
+        : [];
+      const charged = !checkAborted() && Boolean(await onChargeQuota(Math.max(1, stepsSummary.length)));
+      emit('done', {
+        reply_markdown: stripTrailingSourcesSection(visionReply),
+        sources: [],
+        steps_summary: stepsSummary,
+        error: false,
+        quota_charged: charged,
+        ...buildDoneMeta(0, visionFollowUps),
+      });
+      return;
+    }
+
+    // Image requires web research — anchor plan strictly to the identified image subject & description.
+    plan = {
+      thread_title: visionContext.thread_title,
+      mode: 'research',
+      queries: Array.isArray(visionContext.queries) ? visionContext.queries : [],
+      checklist: Array.isArray(visionContext.checklist) ? visionContext.checklist : [],
+    };
+  } else {
+    emitStep('Thinking');
+    try {
+      const routerRes = await callLlm({
+        systemPrompt: DESK_ROUTER_PLAN_SYSTEM_PROMPT,
+        userPrompt: `TASK_MODE: ${cfg.mode}\nATTACHED_IMAGES: 0\nCONVERSATION:\n${conversationText}${seedUrl ? `\nSEED_URL: ${seedUrl}` : ''}`,
+        images: [],
+        maxTokens: 900,
+        temperature: 0.15,
+        signal,
+      });
+      plan = routerRes?.parsed || null;
+    } catch (err) {
+      console.warn('[deskEngine] planner LLM fallback:', err?.message || err);
+    }
+    if (checkAborted()) return;
   }
-  if (isAborted()) return;
 
   if (shouldGenerateTitle && plan?.thread_title) {
-    generatedTitle = sanitizeThreadTitle(plan.thread_title, lastUserMsg);
+    generatedTitle = sanitizeThreadTitle(plan.thread_title, visionContext?.subject || lastUserMsg);
   }
 
   const planMode = String(plan?.mode || 'research').trim().toLowerCase();
@@ -1840,7 +1984,7 @@ export async function runDeskChatStreamLoop({
     const planFollowUps = Array.isArray(plan?.follow_ups)
       ? plan.follow_ups.map((x) => String(x || '').trim()).filter((x) => x.length >= 6 && x.length <= 72).slice(0, 3)
       : [];
-    const charged = Boolean(await onChargeQuota(Math.max(1, stepsSummary.length)));
+    const charged = !checkAborted() && Boolean(await onChargeQuota(Math.max(1, stepsSummary.length)));
     emit('done', {
       reply_markdown: stripTrailingSourcesSection(directReply),
       sources: [],
@@ -1853,36 +1997,40 @@ export async function runDeskChatStreamLoop({
     return;
   }
 
+  const queryAnchor = visionContext?.subject || visionContext?.image_description || '';
   let wave1Queries = Array.isArray(plan?.queries)
     ? plan.queries.map((q) => String(q || '').trim()).filter(Boolean).slice(0, cfg.maxQueries)
     : [];
   if (wave1Queries.length < Math.min(2, cfg.minQueries)) {
-    wave1Queries = buildFallbackQueries(lastUserMsg, cfg.minQueries);
+    const fallbackBase = queryAnchor ? `${queryAnchor} ${lastUserMsg}`.trim() : lastUserMsg;
+    if (!queryAnchor && isPureVisualRequest(lastUserMsg)) {
+      emit('done', {
+        reply_markdown: "Please describe what you'd like me to look up.",
+        sources: [],
+        steps_summary: stepsSummary,
+        error: false,
+        quota_charged: false,
+        ...buildDoneMeta(0),
+      });
+      return;
+    }
+    wave1Queries = buildFallbackQueries(fallbackBase, cfg.minQueries);
   }
   const checklist = Array.isArray(plan?.checklist)
     ? plan.checklist.map((c) => String(c || '').trim()).filter(Boolean).slice(0, cfg.mode === 'deep' ? 7 : 4)
     : [];
 
-  // Stage 2 — Wave 1: Wide Parallel Search + Batch Reader + Steel Visual Inspection
-  emitStep(
-    cfg.mode === 'deep'
-      ? `Wave 1 · running ${wave1Queries.length} orthogonal searches…`
-      : `Quick scan · running ${wave1Queries.length} parallel searches…`,
-  );
+  emitStep('Searching the web');
   await runParallelSearches(wave1Queries);
-  if (isAborted()) return;
+  if (checkAborted()) return;
 
   const rankedWave1 = rankCandidateUrls(candidatePool, visitedSet).slice(0, cfg.maxCandidates);
-  if (rankedWave1.length > 0) {
-    emitStep(
-      cfg.mode === 'deep'
-        ? `Wave 1 · sweeping ${rankedWave1.length} sources…`
-        : `Found ${rankedWave1.length} sources · reading top pages…`,
-    );
+  if (rankedWave1.length > 0 && effWave1Http > 0) {
+    emitStep('Reading top pages');
   }
 
   const { sparseUrls } = await readHttpBatch(rankedWave1, effWave1Http);
-  if (isAborted()) return;
+  if (checkAborted()) return;
 
   const steelCandidatesWave1 = rankCandidateUrls(
     [
@@ -1895,41 +2043,40 @@ export async function runDeskChatStreamLoop({
     .slice(0, effWave1Steel);
 
   for (const cand of steelCandidatesWave1) {
-    if (isAborted() || remainingMs() < cfg.minRemainingForSteelMs) break;
-    const outcome = await inspectWithSteel(cand.url, 'Inspecting');
+    if (checkAborted() || remainingMs() < cfg.minRemainingForSteelMs) break;
+    const outcome = await inspectWithSteel(cand.url);
     if (outcome.aborted || outcome.terminated) return;
   }
 
-  // Stage 3 — Wave 2 (Deep Mode): Deep Verification & Primary Sources
   let wave2GapResult = null;
-  if (cfg.enableWave2 && !isAborted() && remainingMs() > 55000 && (checklist.length > 0 || readPages.length < 18)) {
-    emitStep('Wave 2 · auditing findings against checklist…');
+  if (cfg.enableWave2 && !checkAborted() && remainingMs() > 55000 && (checklist.length > 0 || readPages.length < 18)) {
     try {
       const gapNotes = buildCompactGapCheckNotes({ checklist, searchResults, pages: readPages });
       const gapLlm = await callLlm({
         systemPrompt: DESK_GAP_CHECK_SYSTEM_PROMPT,
-        userPrompt: `USER_QUESTION: ${lastUserMsg}\nWAVE: 2\nTARGET: Verify missing specs, live pricing, official docs, and competing benchmarks.\n\n${gapNotes}`,
+        userPrompt: `USER_QUESTION: ${lastUserMsg}${queryAnchor ? `\nIMAGE_SUBJECT: ${queryAnchor}` : ''}\nTARGET: Verify missing specs, live pricing, official docs, and competing details.\n\n${gapNotes}`,
         maxTokens: 600,
         temperature: 0.15,
+        signal,
       });
       wave2GapResult = gapLlm?.parsed || null;
     } catch (err) {
-      console.warn('[deskEngine] wave 2 gap-check skipped:', err?.message || err);
+      console.warn('[deskEngine] follow-up check skipped:', err?.message || err);
     }
 
     const followupQueries = Array.isArray(wave2GapResult?.followup_queries)
       ? wave2GapResult.followup_queries.map((q) => String(q || '').trim()).filter(Boolean).slice(0, cfg.wave2QueriesMax)
       : [];
 
-    if (!isAborted() && wave2GapResult?.complete === false && followupQueries.length > 0 && remainingMs() > 45000) {
-      emitStep(`Wave 2 · verifying exact benchmarks & pricing (${followupQueries.length} queries)…`);
+    if (!checkAborted() && wave2GapResult?.complete === false && followupQueries.length > 0 && remainingMs() > 45000) {
+      emitStep('Double-checking details');
       const poolBefore = candidatePool.length;
       await runParallelSearches(followupQueries);
-      if (isAborted()) return;
+      if (checkAborted()) return;
 
       const wave2New = rankCandidateUrls(candidatePool.slice(poolBefore), visitedSet).slice(0, effWave2Http + 8);
       const { sparseUrls: sparseWave2 } = await readHttpBatch(wave2New, effWave2Http);
-      if (isAborted()) return;
+      if (checkAborted()) return;
 
       const steelWave2 = rankCandidateUrls(
         [...sparseWave2, ...wave2New.slice(0, 6).map((c) => ({ ...c, fromSteelPriority: true }))],
@@ -1939,17 +2086,16 @@ export async function runDeskChatStreamLoop({
         .slice(0, effWave2Steel);
 
       for (const cand of steelWave2) {
-        if (isAborted() || remainingMs() < cfg.minRemainingForSteelMs) break;
-        const outcome = await inspectWithSteel(cand.url, 'Verifying');
+        if (checkAborted() || remainingMs() < cfg.minRemainingForSteelMs) break;
+        const outcome = await inspectWithSteel(cand.url);
         if (outcome.aborted || outcome.terminated) return;
       }
     }
   }
 
-  // Stage 4 — Wave 3 (Deep Mode Precision Sweep): Contradiction & Edge-Case Resolution
   if (
     cfg.enableWave3 &&
-    !isAborted() &&
+    !checkAborted() &&
     elapsedMs() < cfg.wave3CutoffElapsedMs &&
     remainingMs() > 40000
   ) {
@@ -1958,28 +2104,29 @@ export async function runDeskChatStreamLoop({
       const gapNotes = buildCompactGapCheckNotes({ checklist, searchResults, pages: readPages });
       const gapLlm = await callLlm({
         systemPrompt: DESK_GAP_CHECK_SYSTEM_PROMPT,
-        userPrompt: `USER_QUESTION: ${lastUserMsg}\nWAVE: 3 (final contradiction & edge-case sweep)\nCheck for conflicting numbers, outdated claims, or unverified specs.\n\n${gapNotes}`,
+        userPrompt: `USER_QUESTION: ${lastUserMsg}${queryAnchor ? `\nIMAGE_SUBJECT: ${queryAnchor}` : ''}\nCheck for conflicting numbers, outdated claims, or missing facts.\n\n${gapNotes}`,
         maxTokens: 480,
         temperature: 0.12,
+        signal,
       });
       wave3GapResult = gapLlm?.parsed || null;
     } catch (err) {
-      console.warn('[deskEngine] wave 3 gap-check skipped:', err?.message || err);
+      console.warn('[deskEngine] final check skipped:', err?.message || err);
     }
 
     const wave3Queries = Array.isArray(wave3GapResult?.followup_queries)
       ? wave3GapResult.followup_queries.map((q) => String(q || '').trim()).filter(Boolean).slice(0, cfg.wave3QueriesMax)
       : [];
 
-    if (!isAborted() && wave3GapResult?.complete === false && wave3Queries.length > 0 && remainingMs() > 32000) {
-      emitStep(`Cross-checking conflicting specs across ${countUniqueSources()} sources…`);
+    if (!checkAborted() && wave3GapResult?.complete === false && wave3Queries.length > 0 && remainingMs() > 32000) {
+      emitStep('Double-checking details');
       const poolBefore = candidatePool.length;
       await runParallelSearches(wave3Queries);
-      if (isAborted()) return;
+      if (checkAborted()) return;
 
       const wave3New = rankCandidateUrls(candidatePool.slice(poolBefore), visitedSet).slice(0, effWave3Http + 4);
       const { sparseUrls: sparseWave3 } = await readHttpBatch(wave3New, effWave3Http);
-      if (isAborted()) return;
+      if (checkAborted()) return;
 
       const steelWave3 = rankCandidateUrls(
         [...sparseWave3, ...wave3New.slice(0, 4).map((c) => ({ ...c, fromSteelPriority: true }))],
@@ -1989,14 +2136,14 @@ export async function runDeskChatStreamLoop({
         .slice(0, effWave3Steel);
 
       for (const cand of steelWave3) {
-        if (isAborted() || remainingMs() < cfg.minRemainingForSteelMs) break;
-        const outcome = await inspectWithSteel(cand.url, 'Cross-checking');
+        if (checkAborted() || remainingMs() < cfg.minRemainingForSteelMs) break;
+        const outcome = await inspectWithSteel(cand.url);
         if (outcome.aborted || outcome.terminated) return;
       }
     }
   }
 
-  if (isAborted()) return;
+  if (checkAborted()) return;
 
   const totalSourcesCount = countUniqueSources();
   if (readPages.length === 0 && searchResults.length === 0) {
@@ -2011,12 +2158,7 @@ export async function runDeskChatStreamLoop({
     return;
   }
 
-  // Stage 5 — Final Frontier-Grade Editorial Synthesis
-  emitStep(
-    cfg.mode === 'deep'
-      ? `Drafting analyst report from ${totalSourcesCount} sources…`
-      : `Synthesizing executive brief from ${totalSourcesCount} sources…`,
-  );
+  emitStep('Writing response');
   const evidenceDigest = buildEvidenceDigest({
     searchResults,
     pages: readPages,
@@ -2035,10 +2177,13 @@ export async function runDeskChatStreamLoop({
   try {
     const synthPrompt = [
       `TASK_MODE: ${cfg.mode}`,
+      visionContext?.image_description
+        ? `VERIFIED_IMAGE_CONTENT (${visionContext.subject || 'attached image'}):\n${visionContext.image_description}`
+        : '',
       `CONVERSATION:\n${conversationText}`,
-      checklist.length > 0 ? `MUST_COVER_CHECKLIST:\n${checklist.map((c) => `- ${c}`).join('\n')}` : '',
+      checklist.length > 0 ? `MUST_COVER:\n${checklist.map((c) => `- ${c}`).join('\n')}` : '',
       numberedSourcesBlock ? `NUMBERED_SOURCES (cite inline as [1], [2], ...; do NOT repeat as a Sources section at the end):\n${numberedSourcesBlock}` : '',
-      `EVIDENCE_LEDGER (${readPages.length} pages read, ${steelUsedCount} live browser checks, ${searchResults.length} searches, ${totalSourcesCount} unique sources):\n\n${evidenceDigest}`,
+      `EVIDENCE_LEDGER (${readPages.length} pages read, ${totalSourcesCount} unique sources):\n\n${evidenceDigest}`,
     ].filter(Boolean).join('\n\n');
 
     const synthRes = await callSynthesis({
@@ -2047,24 +2192,28 @@ export async function runDeskChatStreamLoop({
       images: safeImages,
       maxTokens: cfg.synthMaxTokens,
       temperature: 0.25,
+      signal,
     });
     rawSynthesis = String(synthRes?.text || '').trim();
   } catch (err) {
+    if (checkAborted()) return;
     console.error('[deskEngine] synthesis failed:', err?.message || err);
   }
+  if (checkAborted()) return;
 
   let { markdown: finalMarkdown, followUps } = extractFollowUpsAndCleanMarkdown(rawSynthesis, {
     checklist,
-    lastUserMsg,
+    lastUserMsg: queryAnchor || lastUserMsg,
   });
 
   // Anti-refusal fallback: never send a passive punt or empty answer when we gathered real evidence.
   if (!finalMarkdown || isPassiveRefusalText(finalMarkdown)) {
     finalMarkdown = stripTrailingSourcesSection(
-      buildFallbackReportFromEvidence({ lastUserMsg, searchResults, pages: readPages }),
+      buildFallbackReportFromEvidence({ lastUserMsg: queryAnchor || lastUserMsg, searchResults, pages: readPages }),
     );
   }
 
+  if (checkAborted()) return;
   const charged = Boolean(await onChargeQuota(Math.max(1, stepsSummary.length)));
   emit('done', {
     reply_markdown: finalMarkdown,
@@ -2128,10 +2277,22 @@ export async function handleDeskChatStream(req, res) {
     });
   }
 
+  const abortController = new AbortController();
   let aborted = false;
+  const triggerAbort = () => {
+    if (!aborted) {
+      aborted = true;
+      try {
+        abortController.abort();
+      } catch {
+        // ignore double abort
+      }
+    }
+  };
+  req.on('aborted', triggerAbort);
   res.on('close', () => {
     if (!res.writableEnded) {
-      aborted = true;
+      triggerAbort();
     }
   });
 
@@ -2147,7 +2308,7 @@ export async function handleDeskChatStream(req, res) {
     try {
       res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
     } catch {
-      aborted = true;
+      triggerAbort();
     }
   };
 
@@ -2160,9 +2321,10 @@ export async function handleDeskChatStream(req, res) {
       taskMode,
       isContinuation: groupedContinuation,
       emit,
-      isAborted: () => aborted || res.writableEnded,
+      signal: abortController.signal,
+      isAborted: () => aborted || abortController.signal.aborted || res.writableEnded,
       onChargeQuota: async (stepsCount = 1) => {
-        if (!runKey) return false;
+        if (!runKey || aborted || abortController.signal.aborted || res.writableEnded) return false;
         return Boolean(
           await chargeCompletedDeskRunOnce(
             sql,

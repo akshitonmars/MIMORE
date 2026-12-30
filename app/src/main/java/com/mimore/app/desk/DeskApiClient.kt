@@ -133,6 +133,10 @@ class DeskApiClient @Inject constructor(
             .build()
 
         val call = streamClient.newCall(req)
+        if (!currentCoroutineContext().isActive) {
+            call.cancel()
+            throw CancellationException("Desk stream cancelled before start")
+        }
         onCallCreated(call)
 
         val result = runCatching {
@@ -149,7 +153,7 @@ class DeskApiClient @Inject constructor(
                 var currentEvent = ""
                 val dataBuffer = StringBuilder()
 
-                while (currentCoroutineContext().isActive) {
+                while (currentCoroutineContext().isActive && !call.isCanceled()) {
                     val line = reader.readLine() ?: break
                     when {
                         line.isEmpty() -> {
@@ -169,6 +173,9 @@ class DeskApiClient @Inject constructor(
                         }
                     }
                 }
+                if (call.isCanceled() || !currentCoroutineContext().isActive) {
+                    throw CancellationException("Desk stream stopped")
+                }
                 val trailingEvent = currentEvent.trim()
                 val trailingData = dataBuffer.toString().trim()
                 if (trailingEvent.isNotEmpty() && trailingData.isNotEmpty()) {
@@ -176,7 +183,11 @@ class DeskApiClient @Inject constructor(
                 }
             }
         }
-        result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+        result.exceptionOrNull()?.let { ex ->
+            if (ex is CancellationException || call.isCanceled() || !currentCoroutineContext().isActive) {
+                throw CancellationException("Desk stream stopped")
+            }
+        }
         result
     }
 

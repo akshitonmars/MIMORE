@@ -276,14 +276,31 @@ export function detectBlockedOrLoginPage({ url = '', title = '', markdown = '', 
   return { needs_user_browser: false, reason: null };
 }
 
+function mergeSignalWithTimeout(externalSignal, timeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!externalSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([externalSignal, timeoutSignal]);
+  }
+  const ctrl = new AbortController();
+  const abort = (r) => ctrl.abort(r);
+  if (externalSignal.aborted) abort(externalSignal.reason);
+  else externalSignal.addEventListener('abort', () => abort(externalSignal.reason), { once: true });
+  timeoutSignal.addEventListener('abort', () => abort(timeoutSignal.reason), { once: true });
+  return ctrl.signal;
+}
+
 /**
  * Fast server-side HTTP fetch + HTML-to-Markdown fallback used when Cloudflare Free Tier
  * `1 req / 10s` pacing window hasn't elapsed or when Browser Run returns HTTP 429.
  */
 export async function fetchHttpPageMarkdown(
   targetUrl,
-  { fetchImpl = fetch, timeoutMs = HTTP_FALLBACK_TIMEOUT_MS } = {},
+  { fetchImpl = fetch, timeoutMs = HTTP_FALLBACK_TIMEOUT_MS, signal = null } = {},
 ) {
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, needs_user_browser: false, status: 499, error: 'Aborted', url: String(targetUrl || ''), title: '', screenshot_base64: '', markdown: '', links: [], source: 'http_fallback' };
+  }
   const cleanUrl = String(targetUrl || '').trim();
   if (!isSafePublicHttpUrl(cleanUrl)) {
     return {
@@ -308,7 +325,7 @@ export async function fetchHttpPageMarkdown(
         Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
         'Accept-Language': 'en-US,en;q=0.9',
       },
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: mergeSignalWithTimeout(signal, timeoutMs),
     });
     const finalUrl = resp.url || cleanUrl;
     if (resp.status === 403 || resp.status === 429) {
@@ -477,7 +494,8 @@ export async function fetchCloudflareSnapshot(
   {
     env = process.env,
     fetchImpl = fetch,
-    httpFallbackImpl = (u) => fetchHttpPageMarkdown(u, { fetchImpl }),
+    signal = null,
+    httpFallbackImpl = (u) => fetchHttpPageMarkdown(u, { fetchImpl, signal }),
     timeoutMs = DEFAULT_SNAPSHOT_TIMEOUT_MS,
     nowFn = () => Date.now(),
     sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -571,7 +589,7 @@ export async function fetchCloudflareSnapshot(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: mergeSignalWithTimeout(signal, timeoutMs),
     });
 
     const rawText = await resp.text().catch(() => '');

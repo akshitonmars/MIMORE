@@ -41,6 +41,7 @@ class DeskChatEngine @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val frameSeq = AtomicLong(0L)
+    private val activeRunId = AtomicLong(0L)
 
     private val _activeThreadId = MutableStateFlow<Long?>(null)
     val activeThreadId: StateFlow<Long?> = _activeThreadId.asStateFlow()
@@ -74,6 +75,18 @@ class DeskChatEngine @Inject constructor(
     private var activeJob: Job? = null
     @Volatile
     private var activeCall: Call? = null
+    @Volatile
+    private var activeAssistantSnapshot: DeskMessageEntity? = null
+    @Volatile
+    private var activeThreadIdForStop: Long = -1L
+    @Volatile
+    private var activeRunUid: String = ""
+    @Volatile
+    private var activeRunStartMs: Long = 0L
+    @Volatile
+    private var activeStepsSnapshot: List<DeskStepRecord> = emptyList()
+    @Volatile
+    private var activeLatestFrameSnapshot: DeskLiveFrame? = null
 
     init {
         sessionManager.registerStopWorkHook {
@@ -116,12 +129,64 @@ class DeskChatEngine @Inject constructor(
     }
 
     fun stopActiveTurn() {
-        runCatching { activeCall?.cancel() }
+        // Bump run ID immediately so any buffered/late SSE chunks from the cancelled run are dropped.
+        activeRunId.incrementAndGet()
+        val callToCancel = activeCall
+        val jobToCancel = activeJob
+        val msgSnapshot = activeAssistantSnapshot
+        val threadIdSnap = activeThreadIdForStop
+        val uidSnap = activeRunUid
+        val startedMsSnap = activeRunStartMs
+        val stepsSnap = activeStepsSnapshot
+        val frameSnap = activeLatestFrameSnapshot
+
         activeCall = null
-        activeJob?.cancel()
         activeJob = null
+        activeAssistantSnapshot = null
+        activeThreadIdForStop = -1L
+        activeRunUid = ""
+        activeRunStartMs = 0L
+        activeStepsSnapshot = emptyList()
+        activeLatestFrameSnapshot = null
+
+        // Optimistically unlock composer and reset running state on this exact frame.
         _isTurnRunning.value = false
         _activeTurnStartedAtMs.value = 0L
+
+        jobToCancel?.cancel()
+        if (callToCancel != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { callToCancel.cancel() }
+            }
+        }
+
+        // Persist collapsed "Stopped" state right away without replacing any partial output already streamed.
+        if (msgSnapshot != null && msgSnapshot.isRunning) {
+            scope.launch {
+                val thumb = frameSnap?.screenshotBase64?.let { encodeCompactThumbnail(it) }
+                val elapsed = if (startedMsSnap > 0L) (System.currentTimeMillis() - startedMsSnap).coerceAtLeast(0L) else msgSnapshot.elapsedMs
+                runCatching {
+                    deskRepository.updateMessage(
+                        msgSnapshot.copy(
+                            isRunning = false,
+                            statusLine = "Stopped",
+                            elapsedMs = elapsed,
+                            stepsJson = deskRepository.encodeSteps(stepsSnap),
+                            lastFrameBase64 = thumb ?: msgSnapshot.lastFrameBase64,
+                            lastFrameUrl = frameSnap?.url.orEmpty().ifBlank { msgSnapshot.lastFrameUrl },
+                            lastFrameTitle = frameSnap?.title.orEmpty().ifBlank { msgSnapshot.lastFrameTitle },
+                        ),
+                    )
+                    if (uidSnap.isNotBlank() && threadIdSnap > 0L) {
+                        deskRepository.getThread(uidSnap, threadIdSnap)?.let { th ->
+                            if (th.status == "RUNNING") {
+                                deskRepository.updateThread(th.copy(status = "STOPPED"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun sendUserPrompt(
@@ -209,7 +274,10 @@ class DeskChatEngine @Inject constructor(
         skipUserInsert: Boolean,
     ) {
         stopActiveTurn()
+        val myRunId = activeRunId.incrementAndGet()
         val startedAtMs = System.currentTimeMillis()
+        activeRunUid = uid
+        activeRunStartMs = startedAtMs
         _isTurnRunning.value = true
         _activeTurnStartedAtMs.value = startedAtMs
 
@@ -224,12 +292,14 @@ class DeskChatEngine @Inject constructor(
             var handoffReason: String? = null
             var handoffUrl: String? = null
             var wasFreshThread = false
+            fun isStaleRun(): Boolean = activeRunId.get() != myRunId || !sessionManager.isCurrentRequestUid(uid)
 
             try {
                 if (threadId == null || threadId <= 0L) {
                     wasFreshThread = true
                     val initialTitle = cleanInitialTitle(text, seedUrl)
                     val created = deskRepository.createThread(title = initialTitle) ?: return@launch
+                    if (isStaleRun()) return@launch
                     threadId = created.id
                     _activeThreadId.value = threadId
                     _activeThreadTabs.value = emptyList()
@@ -237,6 +307,7 @@ class DeskChatEngine @Inject constructor(
                     deskRepository.updateThread(created.copy(lastMode = mode.wire))
                 } else {
                     val existingThread = deskRepository.getThread(uid, threadId)
+                    if (isStaleRun()) return@launch
                     if (existingThread != null) {
                         latestTabs = deskRepository.decodeTabs(existingThread.tabsJson)
                         _activeThreadTabs.value = latestTabs
@@ -247,6 +318,7 @@ class DeskChatEngine @Inject constructor(
                 }
 
                 val resolvedThreadId: Long = threadId
+                activeThreadIdForStop = resolvedThreadId
 
                 if (!skipUserInsert) {
                     // Store compact JPEG thumbnails (<= ~50KB each) so sent bubbles always display real image previews safely
@@ -254,6 +326,7 @@ class DeskChatEngine @Inject constructor(
                         val compact = encodeCompactThumbnail(img.dataBase64, targetWidth = 420, maxBytes = 52_000)
                         if (compact != null) img.copy(dataBase64 = compact, mimeType = "image/jpeg") else null
                     }
+                    if (isStaleRun()) return@launch
                     deskRepository.insertMessage(
                         DeskMessageEntity(
                             ownerUid = uid,
@@ -269,6 +342,7 @@ class DeskChatEngine @Inject constructor(
                     )
                 }
 
+                if (isStaleRun()) return@launch
                 assistantMsg = deskRepository.insertMessage(
                     DeskMessageEntity(
                         ownerUid = uid,
@@ -277,15 +351,14 @@ class DeskChatEngine @Inject constructor(
                         content = "",
                         isRunning = true,
                         statusLine = if (images.isNotEmpty()) {
-                            "Analyzing image…"
-                        } else if (mode == DeskTaskMode.DEEP) {
-                            "Deep Research · planning strategy…"
+                            if (images.size == 1) "Looking at your image" else "Looking at your images"
                         } else {
-                            "Planning research strategy…"
+                            "Thinking"
                         },
                         taskMode = mode.wire,
                     ),
                 )
+                activeAssistantSnapshot = assistantMsg
                 val assistantId = assistantMsg.id
                 val turnId = UUID.randomUUID().toString()
 
@@ -302,21 +375,29 @@ class DeskChatEngine @Inject constructor(
                     images = images,
                     taskMode = mode,
                     isContinuation = isContinuation,
-                    onCallCreated = { call -> activeCall = call },
+                    onCallCreated = { call ->
+                        if (activeRunId.get() != myRunId) {
+                            runCatching { call.cancel() }
+                        } else {
+                            activeCall = call
+                        }
+                    },
                     onEvent = { event ->
-                        if (!sessionManager.isCurrentRequestUid(uid)) throw CancellationException("Signed out")
+                        if (isStaleRun()) throw CancellationException("Superseded")
                         when (event) {
                             is DeskStreamEvent.Step -> {
-                                val label = event.statusText.trim()
+                                val label = event.statusText.trim().trimEnd('…')
                                 if (label.isNotEmpty()) {
                                     if (steps.lastOrNull()?.label != label) {
                                         steps.add(DeskStepRecord(label = label, url = event.url))
                                     }
+                                    activeStepsSnapshot = steps.toList()
                                     val updated = assistantMsg!!.copy(
-                                        statusLine = formatActiveHeader(label, latestTabs.size, steps.size),
+                                        statusLine = formatActiveHeader(label),
                                         stepsJson = deskRepository.encodeSteps(steps),
                                     )
                                     assistantMsg = updated
+                                    activeAssistantSnapshot = updated
                                     deskRepository.updateMessage(updated)
                                 }
                             }
@@ -329,6 +410,7 @@ class DeskChatEngine @Inject constructor(
                                         seq = frameSeq.incrementAndGet(),
                                     )
                                     latestFrame = live
+                                    activeLatestFrameSnapshot = live
                                     _liveFrames.update { it + (assistantId to live) }
                                     _messageFrames.update { map ->
                                         val existing = map[assistantId].orEmpty()
@@ -340,7 +422,7 @@ class DeskChatEngine @Inject constructor(
                                     val normKey = event.url.substringBefore('#').lowercase()
                                     if (normKey.startsWith("http")) {
                                         val compact = encodeCompactThumbnail(event.screenshotBase64, targetWidth = 320, maxBytes = 40_000)
-                                        if (compact != null) {
+                                        if (compact != null && !isStaleRun()) {
                                             _tabThumbnails.update { it + (normKey to compact) }
                                         }
                                     }
@@ -362,6 +444,7 @@ class DeskChatEngine @Inject constructor(
                                     stepsJson = deskRepository.encodeSteps(steps),
                                 )
                                 assistantMsg = updated
+                                activeAssistantSnapshot = updated
                                 deskRepository.updateMessage(updated)
                             }
                             is DeskStreamEvent.Done -> {
@@ -386,13 +469,13 @@ class DeskChatEngine @Inject constructor(
                                 )
                                 val headerLine = buildCompletedHeader(
                                     sourcesCount = sourcesTotal,
-                                    livePagesCount = liveCount,
                                     elapsedMs = elapsed,
                                     stepCount = finalSteps.size,
                                     isHandoff = isHandoff,
                                     isError = event.error,
                                 )
 
+                                if (isStaleRun()) throw CancellationException("Superseded")
                                 val updated = assistantMsg!!.copy(
                                     content = finalReply,
                                     isRunning = false,
@@ -411,6 +494,7 @@ class DeskChatEngine @Inject constructor(
                                     lastFrameTitle = latestFrame?.title.orEmpty().ifBlank { assistantMsg!!.lastFrameTitle },
                                 )
                                 assistantMsg = updated
+                                activeAssistantSnapshot = null
                                 deskRepository.updateMessage(updated)
 
                                 deskRepository.getThread(uid, resolvedThreadId)?.let { th ->
@@ -458,7 +542,7 @@ class DeskChatEngine @Inject constructor(
                     },
                 )
 
-                if (!receivedDone && sessionManager.isCurrentRequestUid(uid)) {
+                if (!receivedDone && !isStaleRun()) {
                     val errMsg = streamRes.exceptionOrNull()?.message ?: "Connection interrupted while browsing."
                     val thumb = latestFrame?.screenshotBase64?.let { encodeCompactThumbnail(it) }
                     val elapsed = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
@@ -487,7 +571,7 @@ class DeskChatEngine @Inject constructor(
                 }
             } catch (_: CancellationException) {
                 val msg = assistantMsg
-                if (msg != null && !receivedDone) {
+                if (msg != null && !receivedDone && activeRunId.get() == myRunId) {
                     val thumb = latestFrame?.screenshotBase64?.let { encodeCompactThumbnail(it) }
                     val elapsed = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
                     runCatching {
@@ -495,7 +579,6 @@ class DeskChatEngine @Inject constructor(
                             msg.copy(
                                 isRunning = false,
                                 statusLine = "Stopped",
-                                content = if (msg.content.isBlank()) "Stopped before completing. Quota unchanged." else msg.content,
                                 elapsedMs = elapsed,
                                 stepsJson = deskRepository.encodeSteps(steps),
                                 lastFrameBase64 = thumb ?: msg.lastFrameBase64,
@@ -506,9 +589,17 @@ class DeskChatEngine @Inject constructor(
                     }
                 }
             } finally {
-                activeCall = null
-                _isTurnRunning.value = false
-                _activeTurnStartedAtMs.value = 0L
+                if (activeRunId.get() == myRunId) {
+                    activeCall = null
+                    activeAssistantSnapshot = null
+                    activeThreadIdForStop = -1L
+                    activeRunUid = ""
+                    activeRunStartMs = 0L
+                    activeStepsSnapshot = emptyList()
+                    activeLatestFrameSnapshot = null
+                    _isTurnRunning.value = false
+                    _activeTurnStartedAtMs.value = 0L
+                }
             }
         }
     }
@@ -525,14 +616,11 @@ class DeskChatEngine @Inject constructor(
         }.ifBlank { "New Desk chat" }
     }
 
-    private fun formatActiveHeader(label: String, tabCount: Int, stepCount: Int): String =
-        if (label.isNotBlank()) label
-        else if (tabCount > 0) "Sweeping $tabCount ${if (tabCount == 1) "source" else "sources"} · $stepCount steps"
-        else "Working…"
+    private fun formatActiveHeader(label: String): String =
+        label.trim().trimEnd('…').ifBlank { "Thinking" }
 
     private fun buildCompletedHeader(
         sourcesCount: Int,
-        livePagesCount: Int,
         elapsedMs: Long,
         stepCount: Int,
         isHandoff: Boolean,
@@ -542,18 +630,15 @@ class DeskChatEngine @Inject constructor(
         if (isError) return "Stopped"
         val parts = mutableListOf<String>()
         if (sourcesCount > 0) {
-            parts.add("Researched $sourcesCount ${if (sourcesCount == 1) "source" else "sources"}")
+            parts.add("Read $sourcesCount ${if (sourcesCount == 1) "page" else "pages"}")
         } else if (stepCount > 1) {
             parts.add("Checked $stepCount steps")
-        }
-        if (livePagesCount > 0) {
-            parts.add("$livePagesCount live ${if (livePagesCount == 1) "page" else "pages"}")
         }
         val secs = (elapsedMs / 1000L).toInt()
         if (secs > 0) {
             parts.add(if (secs >= 60) "${secs / 60}m ${secs % 60}s" else "${secs}s")
         }
-        return parts.joinToString(" · ")
+        return parts.joinToString(" · ").ifBlank { "Done" }
     }
 
     private suspend fun encodeCompactThumbnail(

@@ -166,13 +166,28 @@ export async function parseSteelScrapeResponse(
  * 2. Missing `STEEL_API_KEY` -> silent fallback to `cloudflareBrowser.js`
  * 3. Steel HTTP 429 / error / timeout -> clean fallback to fast HTTP `fetch` + HTML-to-Markdown
  */
+function mergeSteelSignal(externalSignal, timeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!externalSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([externalSignal, timeoutSignal]);
+  }
+  const ctrl = new AbortController();
+  const abort = (r) => ctrl.abort(r);
+  if (externalSignal.aborted) abort(externalSignal.reason);
+  else externalSignal.addEventListener('abort', () => abort(externalSignal.reason), { once: true });
+  timeoutSignal.addEventListener('abort', () => abort(timeoutSignal.reason), { once: true });
+  return ctrl.signal;
+}
+
 export async function fetchSteelScrape(
   targetUrl,
   {
     env = process.env,
     fetchImpl = fetch,
-    httpFallbackImpl = (u) => fetchHttpPageMarkdown(u, { fetchImpl }),
-    cloudflareFallbackImpl = (u, opts) => fetchCloudflareSnapshot(u, { env, fetchImpl, httpFallbackImpl, ...opts }),
+    signal = null,
+    httpFallbackImpl = (u) => fetchHttpPageMarkdown(u, { fetchImpl, signal }),
+    cloudflareFallbackImpl = (u, opts) => fetchCloudflareSnapshot(u, { env, fetchImpl, signal, httpFallbackImpl, ...opts }),
     timeoutMs = DEFAULT_STEEL_TIMEOUT_MS,
     screenshot = true,
     delayMs = 1000,
@@ -180,6 +195,22 @@ export async function fetchSteelScrape(
     sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
   } = {},
 ) {
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      aborted: true,
+      needs_user_browser: false,
+      status: 499,
+      error: 'Aborted',
+      fallback_url: null,
+      url: String(targetUrl || ''),
+      title: '',
+      screenshot_base64: '',
+      markdown: '',
+      links: [],
+      source: 'steel',
+    };
+  }
   const cleanUrl = String(targetUrl || '').trim();
   if (!isSafePublicHttpUrl(cleanUrl)) {
     return {
@@ -236,19 +267,24 @@ export async function fetchSteelScrape(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: mergeSteelSignal(signal, timeoutMs),
   });
 
   try {
     let resp = await doScrape();
 
     // Respect `retry-after` once briefly on 429 before falling back cleanly to HTTP fetch.
-    if (resp.status === 429) {
+    if (resp.status === 429 && !signal?.aborted) {
       const waitMs = parseRetryAfterMs(resp.headers?.get?.('retry-after'));
       if (waitMs > 0 && waitMs <= 2500) {
         await sleepFn(waitMs);
-        resp = await doScrape();
+        if (!signal?.aborted) {
+          resp = await doScrape();
+        }
       }
+    }
+    if (signal?.aborted) {
+      return { ok: false, aborted: true, needs_user_browser: false, status: 499, error: 'Aborted', fallback_url: cleanUrl, url: cleanUrl, title: extractDomain(cleanUrl), screenshot_base64: '', markdown: '', links: [], source: 'steel' };
     }
 
     const rawText = await resp.text().catch(() => '');
@@ -263,7 +299,7 @@ export async function fetchSteelScrape(
       const errMsg = data?.message || data?.error || `HTTP ${resp.status}`;
       console.warn(`[steelBrowser] scrape HTTP ${resp.status} for ${extractDomain(cleanUrl)}:`, String(errMsg).slice(0, 140));
 
-      if (preferHttpFallback) {
+      if (preferHttpFallback && !signal?.aborted) {
         const fb = await httpFallbackImpl(cleanUrl);
         if (fb?.ok || fb?.needs_user_browser) return fb;
       }
@@ -313,9 +349,12 @@ export async function fetchSteelScrape(
     }
     return parsed;
   } catch (err) {
+    if (signal?.aborted) {
+      return { ok: false, aborted: true, needs_user_browser: false, status: 499, error: 'Aborted', fallback_url: cleanUrl, url: cleanUrl, title: extractDomain(cleanUrl), screenshot_base64: '', markdown: '', links: [], source: 'steel' };
+    }
     const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError' || /timeout|aborted/i.test(String(err?.message || ''));
     console.warn(`[steelBrowser] scrape exception (${isTimeout ? 'timeout' : err?.message || err}) for ${extractDomain(cleanUrl)}`);
-    if (preferHttpFallback) {
+    if (preferHttpFallback && !signal?.aborted) {
       const fb = await httpFallbackImpl(cleanUrl);
       if (fb?.ok) return fb;
     }

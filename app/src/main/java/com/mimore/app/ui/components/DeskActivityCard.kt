@@ -3,30 +3,27 @@ package com.mimore.app.ui.components
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,10 +31,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,20 +57,19 @@ import androidx.compose.ui.unit.sp
 import com.mimore.app.data.db.DeskMessageEntity
 import com.mimore.app.desk.DeskLiveFrame
 import com.mimore.app.desk.DeskStepRecord
-import com.mimore.app.desk.DeskTaskMode
 import com.mimore.app.desk.DeskUrlHelper
+import com.mimore.app.ui.theme.FigtreeFontFamily
 import com.mimore.app.ui.theme.MimoreTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
- * Overhauled Live Web Activity Card & Browser Monitor:
- * - Expanded live state while researching: pulsing dot, status, live elapsed timer, mode pill,
- *   mini browser chrome strip, 16:10 Steel JPEG Crossfade(350ms) with shimmer placeholder,
- *   tap-to-expand fullscreen viewer, and compact vertical step timeline with connector line.
- * - Auto-collapses cleanly when done to a minimal disclosure row; tapping expands timeline +
- *   horizontal strip of all captured live screenshots.
+ * Frameless editorial activity disclosure rendered directly on the canvas (like Claude & Gemini):
+ * - Zero outer card/border, zero colored status dots, zero Live/Deep pills, zero nested browser chrome.
+ * - Quiet 14sp muted header with subtle left-to-right text shimmer while actively running.
+ * - Indented completed steps beside a subtle 1dp hairline (15% alpha), never duplicating the active header.
+ * - Bare rounded 16:10 screenshot preview directly on the canvas with only a quiet `domain ↗` row.
  */
 @Composable
 fun DeskActivityCard(
@@ -88,7 +82,6 @@ fun DeskActivityCard(
     onExpandImage: (DeskLiveFrame) -> Unit,
 ) {
     val p = MimoreTheme.palette
-    val mode = DeskTaskMode.fromWire(message.taskMode)
     val frameBase64 = latestFrame?.screenshotBase64?.takeIf { it.isNotBlank() }
         ?: message.lastFrameBase64?.takeIf { it.isNotBlank() }
     val frameUrl = latestFrame?.url?.takeIf { it.isNotBlank() } ?: message.lastFrameUrl
@@ -96,9 +89,7 @@ fun DeskActivityCard(
     val hasFrame = !frameBase64.isNullOrBlank()
 
     var expanded by remember(message.id, message.isRunning) { mutableStateOf(message.isRunning) }
-    var showAllSteps by remember(message.id) { mutableStateOf(false) }
 
-    // Live ticking elapsed timer while streaming.
     var liveElapsedMs by remember(message.id, activeTurnStartedAtMs) { mutableLongStateOf(0L) }
     LaunchedEffect(message.isRunning, activeTurnStartedAtMs) {
         if (message.isRunning && activeTurnStartedAtMs > 0L) {
@@ -115,243 +106,246 @@ fun DeskActivityCard(
         }
     }
 
-    val summaryHeader = remember(message.isRunning, message.statusLine, message.elapsedMs, message.sourcesCount, message.livePagesCount, steps.size) {
-        when {
-            message.isRunning -> message.statusLine.ifBlank {
-                if (mode == DeskTaskMode.DEEP) "Deep Research · sweeping sources…" else "Planning research strategy…"
-            }
+    val summaryHeader = remember(
+        message.isRunning,
+        message.statusLine,
+        message.elapsedMs,
+        message.sourcesCount,
+        steps.size,
+    ) {
+        val raw = when {
+            message.isRunning -> message.statusLine.ifBlank { "Thinking" }
             message.statusLine.isNotBlank() -> message.statusLine
             else -> {
                 val secs = (message.elapsedMs / 1000L).toInt()
                 val timePart = if (secs >= 60) "${secs / 60}m ${secs % 60}s" else if (secs > 0) "${secs}s" else ""
                 listOfNotNull(
-                    if (message.sourcesCount > 0) "Researched ${message.sourcesCount} sources" else if (steps.isNotEmpty()) "Checked ${steps.size} steps" else null,
-                    if (message.livePagesCount > 0) "${message.livePagesCount} live ${if (message.livePagesCount == 1) "page" else "pages"}" else null,
+                    if (message.sourcesCount > 0) {
+                        "Read ${message.sourcesCount} ${if (message.sourcesCount == 1) "page" else "pages"}"
+                    } else if (steps.isNotEmpty()) {
+                        "Checked ${steps.size} ${if (steps.size == 1) "step" else "steps"}"
+                    } else {
+                        null
+                    },
                     timePart.takeIf { it.isNotEmpty() },
-                ).joinToString(" · ").ifBlank { "Research complete" }
+                ).joinToString(" · ").ifBlank { "Done" }
             }
         }
+        sanitizeDisplayStepLabel(raw)
     }
 
-    // Minimal collapsed disclosure pill when complete
-    if (!message.isRunning && !expanded && message.handoffUrl == null) {
-        Surface(
-            color = p.surface,
-            shape = CircleShape,
-            border = BorderStroke(0.7.dp, p.hairline),
-            modifier = Modifier.clickable { expanded = true },
+    // Deduplicate steps against the active header text and drop repeats so copy stays calm and quiet.
+    val visibleCompletedSteps = remember(steps, summaryHeader) {
+        val normalizedHeader = normalizeStepKey(summaryHeader)
+        val cleaned = steps
+            .map { it.copy(label = sanitizeDisplayStepLabel(it.label)) }
+            .filter { it.label.isNotBlank() }
+        val deduped = mutableListOf<DeskStepRecord>()
+        for (st in cleaned) {
+            if (deduped.lastOrNull()?.label.equals(st.label, ignoreCase = true)) continue
+            deduped.add(st)
+        }
+        deduped
+            .filterNot { normalizeStepKey(it.label) == normalizedHeader }
+            .takeLast(12)
+    }
+
+    val hasExpandableDetails = visibleCompletedSteps.isNotEmpty() || hasFrame || capturedFrames.size > 1
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Single frameless disclosure header row directly on canvas background
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = hasExpandableDetails) { expanded = !expanded }
+                .padding(vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                DeskGlobeIcon(tint = p.secondaryText, accentTint = p.accent, size = 14.dp)
+            if (message.isRunning) {
+                ShimmeringStatusText(
+                    text = summaryHeader,
+                    baseColor = p.secondaryText,
+                    highlightColor = if (p.isDark) Color(0xFFF2EFE9) else Color(0xFF1A1916),
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            } else {
                 Text(
                     text = summaryHeader,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 12.sp,
-                    ),
-                    color = p.secondaryText,
+                    fontFamily = FigtreeFontFamily,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 20.sp,
+                    color = if (message.handoffUrl != null) p.warning else p.secondaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                ModePill(mode = mode)
-                DeskChevronDownIcon(tint = p.mutedText, flipped = false, size = 12.dp)
+            }
+
+            if (message.isRunning && liveElapsedMs >= 1000L) {
+                Text(
+                    text = formatTimer(liveElapsedMs),
+                    fontFamily = FigtreeFontFamily,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = p.mutedText,
+                )
+            }
+
+            if (hasExpandableDetails) {
+                DeskChevronDownIcon(
+                    tint = p.mutedText,
+                    flipped = expanded,
+                    size = 12.dp,
+                )
             }
         }
-        return
-    }
 
-    // Full expanded Live Browser & Activity Card (no animateContentSize fighting LazyColumn scroll!)
-    Surface(
-        color = p.surface,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(0.75.dp, if (message.isRunning) p.accent.copy(alpha = 0.28f) else p.hairline),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        // Expanded quiet step list (indented muted text beside 1dp 15%-alpha hairline, zero dots)
+        AnimatedVisibility(
+            visible = expanded && visibleCompletedSteps.isNotEmpty(),
+            enter = expandVertically(tween(180)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
         ) {
-            // Card Header Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .height(IntrinsicSize.Min)
+                    .padding(start = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (message.isRunning) {
-                    MimorePulseDot(active = true, color = p.accent)
-                } else {
-                    DeskGlobeIcon(tint = p.secondaryText, accentTint = p.accent, size = 15.dp)
-                }
-                Text(
-                    text = summaryHeader,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 12.5.sp,
-                    ),
-                    color = if (message.handoffUrl != null) p.warning else p.primaryText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(p.primaryText.copy(alpha = 0.15f)),
                 )
-                if (message.isRunning && liveElapsedMs >= 1000L) {
-                    Text(
-                        text = formatTimer(liveElapsedMs),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 11.sp,
-                        ),
-                        color = p.mutedText,
-                    )
-                }
-                ModePill(mode = mode)
-                DeskChevronDownIcon(tint = p.mutedText, flipped = expanded, size = 13.dp)
-            }
-
-            // Show full 16:10 browser monitor only when a real frame exists (avoids 220dp collapse jump on pure chat/search turns!)
-            AnimatedVisibility(
-                visible = hasFrame,
-                enter = expandVertically(tween(220)) + fadeIn(tween(200)),
-                exit = shrinkVertically(tween(200)) + fadeOut(tween(150)),
-            ) {
-                val activeDomain = if (frameUrl.isNotBlank()) DeskUrlHelper.extractDomain(frameUrl) else "Live browser"
-                Surface(
-                    color = p.secondaryBackground,
-                    shape = RoundedCornerShape(13.dp),
-                    border = BorderStroke(0.65.dp, p.hairline),
-                    modifier = Modifier.fillMaxWidth(),
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 1.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Column {
-                        // Mini browser top chrome strip
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(p.elevatedSurface.copy(alpha = 0.85f))
-                                .clickable(enabled = frameUrl.startsWith("http", ignoreCase = true)) {
-                                    onOpenExternalUrl(frameUrl)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (message.isRunning) p.success else p.mutedText.copy(alpha = 0.6f)),
-                            )
-                            Text(
-                                text = activeDomain,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 11.sp,
-                                ),
-                                color = p.primaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (message.isRunning) {
-                                Surface(
-                                    color = p.successSubtle,
-                                    shape = CircleShape,
-                                ) {
-                                    Text(
-                                        text = "Live",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = p.success,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
-                            if (frameUrl.startsWith("http", ignoreCase = true)) {
-                                NorthEastArrowIcon(tint = p.mutedText, size = 10.dp)
-                            }
-                        }
-
-                        // 16:10 JPEG Monitor (tap to expand fullscreen)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 10f)
-                                .background(p.secondaryBackground)
-                                .clickable(enabled = hasFrame) {
-                                    frameBase64?.let { b64 ->
-                                        onExpandImage(
-                                            DeskLiveFrame(
-                                                url = frameUrl,
-                                                title = frameTitle.ifBlank { activeDomain },
-                                                screenshotBase64 = b64,
-                                            ),
-                                        )
-                                    }
-                                },
-                        ) {
-                            Crossfade(
-                                targetState = decodedBitmap,
-                                animationSpec = tween(durationMillis = 350),
-                                label = "desk_browser_frame",
-                            ) { bmp ->
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = activeDomain,
-                                        contentScale = ContentScale.Crop,
-                                        alignment = Alignment.TopCenter,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                } else {
-                                    DeskFrameShimmer(
-                                        label = if (message.isRunning) "Opening live browser snapshot…" else "No snapshot captured",
-                                    )
-                                }
-                            }
-                        }
+                    visibleCompletedSteps.forEach { st ->
+                        Text(
+                            text = st.label,
+                            fontFamily = FigtreeFontFamily,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = p.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
+        }
 
-            // Subtle slim shimmer progress strip while running before Frame 1 arrives
-            if (message.isRunning && !hasFrame) {
+        // Clean floating live screenshot preview directly on canvas (no nested browser chrome, no dots, no Live pill)
+        AnimatedVisibility(
+            visible = expanded && hasFrame,
+            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+        ) {
+            val activeDomain = if (frameUrl.isNotBlank()) DeskUrlHelper.extractDomain(frameUrl) else ""
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(CircleShape),
+                        .aspectRatio(16f / 10f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(p.secondaryBackground)
+                        .clickable(enabled = hasFrame) {
+                            frameBase64?.let { b64 ->
+                                onExpandImage(
+                                    DeskLiveFrame(
+                                        url = frameUrl,
+                                        title = frameTitle.ifBlank { activeDomain.ifBlank { "Preview" } },
+                                        screenshotBase64 = b64,
+                                    ),
+                                )
+                            }
+                        },
                 ) {
-                    DeskFrameShimmer(label = "")
+                    Crossfade(
+                        targetState = decodedBitmap,
+                        animationSpec = tween(durationMillis = 320),
+                        label = "desk_browser_frame",
+                    ) { bmp ->
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = activeDomain.ifBlank { "Page preview" },
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            DeskFrameShimmer()
+                        }
+                    }
+                }
+
+                if (activeDomain.isNotBlank() && frameUrl.startsWith("http", ignoreCase = true)) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onOpenExternalUrl(frameUrl) }
+                            .padding(vertical = 2.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = activeDomain,
+                            fontFamily = FigtreeFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = p.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        NorthEastArrowIcon(tint = p.mutedText, size = 10.dp)
+                    }
                 }
             }
+        }
 
-            // Horizontal strip of all captured screenshots (when completed & expanded with >1 frame)
-            if (!message.isRunning && expanded && capturedFrames.size > 1) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    capturedFrames.forEach { fr ->
-                        val bmp by produceState<Bitmap?>(initialValue = null, key1 = fr.screenshotBase64) {
-                            value = withContext(Dispatchers.Default) { decodeDeskBase64Bitmap(fr.screenshotBase64) }
-                        }
+        // Clean frameless thumbnail strip when completed & expanded with multiple captured frames
+        if (!message.isRunning && expanded && capturedFrames.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                capturedFrames.forEach { fr ->
+                    val bmp by produceState<Bitmap?>(initialValue = null, key1 = fr.screenshotBase64) {
+                        value = withContext(Dispatchers.Default) { decodeDeskBase64Bitmap(fr.screenshotBase64) }
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier
+                            .width(108.dp)
+                            .clickable { onExpandImage(fr) },
+                    ) {
                         Box(
                             modifier = Modifier
-                                .width(110.dp)
+                                .fillMaxWidth()
                                 .height(68.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(p.secondaryBackground)
-                                .border(0.6.dp, p.hairline, RoundedCornerShape(9.dp))
-                                .clickable { onExpandImage(fr) },
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(p.secondaryBackground),
                         ) {
                             if (bmp != null) {
                                 Image(
@@ -362,86 +356,15 @@ fun DeskActivityCard(
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
-                            Surface(
-                                color = Color(0xAA161513),
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(4.dp),
-                            ) {
-                                Text(
-                                    text = DeskUrlHelper.extractDomain(fr.url).take(14),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
-                                    color = Color(0xFFF2EFE9),
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
                         }
-                    }
-                }
-            }
-
-            // Compact vertical step timeline (max 4 visible by default, expandable)
-            if (expanded && steps.isNotEmpty()) {
-                val visibleSteps = if (showAllSteps || steps.size <= 4) {
-                    steps
-                } else {
-                    steps.takeLast(4)
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                    if (!showAllSteps && steps.size > 4) {
                         Text(
-                            text = "Show ${steps.size - 4} earlier steps",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = p.accent,
-                            modifier = Modifier
-                                .clickable { showAllSteps = true }
-                                .padding(bottom = 6.dp),
+                            text = DeskUrlHelper.extractDomain(fr.url),
+                            fontFamily = FigtreeFontFamily,
+                            fontSize = 10.5.sp,
+                            color = p.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                    visibleSteps.forEachIndexed { idx, st ->
-                        val isLast = idx == visibleSteps.lastIndex
-                        val isActive = message.isRunning && isLast
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.width(12.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(top = 4.dp)
-                                        .size(if (isActive) 8.dp else 7.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isActive) p.accent else p.success.copy(alpha = 0.78f)),
-                                )
-                                if (!isLast) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(1.dp)
-                                            .height(14.dp)
-                                            .background(p.hairline),
-                                    )
-                                }
-                            }
-                            Text(
-                                text = st.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 16.sp,
-                                    fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
-                                ),
-                                color = if (isActive) p.primaryText else p.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(bottom = if (isLast) 0.dp else 6.dp),
-                            )
-                        }
                     }
                 }
             }
@@ -450,27 +373,45 @@ fun DeskActivityCard(
 }
 
 @Composable
-private fun ModePill(mode: DeskTaskMode) {
-    val p = MimoreTheme.palette
-    val isDeep = mode == DeskTaskMode.DEEP
-    Surface(
-        color = if (isDeep) p.accentSubtle else p.secondaryBackground,
-        shape = CircleShape,
-    ) {
-        Text(
-            text = mode.label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            ),
-            color = if (isDeep) p.accent else p.mutedText,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-        )
-    }
+internal fun ShimmeringStatusText(
+    text: String,
+    baseColor: Color,
+    highlightColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "desk_text_shimmer")
+    val progress by transition.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "desk_text_shimmer_x",
+    )
+    val startPx = progress * 520f
+    val brush = Brush.linearGradient(
+        colors = listOf(baseColor, highlightColor, baseColor),
+        start = Offset(startPx - 140f, 0f),
+        end = Offset(startPx + 140f, 0f),
+    )
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium.copy(
+            fontFamily = FigtreeFontFamily,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            lineHeight = 20.sp,
+            brush = brush,
+        ),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
 }
 
 @Composable
-private fun DeskFrameShimmer(label: String) {
+private fun DeskFrameShimmer() {
     val p = MimoreTheme.palette
     val transition = rememberInfiniteTransition(label = "desk_frame_shimmer")
     val shift by transition.animateFloat(
@@ -494,15 +435,29 @@ private fun DeskFrameShimmer(label: String) {
                     end = Offset(shift + 300f, 180f),
                 ),
             ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = p.mutedText,
-        )
+    )
+}
+
+private fun sanitizeDisplayStepLabel(raw: String): String {
+    var s = raw.trim().trimEnd('…', '.')
+    val lower = s.lowercase()
+    return when {
+        lower.startsWith("wave 1") && lower.contains("search") -> "Searching the web"
+        lower.startsWith("wave 1") && lower.contains("sweep") -> "Reading top pages"
+        lower.startsWith("wave 2") || lower.contains("cross-check") || lower.contains("auditing findings") -> "Double-checking details"
+        lower.startsWith("quick scan") -> "Searching the web"
+        lower.startsWith("deep research") || lower.startsWith("planning research") -> "Thinking"
+        lower.startsWith("analyzing image") || lower.startsWith("analyzing ") && lower.contains("image") -> "Looking at your image"
+        lower.startsWith("drafting analyst") || lower.startsWith("synthesizing executive") -> "Writing response"
+        lower.startsWith("inspecting ") -> "Reading " + s.removePrefix("Inspecting ").trim()
+        lower.startsWith("verifying ") -> "Reading " + s.removePrefix("Verifying ").trim()
+        lower.startsWith("researched ") -> s.replaceFirst(Regex("(?i)^Researched "), "Read ").replace(Regex("\\bsources\\b"), "pages").replace(Regex("\\bsource\\b"), "page")
+        else -> s.replace(Regex("·\\s*\\d+\\s+live\\s+pages?\\s*"), "").replace(Regex("\\s{2,}"), " ").trim()
     }
 }
+
+private fun normalizeStepKey(raw: String): String =
+    sanitizeDisplayStepLabel(raw).lowercase().trim()
 
 private fun formatTimer(elapsedMs: Long): String {
     val totalSecs = (elapsedMs / 1000L).toInt().coerceAtLeast(0)

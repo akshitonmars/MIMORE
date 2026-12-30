@@ -8,6 +8,7 @@ import {
   getResearchModeConfig,
   isLoginOrCredentialRequest,
   isPassiveRefusalText,
+  isPureVisualRequest,
   normalizeDeskAction,
   normalizeDeskChatResponse,
   normalizeDeskStreamDecision,
@@ -771,25 +772,118 @@ test('sanitizeAttachedImages filters invalid entries and forwards images to plan
   assert.equal(out[0].data_base64, valid);
   assert.equal(out[1].mime_type, 'image/jpeg');
 
+  assert.equal(isPureVisualRequest('see this'), true);
+  assert.equal(isPureVisualRequest('What is this photo?'), true);
+  assert.equal(isPureVisualRequest('Compare price of this phone in India'), false);
+
   let plannerGotImages = 0;
+  let searchCalled = 0;
   const events = [];
   await runDeskChatStreamLoop({
-    messages: [{ role: 'user', content: 'What is in this screenshot?' }],
-    images: [{ data_base64: valid, mime_type: 'image/jpeg', name: 'shot.jpg' }],
+    messages: [{ role: 'user', content: 'see this' }],
+    taskMode: 'deep',
+    images: [{ data_base64: valid, mime_type: 'image/jpeg', name: 'moon.jpg' }],
     emit: (type, data) => events.push({ type, data }),
+    searchWeb: async () => {
+      searchCalled += 1;
+      throw new Error('Pure visual prompt must NEVER trigger unrelated web search');
+    },
     callLlm: async ({ images }) => {
       plannerGotImages = images?.length || 0;
       return {
         parsed: {
-          thread_title: 'Screenshot Summary',
-          mode: 'chat',
-          reply_markdown: 'This screenshot shows a settings screen.',
+          thread_title: 'Moon Behind Night Clouds',
+          image_description: 'A glowing gibbous moon shining through thin dark clouds in a night sky.',
+          subject: 'Moon behind clouds',
+          needs_web_search: true, // even if model over-eagerly sets true, pure visual guard answers directly!
+          reply_markdown: 'This photo shows the moon glowing behind thin clouds at night.',
+          queries: ['should not run'],
         },
       };
     },
   });
   assert.equal(plannerGotImages, 1);
-  assert.equal(events[events.length - 1].data.reply_markdown, 'This screenshot shows a settings screen.');
+  assert.equal(searchCalled, 0);
+  assert.equal(events.find((e) => e.type === 'step')?.data.status_text, 'Looking at your image');
+  assert.equal(events[events.length - 1].data.reply_markdown, 'This photo shows the moon glowing behind thin clouds at night.');
+
+  // Vision failure must return clean error instead of searching "see this"
+  let fallbackSearchCalled = 0;
+  const failEvents = [];
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'see this' }],
+    taskMode: 'deep',
+    images: [{ data_base64: valid, mime_type: 'image/jpeg', name: 'moon.jpg' }],
+    emit: (type, data) => failEvents.push({ type, data }),
+    searchWeb: async () => {
+      fallbackSearchCalled += 1;
+      throw new Error('Must NOT search "see this" when vision fails');
+    },
+    callLlm: async () => { throw new Error('Vision API down'); },
+    callSynthesis: async () => { throw new Error('Vision text fallback down'); },
+  });
+  assert.equal(fallbackSearchCalled, 0);
+  assert.equal(failEvents[failEvents.length - 1].data.error, true);
+  assert.equal(failEvents[failEvents.length - 1].data.quota_charged, false);
+});
+
+test('runDeskChatStreamLoop emits human copy with zero dev jargon and skips quota on abort', async () => {
+  const stepTexts = [];
+  const bannedRe = /\b(wave\s*\d|orthogonal|sweeping|cross-checking conflicting|verification checklist|quick scan|deep research)\b/i;
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'Compare Moto Edge 60 vs Redmi Note 14 Pro' }],
+    taskMode: 'deep',
+    emit: (type, data) => {
+      if (type === 'step') stepTexts.push(data.status_text);
+    },
+    callLlm: async ({ userPrompt }) => {
+      if (userPrompt.includes('TASK_MODE:')) {
+        return { parsed: { mode: 'research', queries: ['Moto Edge 60 specs', 'Redmi Note 14 Pro specs'], checklist: ['Battery'] } };
+      }
+      return { parsed: { complete: false, followup_queries: ['Moto Edge 60 India price'] } };
+    },
+    searchWeb: async () => ({
+      provider: 'tavily',
+      summary: 'Comparison',
+      sources: [{ title: 'GSMArena', url: 'https://www.gsmarena.com/moto_edge_60.php', domain: 'gsmarena.com' }],
+    }),
+    fetchHttp: async (u) => ({ ok: true, url: u, title: 'GSMArena', markdown: 'Battery 5500mAh '.repeat(15), links: [], source: 'http_fallback' }),
+    fetchSnapshot: async (u) => ({ ok: true, url: u, title: 'GSMArena', markdown: 'Battery 5500mAh', links: [], screenshot_base64: 'abc', source: 'steel' }),
+    callSynthesis: async () => ({ text: 'Moto Edge 60 offers clean software and strong battery life.' }),
+  });
+  assert.ok(stepTexts.length >= 4);
+  for (const s of stepTexts) {
+    assert.equal(bannedRe.test(s), false, `Found banned jargon in step text: "${s}"`);
+  }
+  assert.ok(stepTexts.includes('Thinking'));
+  assert.ok(stepTexts.includes('Searching the web'));
+  assert.ok(stepTexts.includes('Reading gsmarena.com'));
+  assert.ok(stepTexts.includes('Double-checking details'));
+  assert.ok(stepTexts.includes('Writing response'));
+
+  // Aborting via AbortController prevents quota deduction and stops emission.
+  const ctrl = new AbortController();
+  let chargedOnAbort = 0;
+  const abortedEvents = [];
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'Long task' }],
+    taskMode: 'deep',
+    signal: ctrl.signal,
+    emit: (type, data) => abortedEvents.push({ type, data }),
+    onChargeQuota: async () => {
+      chargedOnAbort += 1;
+      return true;
+    },
+    callLlm: async () => {
+      ctrl.abort();
+      return { parsed: { mode: 'research', queries: ['q1'], checklist: ['c1'] } };
+    },
+    searchWeb: async () => {
+      throw new Error('Should not run search after abort');
+    },
+  });
+  assert.equal(chargedOnAbort, 0);
+  assert.equal(abortedEvents.some((e) => e.type === 'done'), false);
 });
 
 test('buildStreamPromptContext budgets latest page more generously and normalizeDeskStreamDecision enforces forceChat', () => {

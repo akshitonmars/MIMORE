@@ -184,8 +184,16 @@ function extractFirstJsonObject(text) {
   return null;
 }
 
-async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 6000) {
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 6000, externalSignal = null) {
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...options, signal: controller.signal });
@@ -199,7 +207,24 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 6000) {
     return { ok: res.ok, status: res.status, json, text };
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
+}
+
+function mergeTimeoutSignal(externalSignal, timeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!externalSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([externalSignal, timeoutSignal]);
+  }
+  const ctrl = new AbortController();
+  const abort = (r) => ctrl.abort(r);
+  if (externalSignal.aborted) abort(externalSignal.reason);
+  else externalSignal.addEventListener('abort', () => abort(externalSignal.reason), { once: true });
+  timeoutSignal.addEventListener('abort', () => abort(timeoutSignal.reason), { once: true });
+  return ctrl.signal;
 }
 
 async function resolveVercelOrIpGeo(req) {
@@ -384,10 +409,10 @@ export async function resolveGroundingRedirectUrl(rawUrl, { fetchImpl = fetch, t
 export async function searchWithGeminiGrounding(
   query,
   env = process.env,
-  { maxSources = 5, concise = true, timeoutMs = 9500, fetchImpl = fetch, resolveRedirects = true } = {},
+  { maxSources = 5, concise = true, timeoutMs = 9500, fetchImpl = fetch, resolveRedirects = true, signal = null } = {},
 ) {
   const apiKey = String(env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) return null;
+  if (!apiKey || signal?.aborted) return null;
 
   // Prefer live Gemini Search Grounding models available on this account:
   // gemini-3.5-flash-lite & gemini-3.8-flash (2.5/2.0 return 404 for new keys as of Dec 2026).
@@ -406,12 +431,13 @@ export async function searchWithGeminiGrounding(
     : `Search the web thoroughly for this query. Return concise factual findings (exact prices, numbers, dates, names) and include direct https:// source URLs for the best pages found.\nQuery: ${query}`;
 
   for (const model of [...new Set(models)]) {
+    if (signal?.aborted) return null;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     try {
       const resp = await fetchImpl(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: mergeTimeoutSignal(signal, timeoutMs),
         body: JSON.stringify({
           contents: [
             {
@@ -506,9 +532,9 @@ export async function searchWithGeminiGrounding(
   return null;
 }
 
-async function searchWithTavily(query, env, { maxSources = 5, timeoutMs = 8000 } = {}) {
+async function searchWithTavily(query, env, { maxSources = 5, timeoutMs = 8000, signal = null } = {}) {
   const apiKey = String(env.TAVILY_API_KEY || '').trim();
-  if (!apiKey) return null;
+  if (!apiKey || signal?.aborted) return null;
   const maxResults = Math.max(1, Math.min(10, Number(maxSources) || 5));
   try {
     const res = await fetchJsonWithTimeout(
@@ -525,6 +551,7 @@ async function searchWithTavily(query, env, { maxSources = 5, timeoutMs = 8000 }
         }),
       },
       timeoutMs,
+      signal,
     );
     if (!res.ok || !res.json) {
       console.warn(`[webEngine] Tavily HTTP ${res.status}:`, (res.text || '').slice(0, 160));
@@ -547,15 +574,16 @@ async function searchWithTavily(query, env, { maxSources = 5, timeoutMs = 8000 }
   }
 }
 
-async function searchWithBrave(query, env) {
+async function searchWithBrave(query, env, { signal = null } = {}) {
   const apiKey = String(env.BRAVE_API_KEY || '').trim();
-  if (!apiKey) return null;
+  if (!apiKey || signal?.aborted) return null;
   try {
     const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=5`;
     const res = await fetchJsonWithTimeout(
       url,
       { headers: { Accept: 'application/json', 'X-Subscription-Token': apiKey } },
       6000,
+      signal,
     );
     if (!res.ok || !res.json) return null;
     const sources = (res.json.web?.results || []).slice(0, 5).map((r) => ({
@@ -676,16 +704,16 @@ async function searchWithWikipedia(query) {
  * Fast text-only web search API helper for Desk's Search Stage (zero Browser Run quota).
  * Avoids sending datacenter IPs to DuckDuckGo HTML / Google Search CAPTCHA pages.
  */
-export async function runFastWebSearch(rawQuery, env = process.env, { maxSources = 5, concise = true, timeoutMs = 9500 } = {}) {
+export async function runFastWebSearch(rawQuery, env = process.env, { maxSources = 5, concise = true, timeoutMs = 9500, signal = null } = {}) {
   const query = normalizeQueryTypos(String(rawQuery || '').trim());
-  if (!query) return null;
+  if (!query || signal?.aborted) return null;
   // Prefer Tavily first when configured (avoids Gemini grounding 429 quota latency on every search).
   return (
-    (await searchWithTavily(query, env, { maxSources, timeoutMs })) ||
-    (await searchWithBrave(query, env)) ||
-    (await searchWithGeminiGrounding(query, env, { maxSources, concise, timeoutMs })) ||
-    (await searchWithDuckDuckGoIaOnly(query)) ||
-    (await searchWithWikipedia(query))
+    (await searchWithTavily(query, env, { maxSources, timeoutMs, signal })) ||
+    (signal?.aborted ? null : await searchWithBrave(query, env, { signal })) ||
+    (signal?.aborted ? null : await searchWithGeminiGrounding(query, env, { maxSources, concise, timeoutMs, signal })) ||
+    (signal?.aborted ? null : await searchWithDuckDuckGoIaOnly(query, { signal })) ||
+    (signal?.aborted ? null : await searchWithWikipedia(query))
   );
 }
 
@@ -696,12 +724,14 @@ export async function searchWeb(query, env = process.env, opts = {}) {
   return runFastWebSearch(query, env, { maxSources: 8, concise: false, timeoutMs: 10000, ...opts });
 }
 
-async function searchWithDuckDuckGoIaOnly(query) {
+async function searchWithDuckDuckGoIaOnly(query, { signal = null } = {}) {
+  if (signal?.aborted) return null;
   try {
     const ia = await fetchJsonWithTimeout(
       `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`,
       {},
       4000,
+      signal,
     );
     const abstract = String(ia.json?.AbstractText || '').trim();
     const abstractUrl = String(ia.json?.AbstractURL || '').trim();

@@ -139,9 +139,9 @@ import com.mimore.app.ui.components.MicOutlineIcon
 import com.mimore.app.ui.components.MimoreBackIcon
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimorePlusIcon
-import com.mimore.app.ui.components.MimorePulseDot
 import com.mimore.app.ui.components.MimoreSpacing
 import com.mimore.app.ui.components.NorthEastArrowIcon
+import com.mimore.app.ui.components.ShimmeringStatusText
 import com.mimore.app.ui.components.mimoreSoftShadow
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.components.stripMarkdownForSpeech
@@ -1380,18 +1380,12 @@ private fun DeskAssistantBlock(
                 onExpandImage = onExpandImage,
             )
         } else if (message.isRunning) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(vertical = 4.dp),
-            ) {
-                MimorePulseDot(active = true, color = p.accent)
-                Text(
-                    text = message.statusLine.ifBlank { "Planning research strategy..." },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.secondaryText,
-                )
-            }
+            ShimmeringStatusText(
+                text = message.statusLine.ifBlank { "Thinking" }.trimEnd('…'),
+                baseColor = p.secondaryText,
+                highlightColor = if (p.isDark) Color(0xFFF2EFE9) else Color(0xFF1A1916),
+                modifier = Modifier.padding(vertical = 3.dp),
+            )
         }
 
         val handoffUrl = message.handoffUrl
