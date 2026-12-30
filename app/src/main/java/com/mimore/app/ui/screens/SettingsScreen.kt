@@ -45,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,12 +55,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +85,7 @@ import com.mimore.app.data.usage.UsagePolicy
 import com.mimore.app.data.usage.UsageSnapshot
 import com.mimore.app.ui.MimorePermissionsSnapshot
 import com.mimore.app.ui.components.ChevronRightIcon
+import com.mimore.app.ui.components.MimoreBackIcon
 import com.mimore.app.ui.components.UserAvatar
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.MimoreConfirmDialog
@@ -629,24 +635,17 @@ fun SettingsScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(p.background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .background(p.background),
     ) {
-        SettingsTopBar(
-            isPro = isPro,
-            onBack = onBack,
-            onOpenPro = onOpenPro,
-        )
-
         LazyColumn(
             modifier = Modifier
-                .weight(1f)
+                .fillMaxSize()
+                .navigationBarsPadding()
                 .padding(horizontal = MimoreSpacing.screenMargin),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
+            contentPadding = PaddingValues(top = 112.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
             // Identity & Plan Hero Card
@@ -1198,105 +1197,118 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // Top Navbar Vignette Scrim matching DeskScreen exactly
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(112.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to p.background,
+                        0.45f to p.background.copy(alpha = 0.90f),
+                        0.78f to p.background.copy(alpha = 0.45f),
+                        1.00f to Color.Transparent,
+                    ),
+                ),
+        )
+
+        SettingsTopBar(
+            onBack = onBack,
+            onOpenInfo = {
+                showAboutNote = "Mimore v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n\nYour private on-device & web assistant. Manage permissions, usage limits, and stored data anytime."
+            },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 }
 
 @Composable
 private fun SettingsTopBar(
-    isPro: Boolean,
     onBack: () -> Unit,
-    onOpenPro: () -> Unit,
+    onOpenInfo: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
+    val btnSize = 40.dp
+    val borderColor = if (p.isDark) Color(0x26F2EFE9) else p.border
     val backInteraction = remember { MutableInteractionSource() }
-    val proInteraction = remember { MutableInteractionSource() }
+    val infoInteraction = remember { MutableInteractionSource() }
 
-    Row(
-        modifier = Modifier
+    Box(
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = MimoreSpacing.screenMargin, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+            .statusBarsPadding()
+            .height(56.dp)
+            .padding(horizontal = MimoreSpacing.screenMargin),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .size(btnSize)
+                .springyPressScale(backInteraction, pressedScale = 0.92f)
+                .clip(CircleShape)
+                .background(p.elevatedSurface)
+                .border(1.dp, borderColor, CircleShape)
+                .clickable(
+                    interactionSource = backInteraction,
+                    indication = ripple(bounded = true),
+                    onClick = onBack,
+                )
+                .semantics { contentDescription = "Back" },
+            contentAlignment = Alignment.Center,
         ) {
-            Surface(
-                color = p.elevatedSurface,
-                shape = CircleShape,
-                border = BorderStroke(0.8.dp, p.hairline),
-                shadowElevation = 0.dp,
-                modifier = Modifier
-                    .size(40.dp)
-                    .springyPressScale(backInteraction)
-                    .clickable(
-                        interactionSource = backInteraction,
-                        indication = null,
-                        onClick = onBack,
-                    ),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Canvas(modifier = Modifier.size(16.dp)) {
-                        val path = Path().apply {
-                            moveTo(size.width * 0.65f, size.height * 0.16f)
-                            lineTo(size.width * 0.28f, size.height * 0.50f)
-                            lineTo(size.width * 0.65f, size.height * 0.84f)
-                        }
-                        drawPath(
-                            path = path,
-                            color = p.primaryText,
-                            style = Stroke(
-                                width = 1.9.dp.toPx(),
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                            ),
-                        )
-                    }
-                }
-            }
-
-            Text(
-                text = "Settings",
-                fontFamily = NewsreaderFontFamily,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = (-0.5).sp,
-                color = p.primaryText,
-            )
+            MimoreBackIcon(tint = p.primaryText, size = 18.dp)
         }
 
-        Surface(
-            color = if (isPro) p.successSubtle else p.elevatedSurface,
-            shape = CircleShape,
-            border = BorderStroke(
-                width = 0.8.dp,
-                color = if (isPro) p.success.copy(alpha = 0.35f) else p.hairline,
-            ),
-            shadowElevation = 0.dp,
+        Text(
+            text = "Settings",
+            fontFamily = NewsreaderFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 26.sp,
+            letterSpacing = (-0.4).sp,
+            color = p.primaryText,
+            modifier = Modifier.align(Alignment.Center),
+        )
+
+        Box(
             modifier = Modifier
-                .springyPressScale(proInteraction)
+                .align(Alignment.CenterEnd)
+                .size(btnSize)
+                .springyPressScale(infoInteraction, pressedScale = 0.92f)
+                .clip(CircleShape)
+                .background(p.elevatedSurface)
+                .border(1.dp, borderColor, CircleShape)
                 .clickable(
-                    interactionSource = proInteraction,
-                    indication = null,
-                    onClick = onOpenPro,
-                ),
+                    interactionSource = infoInteraction,
+                    indication = ripple(bounded = true),
+                    onClick = onOpenInfo,
+                )
+                .semantics { contentDescription = "About Mimore" },
+            contentAlignment = Alignment.Center,
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (isPro) {
-                    MimoreDiamondGemIcon(tint = p.success, size = 12.dp)
-                }
-                Text(
-                    text = if (isPro) "PRO" else "FREE",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.9.sp,
-                    ),
-                    color = if (isPro) p.success else p.secondaryText,
+            Canvas(modifier = Modifier.size(18.dp)) {
+                val stroke = 1.65.dp.toPx()
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                drawCircle(
+                    color = p.primaryText,
+                    radius = size.minDimension * 0.42f,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = stroke),
+                )
+                drawCircle(
+                    color = p.primaryText,
+                    radius = 1.05.dp.toPx(),
+                    center = Offset(cx, cy - size.height * 0.16f),
+                )
+                drawLine(
+                    color = p.primaryText,
+                    start = Offset(cx, cy - size.height * 0.02f),
+                    end = Offset(cx, cy + size.height * 0.21f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
                 )
             }
         }
