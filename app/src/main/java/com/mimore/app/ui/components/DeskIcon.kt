@@ -13,8 +13,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mimore.app.ui.theme.MimoreTheme
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Minimal monochrome Desk window outline icon kept for secondary inline contexts.
@@ -55,13 +58,13 @@ fun DeskIcon(
 }
 
 /**
- * Custom editorial mini dotted-globe / live-browser icon for the Sidebar Desk Workspace card
- * and Desk History rows so Desk is unmistakable at a glance.
+ * Crisp miniature halftone dot-sphere icon inspired directly by Desk's DottedGlobeCanvas:
+ * tilted spherical dot lattice with depth-scaled radii and opacity — zero solid ring outline.
  */
 @Composable
 fun DeskGlobeIcon(
     tint: Color = MimoreTheme.palette.primaryText,
-    accentTint: Color = MimoreTheme.palette.accent,
+    @Suppress("UNUSED_PARAMETER") accentTint: Color = MimoreTheme.palette.accent,
     size: Dp = 20.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -69,50 +72,41 @@ fun DeskGlobeIcon(
         val s = this.size.minDimension
         val cx = this.size.width * 0.5f
         val cy = this.size.height * 0.5f
-        val r = s * 0.39f
-        val strokeW = (s * 0.068f).coerceAtLeast(1.1.dp.toPx())
-        val stroke = Stroke(width = strokeW, cap = StrokeCap.Round)
+        val r = s * 0.44f
+        val minDotR = (s * 0.036f).coerceAtLeast(0.65.dp.toPx())
+        val maxDotR = (s * 0.068f).coerceAtLeast(1.15.dp.toPx())
 
-        // Outer meridian sphere outline
-        drawCircle(
-            color = tint.copy(alpha = 0.82f),
-            radius = r,
-            center = Offset(cx, cy),
-            style = stroke,
-        )
+        val tilt = 18.0 * PI / 180.0
+        val cosX = cos(tilt).toFloat()
+        val sinX = sin(tilt).toFloat()
 
-        // Tilted dotted latitude rings inside the mini globe
-        val rings = listOf(-0.42f, 0f, 0.42f)
-        val dotBaseR = (s * 0.044f).coerceAtLeast(0.85.dp.toPx())
-        rings.forEach { latNorm ->
-            val y = cy + latNorm * r
-            val ringHalfW = r * kotlin.math.sqrt((1f - latNorm * latNorm).coerceAtLeast(0.05f))
-            val dots = if (latNorm == 0f) 5 else 3
-            for (i in 0 until dots) {
-                val frac = if (dots == 1) 0f else (i.toFloat() / (dots - 1)) * 2f - 1f
-                val x = cx + frac * ringHalfW * 0.72f
-                val alpha = 0.45f + (1f - kotlin.math.abs(frac)) * 0.50f
+        // 5 curved parallels across a spherical dome
+        val latitudes = listOf(-56f to 4, -28f to 7, 0f to 8, 28f to 7, 56f to 4)
+        for ((latDeg, count) in latitudes) {
+            val lat = latDeg * PI / 180.0
+            val y0 = sin(lat).toFloat()
+            val cosLat = cos(lat).toFloat()
+            for (i in 0 until count) {
+                val lonDeg = if (count == 1) 0f else -76f + (152f * i / (count - 1))
+                val lon = lonDeg * PI / 180.0
+                val x = cosLat * sin(lon).toFloat()
+                val z0 = cosLat * cos(lon).toFloat()
+
+                val ry = y0 * cosX - z0 * sinX
+                val rz = y0 * sinX + z0 * cosX
+                if (rz <= 0.06f) continue
+
+                val depth = rz.coerceIn(0f, 1f)
+                val eased = sqrt(depth)
+                val dotR = minDotR + (maxDotR - minDotR) * eased
+                val alpha = (0.28f + 0.72f * depth) * (1f - abs(x) * 0.14f).coerceIn(0.65f, 1f)
+
                 drawCircle(
                     color = tint.copy(alpha = alpha),
-                    radius = dotBaseR * (0.78f + (1f - kotlin.math.abs(frac)) * 0.32f),
-                    center = Offset(x, y),
+                    radius = dotR,
+                    center = Offset(cx + x * r, cy - ry * r),
                 )
             }
         }
-
-        // Single warm live-research beacon dot at upper-right orbit
-        val angle = -0.68
-        val bx = cx + cos(angle).toFloat() * (r * 0.94f)
-        val by = cy + sin(angle).toFloat() * (r * 0.94f)
-        drawCircle(
-            color = accentTint.copy(alpha = 0.28f),
-            radius = dotBaseR * 2.15f,
-            center = Offset(bx, by),
-        )
-        drawCircle(
-            color = accentTint,
-            radius = dotBaseR * 1.18f,
-            center = Offset(bx, by),
-        )
     }
 }

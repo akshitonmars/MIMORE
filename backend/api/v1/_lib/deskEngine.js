@@ -187,13 +187,78 @@ function getFastDeskProviders(env = process.env) {
   return out;
 }
 
-async function callDeskJsonLlm({ systemPrompt, userPrompt, maxTokens = 650, temperature = 0.15, env = process.env, fetchImpl = fetch }) {
+const ALLOWED_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+]);
+
+export function sanitizeAttachedImages(rawImages) {
+  if (!Array.isArray(rawImages)) return [];
+  const out = [];
+  for (const item of rawImages) {
+    if (out.length >= 3) break;
+    const rawB64 = String(item?.data_base64 || item?.base64 || '').trim();
+    if (!rawB64) continue;
+    const cleanB64 = rawB64.includes(',') ? rawB64.slice(rawB64.indexOf(',') + 1).trim() : rawB64;
+    // Reject empty or oversized payloads (> ~2.5MB raw bytes) or non-base64 chars
+    if (cleanB64.length < 32 || cleanB64.length > 3_500_000) continue;
+    if (!/^[A-Za-z0-9+/=\s]+$/.test(cleanB64)) continue;
+    const rawMime = String(item?.mime_type || item?.mimeType || 'image/jpeg').trim().toLowerCase();
+    const mimeType = ALLOWED_IMAGE_MIMES.has(rawMime)
+      ? (rawMime === 'image/jpg' ? 'image/jpeg' : rawMime)
+      : 'image/jpeg';
+    out.push({
+      data_base64: cleanB64.replace(/\s+/g, ''),
+      mime_type: mimeType,
+      name: String(item?.name || `image_${out.length + 1}`).trim().slice(0, 80),
+    });
+  }
+  return out;
+}
+
+function buildGeminiUserParts(textPrompt, images = []) {
+  const parts = [];
+  for (const img of images) {
+    if (img?.data_base64 && img?.mime_type) {
+      parts.push({
+        inline_data: {
+          mime_type: img.mime_type,
+          data: img.data_base64,
+        },
+      });
+    }
+  }
+  parts.push({ text: textPrompt });
+  return parts;
+}
+
+async function callDeskJsonLlm({ systemPrompt, userPrompt, images = [], maxTokens = 650, temperature = 0.15, env = process.env, fetchImpl = fetch }) {
+  const safeImages = sanitizeAttachedImages(images);
   const providers = getFastDeskProviders(env);
-  if (providers.length === 0) {
-    throw new Error('No AI provider keys configured.');
+  // When images are attached, prioritize Gemini native multimodal vision first.
+  const ordered = safeImages.length > 0
+    ? [
+        ...providers.filter((p) => p.kind === 'gemini'),
+        ...(env.GEMINI_API_KEY
+          ? [{
+              id: 'gemini_vision_alt',
+              kind: 'gemini',
+              apiKey: String(env.GEMINI_API_KEY).trim(),
+              model: String(env.GEMINI_VISION_MODEL || 'gemini-3.8-flash').trim(),
+              timeoutMs: 14000,
+            }]
+          : []),
+      ]
+    : providers;
+  if (ordered.length === 0) {
+    throw new Error(safeImages.length > 0 ? 'Vision provider key not configured.' : 'No AI provider keys configured.');
   }
   const errors = [];
-  for (const p of providers) {
+  for (const p of ordered) {
     try {
       if (p.kind === 'openai') {
         const resp = await fetchImpl(p.url, {
@@ -229,10 +294,10 @@ async function callDeskJsonLlm({ systemPrompt, userPrompt, maxTokens = 650, temp
         const resp = await fetchImpl(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(p.timeoutMs),
+          signal: AbortSignal.timeout(safeImages.length > 0 ? Math.max(p.timeoutMs, 15000) : p.timeoutMs),
           body: JSON.stringify({
             system_instruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+            contents: [{ role: 'user', parts: buildGeminiUserParts(userPrompt, safeImages) }],
             generationConfig: {
               temperature,
               maxOutputTokens: maxTokens,
@@ -245,7 +310,7 @@ async function callDeskJsonLlm({ systemPrompt, userPrompt, maxTokens = 650, temp
           continue;
         }
         const data = await resp.json();
-        const text = data?.candidates?.[0]?.content?.parts?.find((part) => part?.text)?.text;
+        const text = data?.candidates?.[0]?.content?.parts?.find((part) => part?.text && !part?.thought)?.text;
         const parsed = parseFirstJsonObject(text);
         if (parsed) return { parsed, providerUsed: `${p.id} (${p.model})` };
         errors.push(`${p.id}: invalid JSON`);
@@ -257,11 +322,12 @@ async function callDeskJsonLlm({ systemPrompt, userPrompt, maxTokens = 650, temp
   throw new Error(`Desk AI failed: ${errors.join(' | ')}`);
 }
 
-async function callDeskSynthesisLlm({ systemPrompt, userPrompt, maxTokens = 2400, temperature = 0.25, env = process.env, fetchImpl = fetch }) {
+async function callDeskSynthesisLlm({ systemPrompt, userPrompt, images = [], maxTokens = 2400, temperature = 0.25, env = process.env, fetchImpl = fetch }) {
+  const safeImages = sanitizeAttachedImages(images);
   const groqKey = String(env.GROQ_API_KEY || '').trim();
   const geminiKey = String(env.GEMINI_API_KEY || '').trim();
   const providers = [];
-  // Prefer Gemini first for large multi-source synthesis (big context window, clean Markdown tables).
+  // Prefer Gemini first for large multi-source synthesis and native vision understanding.
   if (geminiKey) {
     providers.push({
       id: 'gemini_flash',
@@ -281,7 +347,7 @@ async function callDeskSynthesisLlm({ systemPrompt, userPrompt, maxTokens = 2400
       });
     }
   }
-  if (groqKey) {
+  if (groqKey && safeImages.length === 0) {
     providers.push({
       id: 'groq_120b',
       kind: 'openai',
@@ -306,7 +372,7 @@ async function callDeskSynthesisLlm({ systemPrompt, userPrompt, maxTokens = 2400
           signal: AbortSignal.timeout(p.timeoutMs),
           body: JSON.stringify({
             system_instruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ role: 'user', parts: [{ text: promptText }] }],
+            contents: [{ role: 'user', parts: buildGeminiUserParts(promptText, safeImages) }],
             generationConfig: {
               temperature,
               maxOutputTokens: maxTokens,
@@ -318,7 +384,7 @@ async function callDeskSynthesisLlm({ systemPrompt, userPrompt, maxTokens = 2400
           continue;
         }
         const data = await resp.json();
-        const text = data?.candidates?.[0]?.content?.parts?.map((part) => part?.text || '').join('').trim();
+        const text = data?.candidates?.[0]?.content?.parts?.filter((part) => !part?.thought).map((part) => part?.text || '').join('').trim();
         if (text) return { text, providerUsed: `${p.id} (${p.model})` };
         errors.push(`${p.id}: empty text`);
       } else {
@@ -1040,11 +1106,14 @@ export function extractExplicitUrlFromMessage(text) {
 }
 
 const DESK_ROUTER_PLAN_SYSTEM_PROMPT = `You are Desk's autonomous Research Planner inside Mimore.
-Given the user's conversation, latest message, and requested TASK_MODE ("quick" or "deep"), decide whether to answer directly from existing thread context ("chat") OR run autonomous live web research ("research").
+Given the user's conversation, latest message, any attached image(s), and requested TASK_MODE ("quick" or "deep"), decide whether to answer directly ("chat") OR run live web research ("research").
 
 CRITICAL RULES:
 - ALWAYS generate a crisp, polished 3–6 word "thread_title" (no quotes, no trailing period, e.g., "Small Local LLMs Late 2026" or "Chandigarh to Manali Budget Trip").
-- Use "mode": "chat" ONLY for pure chit-chat, simple math, writing/rewriting, or follow-ups already completely answered in CONVERSATION.
+- If one or more images are attached, INSPECT THEM CAREFULLY:
+  - If the user asks to describe, read text/OCR, explain, solve, review, or critique what's in the image alone, answer completely and accurately using "mode": "chat" and put your polished Markdown response in "reply_markdown".
+  - If the user asks for live prices, comparisons, specs, latest news, or shopping info about something visible in the image, identify the exact product/model/text from the image and use "mode": "research" with targeted search queries containing that exact name.
+- Use "mode": "chat" ONLY for pure chit-chat, image-only analysis, simple math, writing/rewriting, or follow-ups already completely answered in CONVERSATION.
 - Use "mode": "research" for ANY question involving live prices, specs, comparisons, trips/itineraries, buses/trains/flights, hotels/hostels, weather, news, reviews, budgets, schedules, or current facts.
 - NEVER ask the user for permission to search or browse!
 - When "mode": "research":
@@ -1075,13 +1144,14 @@ Return ONLY valid JSON:
   "followup_queries": ["targeted follow-up query 1", "targeted follow-up query 2"]
 }`;
 
-const DESK_SYNTHESIS_SYSTEM_PROMPT = `You are Desk, Mimore's flagship Deep Research analyst — write with the precision, clarity, and editorial polish of a frontier research report.
+const DESK_SYNTHESIS_SYSTEM_PROMPT = `You are Desk, Mimore's sharp, calm research assistant. Write in the crisp, clean editorial style of Claude, ChatGPT, or Gemini — effortless to scan, natural, and well-paced.
 
-REQUIRED STRUCTURE & PACING:
-1. **Direct Executive Verdict**: Open immediately with a crisp 1–2 sentence blockquote (> ...) delivering the core verdict/answer. Zero robotic openers like "Below is an exhaustive comparison...".
-2. **Comparison / Breakdown Table**: Whenever comparing options, specs, prices, budgets, schedules, or trade-offs, include a clean GitHub-Flavored Markdown table (| Option | ... | with | :--- | alignment row).
-3. **Scannable Deep-Dive Sections**: Use clear ## and ### headings, concise **bold-lead** bullet points, *italic* nuance, and ==highlight== sparingly on the 3–6 most important numbers, dates, prices, or winners (example: ==₹1,450== or ==Best Overall==).
-4. **Decisive Final Recommendation**: Close with a crisp blockquote (> ...) giving conditional guidance ("Choose X if..., choose Y if...").
+STYLE & FORMATTING RULES:
+- Start directly with 1–2 concise sentences of plain prose answering the user's core question (do NOT open or close with blockquotes ">" or robotic openers like "Below is an exhaustive comparison...").
+- Use clean ## and ### headings, concise **bold-lead** bullet points, and short paragraphs with breathing room.
+- Include a clean GitHub-Flavored Markdown table (| Option | ... | with | :--- | alignment row) whenever comparing options, prices, specs, schedules, or budgets.
+- Do NOT wrap conclusions or verdicts in ">" callout boxes or use "==highlight==" markers. Use normal **bold** sparingly for standout numbers or recommendations.
+- If images were attached, incorporate what you directly observe in the images accurately alongside your web findings.
 
 INLINE CITATIONS & SOURCES DISCIPLINE:
 - Cite factual claims inline using numbered brackets like [1], [2] matching the exact indices in NUMBERED_SOURCES below.
@@ -1426,6 +1496,7 @@ export async function runDeskChatStreamLoop({
   messages = [],
   existingTabs = [],
   seedUrl = '',
+  images = [],
   taskMode = 'quick',
   isContinuation = false,
   emit,
@@ -1445,6 +1516,7 @@ export async function runDeskChatStreamLoop({
   wave3SteelLimit,
   nowFn = () => Date.now(),
 } = {}) {
+  const safeImages = sanitizeAttachedImages(images);
   const cfg = getResearchModeConfig(taskMode);
   const effectiveBudgetMs = Number.isFinite(budgetMs) ? budgetMs : cfg.budgetMs;
   const effWave1Http = Number.isFinite(wave1HttpLimit) ? wave1HttpLimit : cfg.wave1HttpLimit;
@@ -1719,18 +1791,21 @@ export async function runDeskChatStreamLoop({
     return;
   }
 
-  // Stage 0 — Mode Router & Stage 1 — Query Decomposition
+  // Stage 0 — Mode Router & Stage 1 — Query Decomposition (with native vision when images attached!)
   emitStep(
-    cfg.mode === 'deep'
-      ? 'Deep Research · planning strategy…'
-      : 'Planning research strategy…',
+    safeImages.length > 0
+      ? `Analyzing ${safeImages.length === 1 ? 'image' : `${safeImages.length} images`}…`
+      : cfg.mode === 'deep'
+        ? 'Deep Research · planning strategy…'
+        : 'Planning research strategy…',
   );
   let plan = null;
   try {
     const routerRes = await callLlm({
       systemPrompt: DESK_ROUTER_PLAN_SYSTEM_PROMPT,
-      userPrompt: `TASK_MODE: ${cfg.mode}\nCONVERSATION:\n${conversationText}${seedUrl ? `\nSEED_URL: ${seedUrl}` : ''}`,
-      maxTokens: 900,
+      userPrompt: `TASK_MODE: ${cfg.mode}\nATTACHED_IMAGES: ${safeImages.length}\nCONVERSATION:\n${conversationText}${seedUrl ? `\nSEED_URL: ${seedUrl}` : ''}`,
+      images: safeImages,
+      maxTokens: safeImages.length > 0 ? 1500 : 900,
       temperature: 0.15,
     });
     plan = routerRes?.parsed || null;
@@ -1969,6 +2044,7 @@ export async function runDeskChatStreamLoop({
     const synthRes = await callSynthesis({
       systemPrompt: DESK_SYNTHESIS_SYSTEM_PROMPT,
       userPrompt: synthPrompt,
+      images: safeImages,
       maxTokens: cfg.synthMaxTokens,
       temperature: 0.25,
     });
@@ -2018,6 +2094,7 @@ export async function handleDeskChatStream(req, res) {
   const isContinuation = Boolean(body.is_continuation ?? body.isContinuation);
   const taskMode = normalizeTaskMode(body.task_mode || body.taskMode);
   const seedUrl = String(body.seedUrl || body.seed_url || '').trim().slice(0, 1000);
+  const attachedImages = sanitizeAttachedImages(body.images);
   const existingTabs = Array.isArray(body.existingTabs || body.tabs) ? (body.existingTabs || body.tabs).slice(-24) : [];
   const tz = normalizeTimezone(req.headers['x-mimore-timezone'] || body.timezone);
   const lastUserMsg = [...messages].reverse().find((m) => String(m?.role || '').toLowerCase() === 'user')?.content || '';
@@ -2079,6 +2156,7 @@ export async function handleDeskChatStream(req, res) {
       messages,
       existingTabs,
       seedUrl,
+      images: attachedImages,
       taskMode,
       isContinuation: groupedContinuation,
       emit,

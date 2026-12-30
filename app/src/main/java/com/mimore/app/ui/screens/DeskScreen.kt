@@ -10,6 +10,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -20,10 +22,12 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -74,6 +78,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -100,11 +105,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.mimore.app.data.db.DeskMessageEntity
+import com.mimore.app.desk.DeskAttachedImageWire
 import com.mimore.app.desk.DeskLiveFrame
 import com.mimore.app.desk.DeskSourceLink
 import com.mimore.app.desk.DeskStepRecord
@@ -125,7 +133,6 @@ import com.mimore.app.ui.components.DeskRichMarkdown
 import com.mimore.app.ui.components.DeskShareIcon
 import com.mimore.app.ui.components.DeskSourcesSheet
 import com.mimore.app.ui.components.DeskSpeakerIcon
-import com.mimore.app.ui.components.DeskTaskModeSheet
 import com.mimore.app.ui.components.DeskVisitedPagesSheet
 import com.mimore.app.ui.components.DottedGlobeCanvas
 import com.mimore.app.ui.components.MicOutlineIcon
@@ -151,6 +158,7 @@ private data class DeskAttachedImage(
     val name: String,
     val isLoading: Boolean = true,
     val bitmap: Bitmap? = null,
+    val uploadBase64: String? = null,
 )
 
 private val DESK_STARTERS = listOf(
@@ -180,11 +188,12 @@ fun DeskScreen(
     decodeSteps: (String) -> List<DeskStepRecord>,
     decodeSources: (String) -> List<DeskSourceLink>,
     decodeFollowUps: (String) -> List<String> = { emptyList() },
+    decodeAttachedImages: (String) -> List<DeskAttachedImageWire> = { emptyList() },
     onBack: () -> Unit,
     onNewChat: () -> Unit,
-    onSendPrompt: (String, String?) -> Unit,
+    onSendPrompt: (String, String?, List<DeskAttachedImageWire>) -> Unit,
     onRegenerateMessage: (Long, DeskTaskMode?) -> Unit = { _, _ -> },
-    onEditAndResend: (Long, String) -> Unit = { _, _ -> },
+    onEditAndResend: (Long, String, List<DeskAttachedImageWire>) -> Unit = { _, _, _ -> },
     onStopTurn: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onOpenVoiceAssist: () -> Unit,
@@ -204,7 +213,7 @@ fun DeskScreen(
     var nextImageId by remember { mutableLongStateOf(1L) }
 
     var showTabsSheet by remember { mutableStateOf(false) }
-    var showModeSheet by remember { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
     var activeSourcesSheet by remember { mutableStateOf<List<DeskSourceLink>?>(null) }
     var fullscreenFrame by remember { mutableStateOf<DeskLiveFrame?>(null) }
 
@@ -261,7 +270,7 @@ fun DeskScreen(
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->
-        if (uri != null) {
+        if (uri != null && attachedImages.size < 3) {
             val id = nextImageId++
             val name = resolveDisplayName(context, uri) ?: "Image"
             attachedImages = attachedImages + DeskAttachedImage(
@@ -270,17 +279,31 @@ fun DeskScreen(
                 name = name,
                 isLoading = true,
                 bitmap = null,
+                uploadBase64 = null,
             )
             scope.launch {
-                val bmp = withContext(Dispatchers.IO) { decodeUriThumbnail(context, uri, maxDim = 320) }
+                val decoded = withContext(Dispatchers.IO) {
+                    val previewBmp = decodeUriThumbnail(context, uri, maxDim = 320)
+                    val uploadB64 = encodeUriJpegBase64(context, uri, maxDim = 1024, quality = 76)
+                    previewBmp to uploadB64
+                }
                 attachedImages = attachedImages.map { item ->
-                    if (item.id == id) item.copy(isLoading = false, bitmap = bmp) else item
+                    if (item.id == id) {
+                        item.copy(
+                            isLoading = false,
+                            bitmap = decoded.first,
+                            uploadBase64 = decoded.second,
+                        )
+                    } else {
+                        item
+                    }
                 }
             }
         }
     }
 
-    val isExpanded = isComposerFocused || input.isNotBlank() || attachedImages.isNotEmpty()
+    val isExpanded = isComposerFocused || input.isNotBlank() || attachedImages.isNotEmpty() || showModeMenu
+    val anyImageLoading = attachedImages.any { it.isLoading }
 
     val showScrollToBottom by remember {
         derivedStateOf { messages.isNotEmpty() && listState.canScrollForward }
@@ -296,36 +319,32 @@ fun DeskScreen(
     }
 
     fun submitPrompt(rawText: String, seedUrl: String? = null) {
+        if (anyImageLoading) return
         val cleaned = rawText.trim()
-        if (cleaned.isEmpty() && seedUrl.isNullOrBlank() && attachedImages.isEmpty()) return
+        val wireImages = attachedImages.mapNotNull { img ->
+            val b64 = img.uploadBase64?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            DeskAttachedImageWire(name = img.name, mimeType = "image/jpeg", dataBase64 = b64)
+        }
+        if (cleaned.isEmpty() && seedUrl.isNullOrBlank() && wireImages.isEmpty()) return
         val editId = editingMessageId
         editingMessageId = null
-        val imageSuffix = if (attachedImages.isNotEmpty()) {
-            "\n" + attachedImages.joinToString("\n") { "[Attached: ${it.name}]" }
-        } else ""
-        val displayText = (cleaned.ifBlank {
-            if (attachedImages.isNotEmpty()) "Analyze attached image"
+        val displayText = cleaned.ifBlank {
+            if (wireImages.isNotEmpty()) "What is in this image?"
             else "Open and summarize ${DeskUrlHelper.extractDomain(seedUrl.orEmpty())}"
-        }) + imageSuffix
+        }
         attachedImages = emptyList()
+        showModeMenu = false
         input = ""
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
         if (editId != null) {
-            onEditAndResend(editId, displayText)
+            onEditAndResend(editId, displayText, wireImages)
         } else {
-            onSendPrompt(displayText, seedUrl)
+            onSendPrompt(displayText, seedUrl, wireImages)
         }
     }
 
     // Sheets & dialogs
-    if (showModeSheet) {
-        DeskTaskModeSheet(
-            selectedMode = selectedTaskMode,
-            onSelect = onSelectTaskMode,
-            onDismiss = { showModeSheet = false },
-        )
-    }
     if (showTabsSheet) {
         DeskVisitedPagesSheet(
             visitedTabs = visitedTabs,
@@ -371,11 +390,11 @@ fun DeskScreen(
                     DottedGlobeCanvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(440.dp)
+                            .height(490.dp)
                             .align(Alignment.TopCenter)
-                            .offset(y = 56.dp),
+                            .offset(y = 32.dp),
                         backgroundFadeColor = p.background,
-                        radiusFraction = 0.44f,
+                        radiusFraction = 0.50f,
                         centerYFraction = 0.48f,
                     )
 
@@ -398,11 +417,23 @@ fun DeskScreen(
                             color = p.primaryText,
                             textAlign = TextAlign.Center,
                         )
-                        // Hide extra starter pills smoothly the first time input becomes active
+                        // Smooth vertical collapse/expand + fade so headline glides cleanly with zero pop
                         AnimatedVisibility(
                             visible = !isExpanded,
-                            enter = fadeIn(tween(200)),
-                            exit = fadeOut(tween(150)),
+                            enter = fadeIn(tween(260)) + expandVertically(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = 320f,
+                                ),
+                                expandFrom = Alignment.Bottom,
+                            ),
+                            exit = fadeOut(tween(150)) + shrinkVertically(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = 360f,
+                                ),
+                                shrinkTowards = Alignment.Bottom,
+                            ),
                         ) {
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
@@ -455,6 +486,8 @@ fun DeskScreen(
                         if (msg.role == "user") {
                             DeskUserBubble(
                                 message = msg,
+                                attachedImages = remember(msg.attachedImagesJson) { decodeAttachedImages(msg.attachedImagesJson) },
+                                onExpandImage = { fr -> fullscreenFrame = fr },
                                 onCopy = { copyPlainText(context, "Desk Prompt", msg.content) },
                                 onEdit = {
                                     editingMessageId = msg.id
@@ -674,7 +707,7 @@ fun DeskScreen(
             label = "desk_composer_morph",
         )
 
-        val canSubmit = isTurnRunning || input.isNotBlank() || attachedImages.isNotEmpty()
+        val canSubmit = isTurnRunning || (!anyImageLoading && (input.isNotBlank() || attachedImages.isNotEmpty()))
         val sendBg by animateColorAsState(
             targetValue = when {
                 isTurnRunning -> p.danger
@@ -961,47 +994,123 @@ fun DeskScreen(
                             MimoreCloseIcon(tint = p.mutedText, size = 13.dp)
                         }
 
-                        // Slot 4: Mode selector pill matching exact 36dp height & 18dp corner radius of +/mic/send buttons; no icon/emoji on Quick!
-                        Surface(
-                            color = if (selectedTaskMode == DeskTaskMode.DEEP) p.accentSubtle else p.secondaryBackground,
-                            shape = CircleShape,
-                            border = BorderStroke(
-                                0.65.dp,
-                                if (selectedTaskMode == DeskTaskMode.DEEP) p.accent.copy(alpha = 0.42f) else p.hairline,
-                            ),
-                            modifier = Modifier
-                                .height(36.dp)
-                                .graphicsLayer {
-                                    alpha = expandProgress
-                                    val s = 0.90f + 0.10f * expandProgress
-                                    scaleX = s
-                                    scaleY = s
-                                }
-                                .springyPressScale(modeInteraction, pressedScale = 0.92f)
-                                .clickable(
-                                    interactionSource = modeInteraction,
-                                    indication = null,
-                                    enabled = isExpanded,
-                                    onClick = { showModeSheet = true },
+                        // Slot 4: Mode selector dropdown anchored cleanly above the pill — works even while keyboard is open!
+                        Box {
+                            Surface(
+                                color = if (selectedTaskMode == DeskTaskMode.DEEP) p.accentSubtle else p.secondaryBackground,
+                                shape = CircleShape,
+                                border = BorderStroke(
+                                    0.65.dp,
+                                    if (selectedTaskMode == DeskTaskMode.DEEP) p.accent.copy(alpha = 0.42f) else p.hairline,
                                 ),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                if (selectedTaskMode == DeskTaskMode.DEEP) {
-                                    DeskGlobeIcon(tint = p.primaryText, accentTint = p.accent, size = 13.dp)
-                                }
-                                Text(
-                                    text = selectedTaskMode.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 12.5.sp,
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .graphicsLayer {
+                                        alpha = expandProgress
+                                        val s = 0.90f + 0.10f * expandProgress
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                                    .springyPressScale(modeInteraction, pressedScale = 0.92f)
+                                    .clickable(
+                                        interactionSource = modeInteraction,
+                                        indication = null,
+                                        enabled = isExpanded,
+                                        onClick = { showModeMenu = !showModeMenu },
                                     ),
-                                    color = if (selectedTaskMode == DeskTaskMode.DEEP) p.accent else p.primaryText,
-                                )
-                                DeskChevronDownIcon(tint = p.mutedText, size = 10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    if (selectedTaskMode == DeskTaskMode.DEEP) {
+                                        DeskGlobeIcon(tint = p.accent, size = 13.dp)
+                                    }
+                                    Text(
+                                        text = selectedTaskMode.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.5.sp,
+                                        ),
+                                        color = if (selectedTaskMode == DeskTaskMode.DEEP) p.accent else p.primaryText,
+                                    )
+                                    DeskChevronDownIcon(tint = p.mutedText, flipped = showModeMenu, size = 10.dp)
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showModeMenu,
+                                onDismissRequest = { showModeMenu = false },
+                                offset = DpOffset(0.dp, (-8).dp),
+                                properties = PopupProperties(
+                                    focusable = false,
+                                    dismissOnBackPress = true,
+                                    dismissOnClickOutside = true,
+                                ),
+                                shape = RoundedCornerShape(18.dp),
+                                containerColor = p.elevatedSurface,
+                                border = BorderStroke(0.8.dp, p.hairline),
+                                shadowElevation = 0.dp,
+                                tonalElevation = 0.dp,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .width(236.dp)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    DeskTaskMode.entries.forEach { mode ->
+                                        val isSel = mode == selectedTaskMode
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(
+                                                    if (isSel) p.accentSubtle.copy(alpha = 0.45f)
+                                                    else Color.Transparent,
+                                                )
+                                                .clickable {
+                                                    onSelectTaskMode(mode)
+                                                    showModeMenu = false
+                                                }
+                                                .padding(horizontal = 11.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = mode.label,
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = p.primaryText,
+                                                    )
+                                                    Text(
+                                                        text = mode.etaLabel,
+                                                        fontSize = 11.sp,
+                                                        color = p.mutedText,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = if (mode == DeskTaskMode.QUICK) "Fast sweep · 10–15 sources"
+                                                    else "Multi-wave · 40–80+ pages",
+                                                    fontSize = 11.5.sp,
+                                                    color = p.secondaryText,
+                                                )
+                                            }
+                                            if (isSel) {
+                                                DeskCheckIcon(tint = p.accent, size = 14.dp)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     },
@@ -1079,6 +1188,8 @@ fun DeskScreen(
 @Composable
 private fun DeskUserBubble(
     message: DeskMessageEntity,
+    attachedImages: List<DeskAttachedImageWire>,
+    onExpandImage: (DeskLiveFrame) -> Unit,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
 ) {
@@ -1101,7 +1212,7 @@ private fun DeskUserBubble(
     }
 
     val progress = enterAnim.value
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
@@ -1111,8 +1222,55 @@ private fun DeskUserBubble(
                 scaleY = s
                 translationY = (1f - progress) * 28f
             },
-        horizontalArrangement = Arrangement.End,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        // Real rounded image previews above the text bubble (never plain filename strings!)
+        if (attachedImages.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .padding(start = 44.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                attachedImages.forEach { img ->
+                    val bmp by produceState<Bitmap?>(initialValue = null, key1 = img.dataBase64) {
+                        value = withContext(Dispatchers.Default) {
+                            runCatching {
+                                val bytes = Base64.decode(img.dataBase64.substringAfter(',', img.dataBase64), Base64.DEFAULT)
+                                if (bytes.isEmpty()) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            }.getOrNull()
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(if (attachedImages.size == 1) 156.dp else 112.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(p.surface)
+                            .border(0.7.dp, p.hairline, RoundedCornerShape(16.dp))
+                            .clickable(enabled = img.dataBase64.isNotBlank()) {
+                                onExpandImage(
+                                    DeskLiveFrame(
+                                        url = "",
+                                        title = img.name,
+                                        screenshotBase64 = img.dataBase64,
+                                    ),
+                                )
+                            },
+                    ) {
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp!!.asImageBitmap(),
+                                contentDescription = img.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         Box {
             Surface(
                 color = p.elevatedSurface,
@@ -1538,4 +1696,22 @@ private fun decodeUriThumbnail(context: Context, uri: Uri, maxDim: Int = 320): B
     }
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+}.getOrNull()
+
+private fun encodeUriJpegBase64(context: Context, uri: Uri, maxDim: Int = 1024, quality: Int = 76): String? = runCatching {
+    val bmp = decodeUriThumbnail(context, uri, maxDim = maxDim) ?: return@runCatching null
+    val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
+        val ratio = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height)
+        val w = (bmp.width * ratio).toInt().coerceAtLeast(1)
+        val h = (bmp.height * ratio).toInt().coerceAtLeast(1)
+        Bitmap.createScaledBitmap(bmp, w, h, true).also {
+            if (it !== bmp) bmp.recycle()
+        }
+    } else {
+        bmp
+    }
+    val out = ByteArrayOutputStream()
+    scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+    scaled.recycle()
+    Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
 }.getOrNull()

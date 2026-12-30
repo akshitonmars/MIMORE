@@ -128,9 +128,10 @@ class DeskChatEngine @Inject constructor(
         rawPrompt: String,
         seedUrl: String? = null,
         overrideMode: DeskTaskMode? = null,
+        images: List<DeskAttachedImageWire> = emptyList(),
     ) {
         val text = rawPrompt.trim()
-        if (text.isEmpty() && seedUrl.isNullOrBlank()) return
+        if (text.isEmpty() && seedUrl.isNullOrBlank() && images.isEmpty()) return
         val uid = sessionManager.currentUid ?: return
         val chosenMode = overrideMode ?: _taskMode.value
         val existingId = _activeThreadId.value
@@ -139,6 +140,7 @@ class DeskChatEngine @Inject constructor(
             uid = uid,
             text = text,
             seedUrl = seedUrl,
+            images = images,
             mode = chosenMode,
             existingThreadId = existingId,
             isContinuation = isContinuation,
@@ -154,6 +156,7 @@ class DeskChatEngine @Inject constructor(
             val idx = msgs.indexOfFirst { it.id == messageId }
             if (idx < 0) return@launch
             val userMsg = msgs.subList(0, idx).lastOrNull { it.role == "user" } ?: return@launch
+            val savedImages = deskRepository.decodeAttachedImages(userMsg.attachedImagesJson)
             val mode = forceMode ?: _taskMode.value
             stopActiveTurn()
             deskRepository.deleteMessagesFrom(uid, threadId, messageId)
@@ -161,6 +164,7 @@ class DeskChatEngine @Inject constructor(
                 uid = uid,
                 text = userMsg.content,
                 seedUrl = null,
+                images = savedImages,
                 mode = mode,
                 existingThreadId = threadId,
                 isContinuation = true,
@@ -169,9 +173,13 @@ class DeskChatEngine @Inject constructor(
         }
     }
 
-    fun editAndResendUserMessage(messageId: Long, newPrompt: String) {
+    fun editAndResendUserMessage(
+        messageId: Long,
+        newPrompt: String,
+        images: List<DeskAttachedImageWire> = emptyList(),
+    ) {
         val cleaned = newPrompt.trim()
-        if (cleaned.isEmpty()) return
+        if (cleaned.isEmpty() && images.isEmpty()) return
         val uid = sessionManager.currentUid ?: return
         val threadId = _activeThreadId.value ?: return
         scope.launch {
@@ -181,6 +189,7 @@ class DeskChatEngine @Inject constructor(
                 uid = uid,
                 text = cleaned,
                 seedUrl = null,
+                images = images,
                 mode = _taskMode.value,
                 existingThreadId = threadId,
                 isContinuation = true,
@@ -193,6 +202,7 @@ class DeskChatEngine @Inject constructor(
         uid: String,
         text: String,
         seedUrl: String?,
+        images: List<DeskAttachedImageWire>,
         mode: DeskTaskMode,
         existingThreadId: Long?,
         isContinuation: Boolean,
@@ -239,13 +249,22 @@ class DeskChatEngine @Inject constructor(
                 val resolvedThreadId: Long = threadId
 
                 if (!skipUserInsert) {
+                    // Store compact JPEG thumbnails (<= ~50KB each) so sent bubbles always display real image previews safely
+                    val persistedImages = images.take(3).mapNotNull { img ->
+                        val compact = encodeCompactThumbnail(img.dataBase64, targetWidth = 420, maxBytes = 52_000)
+                        if (compact != null) img.copy(dataBase64 = compact, mimeType = "image/jpeg") else null
+                    }
                     deskRepository.insertMessage(
                         DeskMessageEntity(
                             ownerUid = uid,
                             threadId = resolvedThreadId,
                             role = "user",
-                            content = text.ifBlank { "Open ${seedUrl.orEmpty()}" },
+                            content = text.ifBlank {
+                                if (images.isNotEmpty()) "What is in this image?"
+                                else "Open ${seedUrl.orEmpty()}"
+                            },
                             taskMode = mode.wire,
+                            attachedImagesJson = deskRepository.encodeAttachedImages(persistedImages),
                         ),
                     )
                 }
@@ -257,7 +276,9 @@ class DeskChatEngine @Inject constructor(
                         role = "assistant",
                         content = "",
                         isRunning = true,
-                        statusLine = if (mode == DeskTaskMode.DEEP) {
+                        statusLine = if (images.isNotEmpty()) {
+                            "Analyzing image…"
+                        } else if (mode == DeskTaskMode.DEEP) {
                             "Deep Research · planning strategy…"
                         } else {
                             "Planning research strategy…"
@@ -278,6 +299,7 @@ class DeskChatEngine @Inject constructor(
                     messages = dbMsgs,
                     existingTabs = latestTabs,
                     seedUrl = seedUrl?.takeIf { it.startsWith("http", ignoreCase = true) },
+                    images = images,
                     taskMode = mode,
                     isContinuation = isContinuation,
                     onCallCreated = { call -> activeCall = call },

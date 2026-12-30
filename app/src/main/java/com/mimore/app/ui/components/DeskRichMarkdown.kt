@@ -55,10 +55,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.desk.DeskSourceLink
+import com.mimore.app.ui.theme.FigtreeFontFamily
 import com.mimore.app.ui.theme.IbmPlexMonoFontFamily
 import com.mimore.app.ui.theme.MimorePalette
 import com.mimore.app.ui.theme.MimoreTheme
-import com.mimore.app.ui.theme.NewsreaderFontFamily
 import kotlinx.coroutines.delay
 
 sealed interface MarkdownBlock {
@@ -73,12 +73,11 @@ sealed interface MarkdownBlock {
 }
 
 /**
- * Stable, zero-jank native Compose editorial Markdown renderer for Mimore Desk:
- * - No animateContentSize inside LazyColumn items (eliminates scroll jumps & jitter)
+ * Clean, Claude / ChatGPT / Google-style native Compose Markdown renderer in authentic Mimore Figtree font:
+ * - No orange boxes around blockquotes or loud orange highlight slabs
  * - Full recursive inline parser (**bold**, *italic*, __underline__/<u>, ==highlight==,
  *   `code`, clickable [label](url), and centered [1] citation pill badges)
- * - Bordered horizontally-scrollable GFM tables with cleaned column-width estimation
- * - Warm-accent callout cards (>), hairline dividers, and fenced code cards with Copy
+ * - Clean horizontally-scrollable GFM tables, hairline dividers, and fenced code cards with Copy
  */
 @Composable
 fun DeskRichMarkdown(
@@ -92,29 +91,29 @@ fun DeskRichMarkdown(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         blocks.forEachIndexed { idx, block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
                     val isDisplay = block.level <= 2
-                    if (idx > 0) Spacer(Modifier.height(if (isDisplay) 9.dp else 4.dp))
-                    val style = if (isDisplay) {
-                        MaterialTheme.typography.titleLarge.copy(
-                            fontFamily = NewsreaderFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = if (block.level == 1) 22.sp else 20.sp,
-                            lineHeight = if (block.level == 1) 28.sp else 26.sp,
-                            letterSpacing = (-0.3).sp,
-                        )
-                    } else {
-                        MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = if (block.level == 3) 16.5.sp else 15.5.sp,
-                            lineHeight = 22.sp,
-                            letterSpacing = (-0.15).sp,
-                        )
-                    }
+                    if (idx > 0) Spacer(Modifier.height(if (isDisplay) 8.dp else 4.dp))
+                    val style = TextStyle(
+                        fontFamily = FigtreeFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = when (block.level) {
+                            1 -> 20.sp
+                            2 -> 18.sp
+                            3 -> 16.sp
+                            else -> 15.sp
+                        },
+                        lineHeight = when (block.level) {
+                            1 -> 26.sp
+                            2 -> 24.sp
+                            else -> 22.sp
+                        },
+                        letterSpacing = (-0.25).sp,
+                    )
                     RichInlineText(
                         raw = block.text,
                         palette = p,
@@ -130,9 +129,11 @@ fun DeskRichMarkdown(
                         raw = block.text,
                         palette = p,
                         sources = sources,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        textStyle = TextStyle(
+                            fontFamily = FigtreeFontFamily,
+                            fontWeight = FontWeight.Normal,
                             fontSize = 15.sp,
-                            lineHeight = 23.sp,
+                            lineHeight = 23.5.sp,
                         ),
                         textColor = p.primaryText,
                         onOpenUrl = onOpenUrl,
@@ -144,24 +145,26 @@ fun DeskRichMarkdown(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = (block.indentLevel * 14).dp),
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
                         Box(
                             modifier = Modifier
-                                .padding(top = 9.dp)
-                                .width(5.dp)
-                                .height(5.dp)
+                                .padding(top = 9.5.dp)
+                                .width(4.5.dp)
+                                .height(4.5.dp)
                                 .clip(CircleShape)
-                                .background(if (block.indentLevel == 0) p.accent else p.mutedText),
+                                .background(if (block.indentLevel == 0) p.secondaryText else p.mutedText),
                         )
                         RichInlineText(
                             raw = block.text,
                             palette = p,
                             sources = sources,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 14.8.sp,
-                                lineHeight = 22.sp,
+                            textStyle = TextStyle(
+                                fontFamily = FigtreeFontFamily,
+                                fontWeight = FontWeight.Normal,
+                                fontSize = 15.sp,
+                                lineHeight = 23.sp,
                             ),
                             textColor = p.primaryText,
                             onOpenUrl = onOpenUrl,
@@ -178,21 +181,24 @@ fun DeskRichMarkdown(
                     ) {
                         Text(
                             text = "${block.index}.",
-                            style = MaterialTheme.typography.labelMedium.copy(
+                            style = TextStyle(
+                                fontFamily = FigtreeFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.5.sp,
-                                lineHeight = 22.sp,
+                                fontSize = 14.5.sp,
+                                lineHeight = 23.sp,
                             ),
-                            color = p.accent,
+                            color = p.secondaryText,
                             modifier = Modifier.width(22.dp),
                         )
                         RichInlineText(
                             raw = block.text,
                             palette = p,
                             sources = sources,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 14.8.sp,
-                                lineHeight = 22.sp,
+                            textStyle = TextStyle(
+                                fontFamily = FigtreeFontFamily,
+                                fontWeight = FontWeight.Normal,
+                                fontSize = 15.sp,
+                                lineHeight = 23.sp,
                             ),
                             textColor = p.primaryText,
                             onOpenUrl = onOpenUrl,
@@ -201,35 +207,37 @@ fun DeskRichMarkdown(
                     }
                 }
 
+                // Clean unboxed editorial blockquote like Claude / ChatGPT / Gemini (NO orange card!)
                 is MarkdownBlock.Callout -> {
-                    Surface(
-                        color = p.accentSubtle.copy(alpha = if (p.isDark) 0.55f else 0.72f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(0.6.dp, p.accent.copy(alpha = 0.22f)),
-                        modifier = Modifier.fillMaxWidth(),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .padding(vertical = 2.dp),
                     ) {
-                        Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .fillMaxHeight()
-                                    .background(p.accent),
-                            )
-                            RichInlineText(
-                                raw = block.text,
-                                palette = p,
-                                sources = sources,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 14.8.sp,
-                                    lineHeight = 22.sp,
-                                ),
-                                textColor = p.primaryText,
-                                onOpenUrl = onOpenUrl,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 13.dp, vertical = 11.dp),
-                            )
-                        }
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(p.mutedText.copy(alpha = 0.45f)),
+                        )
+                        RichInlineText(
+                            raw = block.text,
+                            palette = p,
+                            sources = sources,
+                            textStyle = TextStyle(
+                                fontFamily = FigtreeFontFamily,
+                                fontWeight = FontWeight.Normal,
+                                fontSize = 15.sp,
+                                lineHeight = 23.sp,
+                            ),
+                            textColor = p.secondaryText,
+                            onOpenUrl = onOpenUrl,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 13.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        )
                     }
                 }
 
@@ -478,8 +486,6 @@ private fun buildRichAnnotated(
     onOpenUrl: (String) -> Unit,
 ): Pair<AnnotatedString, Map<String, InlineTextContent>> {
     val inlineMap = mutableMapOf<String, InlineTextContent>()
-    val highlightBg = palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.16f)
-    val highlightFg = if (palette.isDark) Color(0xFFFFD8C2) else palette.primaryText
     val codeBg = palette.secondaryBackground
 
     val text = buildAnnotatedString {
@@ -514,7 +520,7 @@ private fun buildRichAnnotated(
                         }
                     }
 
-                    // ==highlight== (recursively parses nested bold/citations cleanly)
+                    // ==highlight== (subtle bold emphasis — no loud orange slab)
                     str.startsWith("==", i) -> {
                         val end = str.indexOf("==", i + 2)
                         if (end > i + 2) {
@@ -523,8 +529,7 @@ private fun buildRichAnnotated(
                             appendRange(inner, offsetBase + i + 2, depth + 1)
                             addStyle(
                                 SpanStyle(
-                                    background = highlightBg,
-                                    color = highlightFg,
+                                    color = palette.primaryText,
                                     fontWeight = FontWeight.SemiBold,
                                 ),
                                 s,
@@ -678,6 +683,7 @@ private fun buildRichAnnotated(
                                         Text(
                                             text = num.toString(),
                                             style = TextStyle(
+                                                fontFamily = FigtreeFontFamily,
                                                 fontSize = 10.sp,
                                                 lineHeight = 10.sp,
                                                 fontWeight = FontWeight.SemiBold,

@@ -16,6 +16,7 @@ import {
   rankCandidateUrls,
   resolveDeskChargeKey,
   runDeskChatStreamLoop,
+  sanitizeAttachedImages,
   sanitizeThreadTitle,
   stripTrailingSourcesSection,
 } from '../api/v1/_lib/deskEngine.js';
@@ -755,6 +756,40 @@ test('quick vs deep config, thread_title, follow_ups stripping, and continuation
   const done = events[events.length - 1].data;
   assert.equal(done.task_mode, 'quick');
   assert.equal(done.thread_title, 'Moto Edge 60 India Price');
+});
+
+test('sanitizeAttachedImages filters invalid entries and forwards images to planner & synthesis', async () => {
+  const valid = 'a'.repeat(64);
+  const out = sanitizeAttachedImages([
+    { data_base64: `data:image/png;base64,${valid}`, mime_type: 'image/png', name: 'shot.png' },
+    { data_base64: 'short', mime_type: 'image/png' },
+    { data_base64: `${valid}!@#`, mime_type: 'image/jpeg' },
+    { data_base64: valid, mime_type: 'image/jpg', name: 'photo.jpg' },
+  ]);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].mime_type, 'image/png');
+  assert.equal(out[0].data_base64, valid);
+  assert.equal(out[1].mime_type, 'image/jpeg');
+
+  let plannerGotImages = 0;
+  const events = [];
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'What is in this screenshot?' }],
+    images: [{ data_base64: valid, mime_type: 'image/jpeg', name: 'shot.jpg' }],
+    emit: (type, data) => events.push({ type, data }),
+    callLlm: async ({ images }) => {
+      plannerGotImages = images?.length || 0;
+      return {
+        parsed: {
+          thread_title: 'Screenshot Summary',
+          mode: 'chat',
+          reply_markdown: 'This screenshot shows a settings screen.',
+        },
+      };
+    },
+  });
+  assert.equal(plannerGotImages, 1);
+  assert.equal(events[events.length - 1].data.reply_markdown, 'This screenshot shows a settings screen.');
 });
 
 test('buildStreamPromptContext budgets latest page more generously and normalizeDeskStreamDecision enforces forceChat', () => {

@@ -59,6 +59,7 @@ class DeskApiClient @Inject constructor(
         messages: List<DeskChatMessageWire>,
         existingTabs: List<DeskVisitedTab> = emptyList(),
         seedUrl: String? = null,
+        images: List<DeskAttachedImageWire> = emptyList(),
         taskMode: DeskTaskMode = DeskTaskMode.QUICK,
         isContinuation: Boolean = false,
         onCallCreated: (Call) -> Unit = {},
@@ -75,6 +76,20 @@ class DeskApiClient @Inject constructor(
             put("is_continuation", isContinuation)
             put("timezone", tz)
             if (!seedUrl.isNullOrBlank()) put("seedUrl", seedUrl)
+            if (images.isNotEmpty()) {
+                put(
+                    "images",
+                    JsonArray(
+                        images.take(3).map { img ->
+                            buildJsonObject {
+                                put("name", img.name)
+                                put("mime_type", img.mimeType)
+                                put("data_base64", img.dataBase64)
+                            }
+                        },
+                    ),
+                )
+            }
             put(
                 "messages",
                 JsonArray(

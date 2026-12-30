@@ -144,6 +144,13 @@ data class DeskWatchSuggestion(
     @SerialName("interval_minutes") val intervalMinutes: Int = 60,
 )
 
+@Serializable
+data class DeskAttachedImageWire(
+    val name: String = "",
+    @SerialName("mime_type") val mimeType: String = "image/jpeg",
+    @SerialName("data_base64") val dataBase64: String = "",
+)
+
 data class DeskLiveFrame(
     val url: String = "",
     val title: String = "",

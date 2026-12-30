@@ -1199,19 +1199,30 @@ class MimoreMainViewModel @Inject constructor(
         deskChatEngine.setTaskMode(mode)
     }
 
-    fun sendDeskPrompt(prompt: String, seedUrl: String? = null) {
-        deskChatEngine.sendUserPrompt(prompt, seedUrl)
+    fun sendDeskPrompt(
+        prompt: String,
+        seedUrl: String? = null,
+        images: List<com.mimore.app.desk.DeskAttachedImageWire> = emptyList(),
+    ) {
+        deskChatEngine.sendUserPrompt(prompt, seedUrl, images = images)
     }
 
     fun regenerateDeskMessage(messageId: Long, forceMode: com.mimore.app.desk.DeskTaskMode? = null) {
         deskChatEngine.regenerateAssistantMessage(messageId, forceMode)
     }
 
-    fun editAndResendDeskMessage(messageId: Long, newPrompt: String) {
-        deskChatEngine.editAndResendUserMessage(messageId, newPrompt)
+    fun editAndResendDeskMessage(
+        messageId: Long,
+        newPrompt: String,
+        images: List<com.mimore.app.desk.DeskAttachedImageWire> = emptyList(),
+    ) {
+        deskChatEngine.editAndResendUserMessage(messageId, newPrompt, images)
     }
 
     fun decodeDeskFollowUps(raw: String): List<String> = deskRepository.decodeFollowUps(raw)
+
+    fun decodeDeskAttachedImages(raw: String): List<com.mimore.app.desk.DeskAttachedImageWire> =
+        deskRepository.decodeAttachedImages(raw)
 
     fun stopDeskTurn() {
         deskChatEngine.stopActiveTurn()

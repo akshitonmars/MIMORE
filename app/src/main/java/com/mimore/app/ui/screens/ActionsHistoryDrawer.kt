@@ -830,7 +830,7 @@ private fun DrawerTaskRow(
                 maxLines = 1,
             )
         }
-        NorthEastArrowIcon(tint = p.mutedText.copy(alpha = 0.65f), size = 13.dp)
+        ChevronRightIcon(tint = p.mutedText.copy(alpha = 0.65f), size = 13.dp)
     }
 }
 

@@ -260,6 +260,10 @@ class DeskRepository @Inject constructor(
     fun decodeFollowUps(raw: String): List<String> =
         runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
 
+    fun encodeAttachedImages(images: List<DeskAttachedImageWire>): String = json.encodeToString(images)
+    fun decodeAttachedImages(raw: String): List<DeskAttachedImageWire> =
+        runCatching { json.decodeFromString<List<DeskAttachedImageWire>>(raw) }.getOrDefault(emptyList())
+
     fun encodeTabs(tabs: List<DeskVisitedTab>): String = json.encodeToString(tabs)
     fun decodeTabs(raw: String): List<DeskVisitedTab> =
         runCatching { json.decodeFromString<List<DeskVisitedTab>>(raw) }.getOrDefault(emptyList())

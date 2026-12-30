@@ -192,6 +192,8 @@ data class DeskMessageEntity(
     val sourcesCount: Int = 0,
     @ColumnInfo(defaultValue = "0")
     val livePagesCount: Int = 0,
+    @ColumnInfo(defaultValue = "'[]'")
+    val attachedImagesJson: String = "[]",
     val createdAt: Long = System.currentTimeMillis(),
 )
 
