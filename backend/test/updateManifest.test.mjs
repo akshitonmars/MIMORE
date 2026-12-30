@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildUpdateManifest } from '../api/v1/_lib/updateManifest.js';
+import {
+  buildUpdateManifest,
+  fetchLatestAppVersion,
+  parseGitHubReleasePayload,
+  resetVersionCacheForTests,
+} from '../api/v1/_lib/updateManifest.js';
 
 const env = {
   MIMORE_ANDROID_LATEST_VERSION_CODE: '12',
@@ -75,4 +80,84 @@ test('direct update requires a valid SHA-256 checksum', () => {
   });
   assert.equal(result.status, 503);
   assert.match(result.body.error, /SHA-256/);
+});
+
+test('parseGitHubReleasePayload extracts version code, apk_url, release_notes, and optional flag', () => {
+  const parsed = parseGitHubReleasePayload({
+    tag_name: 'v0.10.7+74',
+    body: [
+      '## What\'s Changed',
+      '- Faster Desk streaming',
+      '- Improved sidebar spacing',
+      'versionCode: 74',
+      '**Full Changelog**: https://github.com/akshitonmars/Mimore/compare/v0.10.6...v0.10.7+74',
+    ].join('\n'),
+    assets: [
+      { name: 'app-release.sha256', browser_download_url: 'https://github.com/akshitonmars/Mimore/releases/download/v0.10.7+74/app-release.sha256' },
+      { name: 'Mimore-v0.10.7-release.apk', browser_download_url: 'https://github.com/akshitonmars/Mimore/releases/download/v0.10.7+74/Mimore-v0.10.7-release.apk' },
+    ],
+  });
+  assert.equal(parsed.latest_version_code, 74);
+  assert.equal(parsed.latest_version_name, '0.10.7');
+  assert.equal(parsed.min_supported_version_code, 74);
+  assert.equal(parsed.force_update, true);
+  assert.ok(parsed.apk_url.endsWith('.apk'));
+  assert.deepEqual(parsed.release_notes, ['Faster Desk streaming', 'Improved sidebar spacing']);
+
+  const optional = parseGitHubReleasePayload({
+    tag_name: 'v0.10.8+75',
+    body: '[optional]\n- Minor tweak',
+    assets: [{ name: 'Mimore.apk', browser_download_url: 'https://github.com/akshitonmars/Mimore/releases/download/v0.10.8+75/Mimore.apk' }],
+  });
+  assert.equal(optional.force_update, false);
+  assert.equal(optional.min_supported_version_code, 0);
+
+  const noApk = parseGitHubReleasePayload({
+    tag_name: 'v0.10.9+76',
+    body: '- Draft without APK',
+    assets: [],
+  });
+  assert.equal(noApk.force_update, false);
+  assert.equal(noApk.apk_url, '');
+
+  const bodyFallback = parseGitHubReleasePayload({
+    tag_name: 'v0.11.0',
+    body: 'versionCode: 80\n- Major update',
+    assets: [{ name: 'app.apk', browser_download_url: 'https://github.com/akshitonmars/Mimore/releases/download/v0.11.0/app.apk' }],
+  });
+  assert.equal(bodyFallback.latest_version_code, 80);
+  assert.equal(bodyFallback.latest_version_name, '0.11.0');
+  assert.equal(bodyFallback.force_update, true);
+});
+
+test('fetchLatestAppVersion caches 60s and fails open on GitHub errors', async () => {
+  resetVersionCacheForTests();
+  let calls = 0;
+  let now = 1_700_000_000_000;
+  const mockFetch = async (url, opts) => {
+    calls += 1;
+    assert.equal(opts.headers['User-Agent'], 'Mimore-Backend');
+    return new Response(JSON.stringify({
+      tag_name: 'v0.10.7+74',
+      body: '- Bug fixes',
+      assets: [{ name: 'Mimore.apk', browser_download_url: 'https://github.com/akshitonmars/Mimore/releases/download/v0.10.7+74/Mimore.apk' }],
+    }), { status: 200 });
+  };
+
+  const first = await fetchLatestAppVersion({ env: {}, fetchImpl: mockFetch, nowFn: () => now });
+  const second = await fetchLatestAppVersion({ env: {}, fetchImpl: mockFetch, nowFn: () => now + 30_000 });
+  assert.equal(calls, 1);
+  assert.equal(first.body.latest_version_code, 74);
+  assert.equal(second.body.latest_version_code, 74);
+
+  // Cache expires after 60s and fails open (serves stale cache or empty payload, never throws).
+  resetVersionCacheForTests();
+  const offline = await fetchLatestAppVersion({
+    env: {},
+    fetchImpl: async () => new Response('rate limit', { status: 403 }),
+    nowFn: () => now,
+  });
+  assert.equal(offline.status, 200);
+  assert.equal(offline.body.force_update, false);
+  assert.equal(offline.body.apk_url, '');
 });

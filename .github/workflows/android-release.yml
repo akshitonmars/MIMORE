@@ -5,8 +5,6 @@ on:
     branches: [main]
     paths:
       - "app/build.gradle.kts"
-    tags:
-      - "v*"
 
 permissions:
   contents: write

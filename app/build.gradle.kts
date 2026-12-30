@@ -32,8 +32,13 @@ android {
         applicationId = "com.mimore.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 73
-        versionName = "0.10.6"
+        val overrideVersionCode = providers.gradleProperty("mimore.versionCode").orNull?.trim()
+            ?: System.getenv("MIMORE_VERSION_CODE")?.trim()
+        val overrideVersionName = providers.gradleProperty("mimore.versionName").orNull?.trim()
+            ?: System.getenv("MIMORE_VERSION_NAME")?.trim()
+
+        versionCode = overrideVersionCode?.toIntOrNull()?.takeIf { it > 0 } ?: 73
+        versionName = overrideVersionName?.takeIf { it.isNotEmpty() } ?: "0.10.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

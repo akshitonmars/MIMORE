@@ -1,0 +1,127 @@
+name: Auto Release (Tag v*+*)
+
+on:
+  push:
+    tags:
+      - "v*+*"
+
+permissions:
+  contents: write
+
+jobs:
+  auto-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Parse version from tag
+        id: meta
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          CLEAN="${TAG#v}"
+          VERSION_NAME="${CLEAN%%+*}"
+          VERSION_CODE="${CLEAN#*+}"
+          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -le 0 ]; then
+            echo "::error::Tag '$TAG' must end with +<positive_integer> (e.g. v0.10.7+74)"
+            exit 1
+          fi
+          if [ -z "$VERSION_NAME" ] || [ "$VERSION_NAME" = "$CLEAN" ]; then
+            echo "::error::Tag '$TAG' must follow v<versionName>+<versionCode> (e.g. v0.10.7+74)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Parsed VERSION_NAME=$VERSION_NAME VERSION_CODE=$VERSION_CODE"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure signing (release keystore if present, else debug fallback)
+        id: signing
+        env:
+          MIMORE_KEYSTORE_BASE64: ${{ secrets.MIMORE_KEYSTORE_BASE64 }}
+          MIMORE_KEYSTORE_PASSWORD: ${{ secrets.MIMORE_KEYSTORE_PASSWORD }}
+          MIMORE_KEY_ALIAS: ${{ secrets.MIMORE_KEY_ALIAS }}
+          MIMORE_KEY_PASSWORD: ${{ secrets.MIMORE_KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS_B64="${MIMORE_KEYSTORE_BASE64:-$KEYSTORE_BASE64}"
+          KS_PASS="${MIMORE_KEYSTORE_PASSWORD:-$KEYSTORE_PASSWORD}"
+          KS_ALIAS="${MIMORE_KEY_ALIAS:-$KEY_ALIAS}"
+          KS_KEY_PASS="${MIMORE_KEY_PASSWORD:-$KEY_PASSWORD}"
+
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KS_ALIAS" ] && [ -n "$KS_KEY_PASS" ]; then
+            echo "$KS_B64" | base64 --decode > "$RUNNER_TEMP/mimore-release.jks"
+            echo "MIMORE_KEYSTORE_FILE=$RUNNER_TEMP/mimore-release.jks" >> "$GITHUB_ENV"
+            echo "MIMORE_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "MIMORE_KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
+            echo "MIMORE_KEY_PASSWORD=$KS_KEY_PASS" >> "$GITHUB_ENV"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Release signing secrets not configured; falling back to assembleDebug."
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Tune Gradle & Kotlin daemon heap for CI runner
+        run: |
+          sed -i 's/^org\.gradle\.jvmargs=.*/org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8 -XX:+UseG1GC/' gradle.properties
+          sed -i 's/^kotlin\.daemon\.jvmargs=.*/kotlin.daemon.jvmargs=-Xmx4096m -XX:+UseG1GC/' gradle.properties
+
+      - name: Build APK
+        env:
+          MIMORE_BACKEND_URL: ${{ secrets.MIMORE_BACKEND_URL }}
+        run: |
+          set -euo pipefail
+          VC="${{ steps.meta.outputs.version_code }}"
+          VN="${{ steps.meta.outputs.version_name }}"
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
+            ./gradlew --no-daemon clean assembleRelease -Pmimore.versionCode="$VC" -Pmimore.versionName="$VN"
+            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+          else
+            ./gradlew --no-daemon clean assembleDebug -Pmimore.versionCode="$VC" -Pmimore.versionName="$VN"
+            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VN="${{ steps.meta.outputs.version_name }}"
+          VC="${{ steps.meta.outputs.version_code }}"
+          MODE="${{ steps.signing.outputs.mode }}"
+          ASSET_NAME="Mimore-v${VN}-${MODE}.apk"
+
+          test -s "$apk_path"
+          sha256sum "$apk_path" | tee app-release.sha256
+
+          NOTE_PREFIX="versionCode: ${VC}"
+          if [ "$MODE" = "debug" ]; then
+            NOTE_PREFIX="${NOTE_PREFIX}\n\nNote: Built with debug keystore fallback because release signing secrets were not configured."
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${apk_path}#${ASSET_NAME}" app-release.sha256 --clobber
+          else
+            gh release create "$TAG" "${apk_path}#${ASSET_NAME}" app-release.sha256 \
+              --target "$GITHUB_SHA" \
+              --title "Mimore v${VN} (${VC})" \
+              --notes "$(printf '%b' "$NOTE_PREFIX")" \
+              --generate-notes
+          fi
