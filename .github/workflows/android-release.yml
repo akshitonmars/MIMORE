@@ -70,7 +70,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
-            VERSION_NAME="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+            VERSION_NAME="$(sed -n 's/.*versionName.*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
             test -n "$VERSION_NAME"
             RELEASE_TAG="v$VERSION_NAME"
           fi

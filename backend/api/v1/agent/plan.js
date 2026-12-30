@@ -13,11 +13,32 @@ import {
   handleDeskEvaluateWatch,
 } from '../_lib/deskEngine.js';
 import { planIntentAndTier, warmSelfHostedGuiEndpoint } from '../_lib/providerRouter.js';
+import { buildUpdateManifest, fetchLatestAppVersion } from '../_lib/updateManifest.js';
 import { handleIntentRoute, handleWebAnswer, handleWebStep } from '../_lib/webEngine.js';
 
 export default async function handler(req, res) {
   const route = String(req.query?._route || '').trim();
   const url = String(req.url || '');
+  if (route === 'app-version' || url.startsWith('/app/version') || url.startsWith('/v1/app/version')) {
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (req.method !== 'GET') {
+      res.setHeader('Allow', 'GET');
+      return res.status(405).json({ error: 'Method not allowed' });
+    }
+    const versionRes = await fetchLatestAppVersion();
+    return res.status(versionRes.status).json(versionRes.body);
+  }
+  if (route === 'app-update' || url.startsWith('/v1/app/update')) {
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (req.method !== 'GET') {
+      res.setHeader('Allow', 'GET');
+      return res.status(405).json({ error: 'Method not allowed' });
+    }
+    const result = buildUpdateManifest({ query: req.query || {} });
+    return res.status(result.status).json(result.body);
+  }
   if (route === 'desk-chat-stream' || url.startsWith('/desk/chat/stream') || url.startsWith('/v1/desk/chat/stream')) {
     return handleDeskChatStream(req, res);
   }
