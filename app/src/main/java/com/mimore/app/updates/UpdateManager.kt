@@ -5,9 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import androidx.core.content.FileProvider
 import com.mimore.app.BuildConfig
-import com.mimore.app.brain.OkHttpTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -55,6 +56,7 @@ sealed interface UpdateDownloadState {
  *   permission with automatic resume on return, and launches the system package installer.
  */
 object UpdateManager {
+    private const val TAG = "MimoreUpdate"
     private const val CHECK_THROTTLE_MS = 5L * 60L * 1000L
     private const val MAX_APK_BYTES = 250L * 1024L * 1024L
     private const val UPDATE_DIR = "updates"
@@ -73,16 +75,18 @@ object UpdateManager {
     @Volatile
     private var cachedApkVersionCode: Int = -1
 
+    // Dedicated unauthenticated OkHttpClients (never attach BackendAuthRefreshInterceptor / runBlocking).
     private val checkClient by lazy {
-        OkHttpTransport.sharedClient.newBuilder()
+        OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(true)
             .build()
     }
 
     private val downloadClient by lazy {
-        OkHttpTransport.sharedClient.newBuilder()
+        OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.MILLISECONDS)
@@ -114,28 +118,39 @@ object UpdateManager {
         if (!shouldBypassThrottle && prev > 0L && (now - prev) < CHECK_THROTTLE_MS) return
         if (!checkInFlight.compareAndSet(false, true)) return
 
-        lastCheckAtMs.set(now)
         val appContext = context.applicationContext
         scope.launch {
             try {
+                val cleanBase = base.removeSuffix("/v1")
                 val req = Request.Builder()
-                    .url("$base/app/version")
+                    .url("$cleanBase/app/version")
                     .get()
                     .header("Accept", "application/json")
+                    .header("Cache-Control", "no-cache")
                     .build()
 
                 val parsed = checkClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
+                    if (!resp.isSuccessful) {
+                        Log.w(TAG, "GET /app/version HTTP ${resp.code}")
+                        return@use null
+                    }
                     val raw = resp.body?.string().orEmpty()
                     if (raw.isBlank()) return@use null
                     parseVersionJson(JSONObject(raw))
                 } ?: return@launch // Fail open on HTTP / parse errors
+
+                // Only throttle subsequent resume checks after a successful response.
+                lastCheckAtMs.set(System.currentTimeMillis())
 
                 _updateInfo.value = parsed
                 val required = parsed.apkUrl.startsWith("https://", ignoreCase = true) &&
                     parsed.latestVersionCode > 0 &&
                     BuildConfig.VERSION_CODE < parsed.latestVersionCode &&
                     parsed.forceUpdate
+                Log.d(
+                    TAG,
+                    "installed=${BuildConfig.VERSION_CODE} latest=${parsed.latestVersionCode} force=${parsed.forceUpdate} required=$required",
+                )
                 _isUpdateRequired.value = required
 
                 // Reset ready state if a newer release appeared after a previous cached download.
@@ -148,7 +163,8 @@ object UpdateManager {
                         _downloadState.value = UpdateDownloadState.Idle
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (err: Throwable) {
+                Log.w(TAG, "Update check failed: ${err.message}")
                 // Fail-open on offline / timeout / TLS errors so users are never locked out.
             } finally {
                 checkInFlight.set(false)
