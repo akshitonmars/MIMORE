@@ -134,8 +134,8 @@ class DeskChatEngine @Inject constructor(
         val callToCancel = activeCall
         val jobToCancel = activeJob
         val msgSnapshot = activeAssistantSnapshot
-        val threadIdSnap = activeThreadIdForStop
-        val uidSnap = activeRunUid
+        val threadIdSnap = activeThreadIdForStop.takeIf { it > 0L } ?: (_activeThreadId.value ?: -1L)
+        val uidSnap = activeRunUid.ifBlank { sessionManager.currentUid.orEmpty() }
         val startedMsSnap = activeRunStartMs
         val stepsSnap = activeStepsSnapshot
         val frameSnap = activeLatestFrameSnapshot
@@ -155,35 +155,51 @@ class DeskChatEngine @Inject constructor(
 
         jobToCancel?.cancel()
         if (callToCancel != null) {
-            scope.launch(Dispatchers.IO) {
+            // Dedicated IO scope ensures cancellation dispatches immediately without waiting on Main.
+            CoroutineScope(Dispatchers.IO).launch {
                 runCatching { callToCancel.cancel() }
             }
         }
 
-        // Persist collapsed "Stopped" state right away without replacing any partial output already streamed.
-        if (msgSnapshot != null && msgSnapshot.isRunning) {
+        // Sweep ALL running messages in the active thread to "Stopped" (recovers from races or restarts too).
+        if (uidSnap.isNotBlank() && threadIdSnap > 0L) {
             scope.launch {
                 val thumb = frameSnap?.screenshotBase64?.let { encodeCompactThumbnail(it) }
-                val elapsed = if (startedMsSnap > 0L) (System.currentTimeMillis() - startedMsSnap).coerceAtLeast(0L) else msgSnapshot.elapsedMs
                 runCatching {
-                    deskRepository.updateMessage(
-                        msgSnapshot.copy(
-                            isRunning = false,
-                            statusLine = "Stopped",
-                            elapsedMs = elapsed,
-                            stepsJson = deskRepository.encodeSteps(stepsSnap),
-                            lastFrameBase64 = thumb ?: msgSnapshot.lastFrameBase64,
-                            lastFrameUrl = frameSnap?.url.orEmpty().ifBlank { msgSnapshot.lastFrameUrl },
-                            lastFrameTitle = frameSnap?.title.orEmpty().ifBlank { msgSnapshot.lastFrameTitle },
-                        ),
-                    )
-                    if (uidSnap.isNotBlank() && threadIdSnap > 0L) {
-                        deskRepository.getThread(uidSnap, threadIdSnap)?.let { th ->
-                            if (th.status == "RUNNING") {
-                                deskRepository.updateThread(th.copy(status = "STOPPED"))
-                            }
+                    val runningMsgs = deskRepository.getMessages(uidSnap, threadIdSnap).filter { it.isRunning }
+                    val targets = if (runningMsgs.isNotEmpty()) {
+                        runningMsgs
+                    } else if (msgSnapshot != null && msgSnapshot.isRunning) {
+                        listOf(msgSnapshot)
+                    } else {
+                        emptyList()
+                    }
+                    targets.forEach { msg ->
+                        val baseStart = if (startedMsSnap > 0L) startedMsSnap else msg.createdAt
+                        val elapsed = (System.currentTimeMillis() - baseStart).coerceAtLeast(msg.elapsedMs)
+                        deskRepository.updateMessage(
+                            msg.copy(
+                                isRunning = false,
+                                statusLine = "Stopped",
+                                elapsedMs = elapsed,
+                                stepsJson = if (stepsSnap.isNotEmpty()) deskRepository.encodeSteps(stepsSnap) else msg.stepsJson,
+                                lastFrameBase64 = thumb ?: msg.lastFrameBase64,
+                                lastFrameUrl = frameSnap?.url.orEmpty().ifBlank { msg.lastFrameUrl },
+                                lastFrameTitle = frameSnap?.title.orEmpty().ifBlank { msg.lastFrameTitle },
+                            ),
+                        )
+                    }
+                    deskRepository.getThread(uidSnap, threadIdSnap)?.let { th ->
+                        if (th.status == "RUNNING") {
+                            deskRepository.updateThread(th.copy(status = "STOPPED"))
                         }
                     }
+                }
+            }
+        } else if (msgSnapshot != null && msgSnapshot.isRunning) {
+            scope.launch {
+                runCatching {
+                    deskRepository.updateMessage(msgSnapshot.copy(isRunning = false, statusLine = "Stopped"))
                 }
             }
         }

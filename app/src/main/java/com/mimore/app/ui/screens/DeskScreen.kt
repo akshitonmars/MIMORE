@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -214,8 +215,24 @@ fun DeskScreen(
 
     var showTabsSheet by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
+    var lastModeMenuDismissMs by remember { mutableLongStateOf(0L) }
     var activeSourcesSheet by remember { mutableStateOf<List<DeskSourceLink>?>(null) }
     var fullscreenFrame by remember { mutableStateOf<DeskLiveFrame?>(null) }
+
+    // Same-frame optimistic stop tracking + fresh-response tracking for word-by-word fade-in.
+    var locallyStoppedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var seenRunningMsgIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    LaunchedEffect(messages) {
+        val activeIds = messages.filter { it.isRunning }.map { it.id }.toSet()
+        if (activeIds.isNotEmpty()) {
+            seenRunningMsgIds = seenRunningMsgIds + activeIds
+        }
+        val stillRunningLocallyStopped = locallyStoppedIds.intersect(activeIds)
+        if (stillRunningLocallyStopped.size != locallyStoppedIds.size) {
+            locallyStoppedIds = stillRunningLocallyStopped
+        }
+    }
+    val effectiveTurnRunning = isTurnRunning || messages.any { it.isRunning && it.id !in locallyStoppedIds }
 
     // Track last user message ID we scrolled for so streaming updates NEVER hijack manual scroll.
     var lastAutoScrolledUserMsgId by remember { mutableLongStateOf(-1L) }
@@ -314,8 +331,21 @@ fun DeskScreen(
     LaunchedEffect(latestUserMsgId, messages.size) {
         if (messages.isNotEmpty() && latestUserMsgId > 0L && latestUserMsgId != lastAutoScrolledUserMsgId) {
             lastAutoScrolledUserMsgId = latestUserMsgId
-            listState.animateScrollToItem(messages.lastIndex)
+            // Index messages.size targets the bottom anchor Spacer at the true end of the list.
+            listState.animateScrollToItem(messages.size)
         }
+    }
+
+    fun handleStopAction() {
+        val runningIds = messages.filter { it.isRunning }.map { it.id }.toSet()
+        if (runningIds.isNotEmpty()) {
+            locallyStoppedIds = locallyStoppedIds + runningIds
+        }
+        if (speakingMessageId != null) {
+            runCatching { tts.stop() }
+            speakingMessageId = null
+        }
+        onStopTurn()
     }
 
     fun submitPrompt(rawText: String, seedUrl: String? = null) {
@@ -398,6 +428,11 @@ fun DeskScreen(
                         centerYFraction = 0.48f,
                     )
 
+                    val starterHideProgress by animateFloatAsState(
+                        targetValue = if (isExpanded) 1f else 0f,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "desk_starters_fade",
+                    )
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -407,6 +442,7 @@ fun DeskScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        // Pure GPU transform (zero layout height jump fighting imePadding!)
                         Text(
                             text = "What should we research?",
                             fontFamily = NewsreaderFontFamily,
@@ -416,54 +452,47 @@ fun DeskScreen(
                             letterSpacing = (-0.5).sp,
                             color = p.primaryText,
                             textAlign = TextAlign.Center,
+                            modifier = Modifier.graphicsLayer {
+                                translationY = starterHideProgress * 44.dp.toPx()
+                            },
                         )
-                        // Smooth vertical collapse/expand + fade so headline glides cleanly with zero pop
-                        AnimatedVisibility(
-                            visible = !isExpanded,
-                            enter = fadeIn(tween(260)) + expandVertically(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = 320f,
-                                ),
-                                expandFrom = Alignment.Bottom,
-                            ),
-                            exit = fadeOut(tween(150)) + shrinkVertically(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = 360f,
-                                ),
-                                shrinkTowards = Alignment.Bottom,
-                            ),
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    alpha = (1f - starterHideProgress).coerceIn(0f, 1f)
+                                    val s = 1f - 0.04f * starterHideProgress
+                                    scaleX = s
+                                    scaleY = s
+                                    translationY = starterHideProgress * 16.dp.toPx()
+                                },
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                DESK_STARTERS.forEach { starter ->
-                                    val chipInteraction = remember { MutableInteractionSource() }
-                                    Surface(
-                                        color = p.elevatedSurface.copy(alpha = if (p.isDark) 0.86f else 0.94f),
-                                        shape = CircleShape,
-                                        border = BorderStroke(0.75.dp, p.border),
-                                        modifier = Modifier
-                                            .springyPressScale(chipInteraction, pressedScale = 0.94f)
-                                            .clickable(
-                                                interactionSource = chipInteraction,
-                                                indication = null,
-                                            ) { submitPrompt(starter) },
-                                    ) {
-                                        Text(
-                                            text = starter,
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                            ),
-                                            color = p.secondaryText,
-                                            maxLines = 1,
-                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                                        )
-                                    }
+                            DESK_STARTERS.forEach { starter ->
+                                val chipInteraction = remember { MutableInteractionSource() }
+                                Surface(
+                                    color = p.elevatedSurface.copy(alpha = if (p.isDark) 0.86f else 0.94f),
+                                    shape = CircleShape,
+                                    border = BorderStroke(0.75.dp, p.border),
+                                    modifier = Modifier
+                                        .springyPressScale(chipInteraction, pressedScale = 0.94f)
+                                        .clickable(
+                                            interactionSource = chipInteraction,
+                                            indication = null,
+                                            enabled = !isExpanded,
+                                        ) { submitPrompt(starter) },
+                                ) {
+                                    Text(
+                                        text = starter,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = p.secondaryText,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                                    )
                                 }
                             }
                         }
@@ -500,17 +529,23 @@ fun DeskScreen(
                                 },
                             )
                         } else {
+                            val displayMsg = if (msg.id in locallyStoppedIds && msg.isRunning) {
+                                msg.copy(isRunning = false, statusLine = "Stopped")
+                            } else {
+                                msg
+                            }
                             DeskAssistantBlock(
-                                message = msg,
+                                message = displayMsg,
+                                animateWords = !displayMsg.isRunning && displayMsg.id in seenRunningMsgIds && displayMsg.content.isNotBlank(),
                                 latestFrame = liveFrames[msg.id],
                                 capturedFrames = messageFrames[msg.id].orEmpty(),
                                 steps = remember(msg.stepsJson) { decodeSteps(msg.stepsJson) },
                                 sources = remember(msg.sourcesJson) { decodeSources(msg.sourcesJson) },
                                 followUps = remember(msg.followUpsJson) { decodeFollowUps(msg.followUpsJson) },
-                                activeTurnStartedAtMs = if (msg.isRunning) activeTurnStartedAtMs else 0L,
+                                activeTurnStartedAtMs = if (displayMsg.isRunning) activeTurnStartedAtMs else 0L,
                                 isLatest = idx == lastAssistantIdx,
                                 isSpeaking = speakingMessageId == msg.id,
-                                onToggleSpeak = { toggleSpeak(msg.id, msg.content) },
+                                onToggleSpeak = { toggleSpeak(msg.id, displayMsg.content) },
                                 onRegenerate = { forceMode -> onRegenerateMessage(msg.id, forceMode) },
                                 onOpenExternalUrl = onOpenExternalUrl,
                                 onOpenSourcesSheet = { list -> activeSourcesSheet = list },
@@ -518,6 +553,10 @@ fun DeskScreen(
                                 onTapFollowUp = { prompt -> submitPrompt(prompt) },
                             )
                         }
+                    }
+                    // Anchor item guarantees scroll-to-bottom reaches the true end of long responses.
+                    item(key = "desk_bottom_anchor") {
+                        Spacer(modifier = Modifier.height(1.dp))
                     }
                 }
             }
@@ -683,8 +722,9 @@ fun DeskScreen(
                             indication = null,
                         ) {
                             scope.launch {
-                                if (messages.isNotEmpty()) {
-                                    listState.animateScrollToItem(messages.lastIndex)
+                                val lastIdx = listState.layoutInfo.totalItemsCount - 1
+                                if (lastIdx >= 0) {
+                                    listState.animateScrollToItem(lastIdx)
                                 }
                             }
                         }
@@ -707,10 +747,10 @@ fun DeskScreen(
             label = "desk_composer_morph",
         )
 
-        val canSubmit = isTurnRunning || (!anyImageLoading && (input.isNotBlank() || attachedImages.isNotEmpty()))
+        val canSubmit = effectiveTurnRunning || (!anyImageLoading && (input.isNotBlank() || attachedImages.isNotEmpty()))
         val sendBg by animateColorAsState(
             targetValue = when {
-                isTurnRunning -> p.danger
+                effectiveTurnRunning -> p.danger
                 canSubmit -> p.accent
                 else -> p.secondaryBackground
             },
@@ -859,7 +899,7 @@ fun DeskScreen(
                             if (input.isEmpty()) {
                                 Text(
                                     text = when {
-                                        isTurnRunning -> "Researching…"
+                                        effectiveTurnRunning -> "Researching…"
                                         messages.isEmpty() -> "Ask Desk…"
                                         else -> "Reply to Desk…"
                                     },
@@ -883,7 +923,7 @@ fun DeskScreen(
                                 cursorBrush = SolidColor(p.accent),
                                 singleLine = false,
                                 maxLines = 5,
-                                enabled = !isTurnRunning,
+                                enabled = !effectiveTurnRunning,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(inputFocusRequester)
@@ -936,18 +976,18 @@ fun DeskScreen(
                                     .clip(CircleShape)
                                     .background(sendBg)
                                     .springyPressScale(sendInteraction, pressedScale = 0.90f)
-                                    .semantics { contentDescription = if (isTurnRunning) "Stop" else "Send" }
+                                    .semantics { contentDescription = if (effectiveTurnRunning) "Stop" else "Send" }
                                     .clickable(
                                         interactionSource = sendInteraction,
                                         indication = null,
                                         enabled = canSubmit,
                                     ) {
-                                        if (isTurnRunning) onStopTurn() else submitPrompt(input)
+                                        if (effectiveTurnRunning) handleStopAction() else submitPrompt(input)
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Crossfade(
-                                    targetState = isTurnRunning,
+                                    targetState = effectiveTurnRunning,
                                     animationSpec = tween(150),
                                     label = "desk_composer_send_icon",
                                 ) { running ->
@@ -1016,7 +1056,13 @@ fun DeskScreen(
                                         interactionSource = modeInteraction,
                                         indication = null,
                                         enabled = isExpanded,
-                                        onClick = { showModeMenu = !showModeMenu },
+                                        onClick = {
+                                            if (showModeMenu) {
+                                                showModeMenu = false
+                                            } else if (SystemClock.uptimeMillis() - lastModeMenuDismissMs > 280L) {
+                                                showModeMenu = true
+                                            }
+                                        },
                                     ),
                             ) {
                                 Row(
@@ -1041,7 +1087,10 @@ fun DeskScreen(
 
                             DropdownMenu(
                                 expanded = showModeMenu,
-                                onDismissRequest = { showModeMenu = false },
+                                onDismissRequest = {
+                                    lastModeMenuDismissMs = SystemClock.uptimeMillis()
+                                    showModeMenu = false
+                                },
                                 offset = DpOffset(0.dp, (-8).dp),
                                 properties = PopupProperties(
                                     focusable = false,
@@ -1324,6 +1373,7 @@ private fun DeskUserBubble(
 @Composable
 private fun DeskAssistantBlock(
     message: DeskMessageEntity,
+    animateWords: Boolean = false,
     latestFrame: DeskLiveFrame?,
     capturedFrames: List<DeskLiveFrame>,
     steps: List<DeskStepRecord>,
@@ -1436,6 +1486,7 @@ private fun DeskAssistantBlock(
                 markdown = message.content,
                 sources = sources,
                 onOpenUrl = onOpenExternalUrl,
+                animateWords = animateWords,
                 modifier = Modifier.padding(horizontal = 2.dp),
             )
         }

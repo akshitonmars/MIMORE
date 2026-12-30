@@ -388,7 +388,10 @@ fun ActionsHistoryDrawer(
                 )
                 Text(
                     text = "Desk",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    fontFamily = NewsreaderFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 20.sp,
+                    letterSpacing = (-0.3).sp,
                     color = p.primaryText,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
@@ -529,18 +532,18 @@ fun ActionsHistoryDrawer(
                     }
                 }
 
-                // Bottom linear vignette scrim fading scrolled history items smoothly behind Pro & Settings
+                // Subtle bottom linear vignette scrim behind Pro & Settings
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(168.dp)
+                        .height(136.dp)
                         .background(
                             Brush.verticalGradient(
                                 0.00f to Color.Transparent,
-                                0.36f to p.background.copy(alpha = 0.72f),
-                                0.68f to p.background.copy(alpha = 0.94f),
-                                1.00f to p.background,
+                                0.45f to p.background.copy(alpha = 0.28f),
+                                0.75f to p.background.copy(alpha = 0.62f),
+                                1.00f to p.background.copy(alpha = 0.86f),
                             ),
                         ),
                 )

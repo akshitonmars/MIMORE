@@ -3,6 +3,9 @@ package com.mimore.app.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -84,16 +88,55 @@ fun DeskRichMarkdown(
     markdown: String,
     sources: List<DeskSourceLink>,
     onOpenUrl: (String) -> Unit,
+    animateWords: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val p = MimoreTheme.palette
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val blockMeta = remember(blocks) {
+        var cursor = 0
+        blocks.map { block ->
+            val count = when (block) {
+                is MarkdownBlock.Heading -> countRevealUnits(block.text)
+                is MarkdownBlock.Paragraph -> countRevealUnits(block.text)
+                is MarkdownBlock.BulletItem -> countRevealUnits(block.text)
+                is MarkdownBlock.NumberedItem -> countRevealUnits(block.text)
+                is MarkdownBlock.Callout -> countRevealUnits(block.text)
+                is MarkdownBlock.Table -> 4
+                is MarkdownBlock.CodeBlock -> 3
+                MarkdownBlock.Divider -> 1
+            }.coerceAtLeast(1)
+            val range = cursor to count
+            cursor += count
+            range
+        }
+    }
+    val totalUnits = remember(blockMeta) {
+        blockMeta.lastOrNull()?.let { it.first + it.second } ?: 0
+    }
+    val fadeWindow = 4.5f
+    val revealAnim = remember(markdown, animateWords) {
+        Animatable(if (animateWords && totalUnits > 0) 0f else (totalUnits + fadeWindow + 1f))
+    }
+    LaunchedEffect(markdown, animateWords, totalUnits) {
+        if (animateWords && totalUnits > 0) {
+            val target = totalUnits + fadeWindow + 0.5f
+            val durationMs = (totalUnits * 34L).coerceIn(550L, 3800L).toInt()
+            revealAnim.animateTo(
+                targetValue = target,
+                animationSpec = tween(durationMillis = durationMs, easing = LinearEasing),
+            )
+        }
+    }
+    val revealCursor = revealAnim.value
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         blocks.forEachIndexed { idx, block ->
+            val (blockStart, blockLen) = blockMeta[idx]
+            val blockFade = ((revealCursor - blockStart) / fadeWindow).coerceIn(0f, 1f)
             when (block) {
                 is MarkdownBlock.Heading -> {
                     val isDisplay = block.level <= 2
@@ -121,6 +164,10 @@ fun DeskRichMarkdown(
                         textStyle = style,
                         textColor = p.primaryText,
                         onOpenUrl = onOpenUrl,
+                        startWordIndex = blockStart,
+                        wordCount = blockLen,
+                        revealCursor = revealCursor,
+                        fadeWindow = fadeWindow,
                     )
                 }
 
@@ -137,6 +184,10 @@ fun DeskRichMarkdown(
                         ),
                         textColor = p.primaryText,
                         onOpenUrl = onOpenUrl,
+                        startWordIndex = blockStart,
+                        wordCount = blockLen,
+                        revealCursor = revealCursor,
+                        fadeWindow = fadeWindow,
                     )
                 }
 
@@ -153,6 +204,7 @@ fun DeskRichMarkdown(
                                 .padding(top = 9.5.dp)
                                 .width(4.5.dp)
                                 .height(4.5.dp)
+                                .graphicsLayer { alpha = blockFade }
                                 .clip(CircleShape)
                                 .background(if (block.indentLevel == 0) p.secondaryText else p.mutedText),
                         )
@@ -168,6 +220,10 @@ fun DeskRichMarkdown(
                             ),
                             textColor = p.primaryText,
                             onOpenUrl = onOpenUrl,
+                            startWordIndex = blockStart,
+                            wordCount = blockLen,
+                            revealCursor = revealCursor,
+                            fadeWindow = fadeWindow,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -188,7 +244,9 @@ fun DeskRichMarkdown(
                                 lineHeight = 23.sp,
                             ),
                             color = p.secondaryText,
-                            modifier = Modifier.width(22.dp),
+                            modifier = Modifier
+                                .width(22.dp)
+                                .graphicsLayer { alpha = blockFade },
                         )
                         RichInlineText(
                             raw = block.text,
@@ -202,6 +260,10 @@ fun DeskRichMarkdown(
                             ),
                             textColor = p.primaryText,
                             onOpenUrl = onOpenUrl,
+                            startWordIndex = blockStart,
+                            wordCount = blockLen,
+                            revealCursor = revealCursor,
+                            fadeWindow = fadeWindow,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -219,6 +281,7 @@ fun DeskRichMarkdown(
                             modifier = Modifier
                                 .width(2.5.dp)
                                 .fillMaxHeight()
+                                .graphicsLayer { alpha = blockFade }
                                 .clip(CircleShape)
                                 .background(p.mutedText.copy(alpha = 0.45f)),
                         )
@@ -234,6 +297,10 @@ fun DeskRichMarkdown(
                             ),
                             textColor = p.secondaryText,
                             onOpenUrl = onOpenUrl,
+                            startWordIndex = blockStart,
+                            wordCount = blockLen,
+                            revealCursor = revealCursor,
+                            fadeWindow = fadeWindow,
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(start = 13.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
@@ -242,26 +309,34 @@ fun DeskRichMarkdown(
                 }
 
                 is MarkdownBlock.Table -> {
-                    DeskMarkdownTable(
-                        headers = block.headers,
-                        rows = block.rows,
-                        palette = p,
-                        sources = sources,
-                        onOpenUrl = onOpenUrl,
-                    )
+                    Box(modifier = Modifier.graphicsLayer { alpha = blockFade }) {
+                        DeskMarkdownTable(
+                            headers = block.headers,
+                            rows = block.rows,
+                            palette = p,
+                            sources = sources,
+                            onOpenUrl = onOpenUrl,
+                        )
+                    }
                 }
 
                 is MarkdownBlock.CodeBlock -> {
-                    DeskCodeCard(
-                        language = block.language,
-                        code = block.code,
-                        palette = p,
-                    )
+                    Box(modifier = Modifier.graphicsLayer { alpha = blockFade }) {
+                        DeskCodeCard(
+                            language = block.language,
+                            code = block.code,
+                            palette = p,
+                        )
+                    }
                 }
 
                 MarkdownBlock.Divider -> {
                     Spacer(Modifier.height(4.dp))
-                    HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
+                    HorizontalDivider(
+                        thickness = 0.6.dp,
+                        color = p.hairline,
+                        modifier = Modifier.graphicsLayer { alpha = blockFade },
+                    )
                     Spacer(Modifier.height(4.dp))
                 }
             }
@@ -458,6 +533,47 @@ private fun DeskCodeCard(
     }
 }
 
+private val WORD_TOKEN_RE = Regex("""\S+""")
+
+private fun countRevealUnits(raw: String): Int =
+    WORD_TOKEN_RE.findAll(raw).count().coerceAtLeast(1)
+
+private fun applyWordFade(
+    base: AnnotatedString,
+    startWordIndex: Int,
+    revealCursor: Float,
+    fadeWindow: Float,
+    defaultColor: Color,
+    wordRanges: List<IntRange>,
+): AnnotatedString {
+    val builder = AnnotatedString.Builder(base)
+    val baseSpans = base.spanStyles
+    wordRanges.forEachIndexed { localIdx, range ->
+        val alpha = ((revealCursor - (startWordIndex + localIdx)) / fadeWindow).coerceIn(0f, 1f)
+        if (alpha < 0.999f) {
+            val overlappingColor = baseSpans.lastOrNull {
+                it.start <= range.first && it.end >= range.last + 1 && it.item.color != Color.Unspecified
+            }?.item?.color ?: defaultColor
+            val overlappingBg = baseSpans.lastOrNull {
+                it.start <= range.first && it.end >= range.last + 1 && it.item.background != Color.Unspecified
+            }?.item?.background ?: Color.Unspecified
+            builder.addStyle(
+                SpanStyle(
+                    color = overlappingColor.copy(alpha = overlappingColor.alpha * alpha),
+                    background = if (overlappingBg != Color.Unspecified) {
+                        overlappingBg.copy(alpha = overlappingBg.alpha * alpha)
+                    } else {
+                        Color.Unspecified
+                    },
+                ),
+                start = range.first,
+                end = range.last + 1,
+            )
+        }
+    }
+    return builder.toAnnotatedString()
+}
+
 @Composable
 private fun RichInlineText(
     raw: String,
@@ -466,16 +582,41 @@ private fun RichInlineText(
     textStyle: TextStyle,
     textColor: Color,
     onOpenUrl: (String) -> Unit,
+    startWordIndex: Int = 0,
+    wordCount: Int = 0,
+    revealCursor: Float = Float.MAX_VALUE,
+    fadeWindow: Float = 4.5f,
     modifier: Modifier = Modifier,
 ) {
     val (annotated, inlineContent) = remember(raw, palette, sources) {
         buildRichAnnotated(raw, palette, sources, onOpenUrl)
     }
+    val wordRanges = remember(annotated) {
+        WORD_TOKEN_RE.findAll(annotated.text).map { it.range }.toList()
+    }
+    val isFullyRevealed = revealCursor >= (startWordIndex + maxOf(wordCount, wordRanges.size) + fadeWindow)
+    val displayed = if (isFullyRevealed || wordRanges.isEmpty()) {
+        annotated
+    } else {
+        applyWordFade(
+            base = annotated,
+            startWordIndex = startWordIndex,
+            revealCursor = revealCursor,
+            fadeWindow = fadeWindow,
+            defaultColor = textColor,
+            wordRanges = wordRanges,
+        )
+    }
+    val blockAlpha = if (isFullyRevealed) 1f else ((revealCursor - startWordIndex) / 2.5f).coerceIn(0f, 1f)
     Text(
-        text = annotated,
+        text = displayed,
         style = textStyle.copy(color = textColor),
         inlineContent = inlineContent,
-        modifier = modifier,
+        modifier = if (blockAlpha < 0.999f && inlineContent.isNotEmpty()) {
+            modifier.graphicsLayer { alpha = blockAlpha.coerceAtLeast(0.01f) }
+        } else {
+            modifier
+        },
     )
 }
 
