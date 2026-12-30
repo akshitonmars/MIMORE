@@ -427,16 +427,17 @@ fun ActionsHistoryDrawer(
 
             Spacer(Modifier.height(6.dp))
 
-            // History list scrolls behind bottom Pro/Settings dock with a smooth bottom vignette (no hard bg band!)
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        top = 2.dp,
-                        bottom = 146.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
+            // History list scrolls above a solid opaque footer dock with a seamless 64dp vignette
+            Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                            top = 2.dp,
+                            bottom = 76.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                     if (filtered.isEmpty() && searchQuery.isBlank()) {
                         item(key = "empty-state") {
                             Column(
@@ -532,29 +533,29 @@ fun ActionsHistoryDrawer(
                     }
                 }
 
-                // Subtle bottom linear vignette scrim behind Pro & Settings
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(136.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                0.00f to Color.Transparent,
-                                0.45f to p.background.copy(alpha = 0.28f),
-                                0.75f to p.background.copy(alpha = 0.62f),
-                                1.00f to p.background.copy(alpha = 0.86f),
+                    // Seamless 64dp vignette meeting the solid footer directly below
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    0.00f to Color.Transparent,
+                                    0.50f to p.background.copy(alpha = 0.75f),
+                                    1.00f to p.background,
+                                ),
                             ),
-                        ),
-                )
+                    )
+                }
 
-                // Floating Pro Upgrade & Settings dock (zero opaque container bg behind it — sits over vignette!)
+                // 100% opaque footer container so scrolled history items never bleed behind Mimore Pro
                 Column(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
+                        .background(p.background)
                         .padding(horizontal = MimoreSpacing.screenMargin)
-                        .padding(bottom = 2.dp),
+                        .padding(top = 4.dp, bottom = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val onProGreen = if (p.isDark) Color(0xFF0E1B14) else Color(0xFFFFFEFA)

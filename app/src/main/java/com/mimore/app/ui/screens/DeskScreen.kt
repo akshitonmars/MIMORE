@@ -20,6 +20,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -47,9 +48,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -99,6 +102,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
@@ -416,84 +420,98 @@ fun DeskScreen(
                 },
         ) {
             if (messages.isEmpty()) {
+                val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+                val isHeroCompact = isExpanded || imeVisible
+                val globeOffsetY by animateDpAsState(
+                    targetValue = if (isHeroCompact) (-68).dp else 32.dp,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = 340f,
+                    ),
+                    label = "desk_globe_offset",
+                )
+                val headlineBottomPad by animateDpAsState(
+                    targetValue = if (isHeroCompact) 18.dp else 120.dp,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = 360f,
+                    ),
+                    label = "desk_headline_bottom",
+                )
+                val starterHideProgress by animateFloatAsState(
+                    targetValue = if (isHeroCompact) 1f else 0f,
+                    animationSpec = tween(durationMillis = 200),
+                    label = "desk_starters_fade",
+                )
+
                 Box(modifier = Modifier.fillMaxSize()) {
                     DottedGlobeCanvas(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(490.dp)
                             .align(Alignment.TopCenter)
-                            .offset(y = 32.dp),
+                            .offset(y = globeOffsetY),
                         backgroundFadeColor = p.background,
                         radiusFraction = 0.50f,
                         centerYFraction = 0.48f,
                     )
 
-                    val starterHideProgress by animateFloatAsState(
-                        targetValue = if (isExpanded) 1f else 0f,
-                        animationSpec = tween(durationMillis = 200),
-                        label = "desk_starters_fade",
-                    )
-                    Column(
+                    Text(
+                        text = "What should we research?",
+                        fontFamily = NewsreaderFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 29.sp,
+                        lineHeight = 35.sp,
+                        letterSpacing = (-0.5).sp,
+                        color = p.primaryText,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .padding(horizontal = MimoreSpacing.screenMargin)
-                            .padding(bottom = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        // Pure GPU transform (zero layout height jump fighting imePadding!)
-                        Text(
-                            text = "What should we research?",
-                            fontFamily = NewsreaderFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 29.sp,
-                            lineHeight = 35.sp,
-                            letterSpacing = (-0.5).sp,
-                            color = p.primaryText,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.graphicsLayer {
-                                translationY = starterHideProgress * 44.dp.toPx()
+                            .padding(bottom = headlineBottomPad),
+                    )
+
+                    FlowRow(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = MimoreSpacing.screenMargin)
+                            .padding(bottom = 22.dp)
+                            .graphicsLayer {
+                                alpha = (1f - starterHideProgress).coerceIn(0f, 1f)
+                                val s = 1f - 0.04f * starterHideProgress
+                                scaleX = s
+                                scaleY = s
+                                translationY = starterHideProgress * 16.dp.toPx()
                             },
-                        )
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    alpha = (1f - starterHideProgress).coerceIn(0f, 1f)
-                                    val s = 1f - 0.04f * starterHideProgress
-                                    scaleX = s
-                                    scaleY = s
-                                    translationY = starterHideProgress * 16.dp.toPx()
-                                },
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            DESK_STARTERS.forEach { starter ->
-                                val chipInteraction = remember { MutableInteractionSource() }
-                                Surface(
-                                    color = p.elevatedSurface.copy(alpha = if (p.isDark) 0.86f else 0.94f),
-                                    shape = CircleShape,
-                                    border = BorderStroke(0.75.dp, p.border),
-                                    modifier = Modifier
-                                        .springyPressScale(chipInteraction, pressedScale = 0.94f)
-                                        .clickable(
-                                            interactionSource = chipInteraction,
-                                            indication = null,
-                                            enabled = !isExpanded,
-                                        ) { submitPrompt(starter) },
-                                ) {
-                                    Text(
-                                        text = starter,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        ),
-                                        color = p.secondaryText,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                                    )
-                                }
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DESK_STARTERS.forEach { starter ->
+                            val chipInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                color = p.elevatedSurface.copy(alpha = if (p.isDark) 0.86f else 0.94f),
+                                shape = CircleShape,
+                                border = BorderStroke(0.75.dp, p.border),
+                                modifier = Modifier
+                                    .springyPressScale(chipInteraction, pressedScale = 0.94f)
+                                    .clickable(
+                                        interactionSource = chipInteraction,
+                                        indication = null,
+                                        enabled = !isHeroCompact,
+                                    ) { submitPrompt(starter) },
+                            ) {
+                                Text(
+                                    text = starter,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = p.secondaryText,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                                )
                             }
                         }
                     }
@@ -577,9 +595,9 @@ fun DeskScreen(
                     ),
             )
 
-            // Bottom linear vignette above composer when input becomes active or thread scrolls
+            // Bottom linear vignette above composer only when chat messages can scroll behind it
             val bottomVignetteAlpha by animateFloatAsState(
-                targetValue = if (isExpanded || messages.isNotEmpty()) 1f else 0f,
+                targetValue = if (messages.isNotEmpty()) 1f else 0f,
                 animationSpec = tween(220),
                 label = "desk_bottom_vignette",
             )
