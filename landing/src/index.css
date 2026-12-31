@@ -1,0 +1,176 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@font-face {
+  font-family: 'Newsreader';
+  src: url('/fonts/newsreader.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Figtree';
+  src: url('/fonts/figtree.ttf') format('truetype');
+  font-weight: 300 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  src: url('/fonts/ibm_plex_mono_regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  src: url('/fonts/ibm_plex_mono_medium.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Exact tokens from com.mimore.app.ui.theme.Color.kt */
+:root {
+  --bg: #f3f0e9;
+  --bg-top: #f8f6f0;
+  --bg-secondary: #ece8df;
+  --surface: #fffefa;
+  --surface-elevated: #ffffff;
+  --ink: #191815;
+  --ink-secondary: #5d5a52;
+  --ink-muted: #8a857a;
+  --accent: #c8551e;
+  --on-accent: #fffefa;
+  --accent-subtle: rgba(200, 85, 30, 0.1);
+  --border: rgba(25, 24, 21, 0.085);
+  --hairline: rgba(25, 24, 21, 0.065);
+  --dock-surface: rgba(255, 254, 250, 0.82);
+  --dock-border: rgba(25, 24, 21, 0.1);
+  --success: #1e6b47;
+  --success-subtle: rgba(30, 107, 71, 0.1);
+  --warning: #9f6218;
+  --danger: #b53d34;
+  --warm-glow: rgba(200, 85, 30, 0.065);
+  --card-shadow: 0 1px 2px rgba(25, 24, 21, 0.04), 0 10px 28px -12px rgba(25, 24, 21, 0.09);
+  --film-shadow: 0 28px 72px -24px rgba(25, 24, 21, 0.24), 0 2px 8px rgba(25, 24, 21, 0.06);
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #161513;
+  --bg-top: #1c1b18;
+  --bg-secondary: #201f1c;
+  --surface: #252420;
+  --surface-elevated: #2e2d28;
+  --ink: #f2efe9;
+  --ink-secondary: #b5afa4;
+  --ink-muted: #827c72;
+  --accent: #eb844b;
+  --on-accent: #1b100a;
+  --accent-subtle: rgba(235, 132, 75, 0.14);
+  --border: rgba(242, 239, 233, 0.095);
+  --hairline: rgba(242, 239, 233, 0.065);
+  --dock-surface: rgba(36, 35, 31, 0.84);
+  --dock-border: rgba(242, 239, 233, 0.125);
+  --success: #6ac496;
+  --success-subtle: rgba(106, 196, 150, 0.13);
+  --warning: #e8b45b;
+  --danger: #e27268;
+  --warm-glow: rgba(235, 132, 75, 0.07);
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), 0 12px 32px -12px rgba(0, 0, 0, 0.48);
+  --film-shadow: 0 32px 80px -24px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(242, 239, 233, 0.08);
+  color-scheme: dark;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--bg);
+}
+
+body {
+  margin: 0;
+  font-family: 'Figtree', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 80% 45% at 50% 0%, var(--warm-glow), transparent 65%),
+    linear-gradient(180deg, var(--bg-top) 0%, var(--bg) 420px);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 220ms ease, color 220ms ease;
+  overflow-x: hidden;
+}
+
+::selection {
+  background-color: var(--accent-subtle);
+  color: var(--ink);
+}
+
+.font-tnum {
+  font-feature-settings: 'tnum' 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Exact mask tinting of app drawable ic_mimore_mark.png (mirrors MimorePorcupineMark) */
+.mimore-mark-mask {
+  display: inline-block;
+  background-color: currentColor;
+  -webkit-mask-image: url('/assets/ic_mimore_mark.png');
+  mask-image: url('/assets/ic_mimore_mark.png');
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+}
+
+.paper-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--card-shadow);
+  transition: background-color 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.paper-well {
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--hairline);
+  transition: background-color 220ms ease, border-color 220ms ease;
+}
+
+.film-frame {
+  box-shadow: var(--film-shadow);
+}
+
+@keyframes marqueeScroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.marquee-track {
+  display: flex;
+  width: max-content;
+  animation: marqueeScroll 38s linear infinite;
+}
+
+.marquee-track:hover {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .marquee-track {
+    animation: none;
+  }
+}
