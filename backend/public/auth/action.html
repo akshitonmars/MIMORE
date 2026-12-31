@@ -243,9 +243,10 @@
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
     import { getAuth, applyActionCode } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 
-    // Uses Android package launcher intent for com.mimore.app (no extra manifest filter needed).
-    // If you later register mimore://verified in AndroidManifest.xml, you can switch to that URI.
-    const APP_LAUNCH_URL = "intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.mimore.app;end";
+    // Opens Mimore via the dedicated mimore://verified BROWSABLE deep link registered in AndroidManifest.xml
+    // (separate from mimore://auth/callback so it never triggers the Google OAuth callback handler, and avoids
+    // intent: package= fallback redirects to Google Play Store).
+    const APP_LAUNCH_URL = "mimore://verified";
     const FALLBACK_FIREBASE_WEB_API_KEY = "AIzaSyDPrvlVUNeBc-6kfbSQMxmSDJolRPMPhNk";
 
     const stateLoading = document.getElementById("state-loading");
