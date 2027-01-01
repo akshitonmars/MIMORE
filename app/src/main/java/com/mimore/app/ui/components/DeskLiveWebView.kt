@@ -1,17 +1,25 @@
 package com.mimore.app.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Color as AndroidColor
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,13 +48,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -60,24 +68,63 @@ import com.mimore.app.desk.DeskUrlHelper
 import com.mimore.app.ui.theme.FigtreeFontFamily
 import com.mimore.app.ui.theme.MimoreTheme
 
-/**
- * Hardware-accelerated view-only WebRTC viewport embedded inside Desk's frameless 16:10 canvas.
- * - Loads `session.viewOnlyUrl` (`interactive=false`) so accidental thumb taps don't interfere.
- * - Disables scroll/touch interception so vertical scrolling in the chat LazyColumn stays silky smooth.
- * - Crossfades cleanly from shimmer once the live viewer page loads.
- * - Fully destroys the WebView on disposal so zero WebRTC resources leak.
- */
-@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
-@Composable
-fun DeskLiveBrowserViewport(
-    session: DeskLiveSession,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    var isReady by remember(session.sessionId, session.viewOnlyUrl) { mutableStateOf(false) }
+private val WHITE_LABEL_DARK_BG = Color(0xFF121210)
+private const val READY_BRIDGE_NAME = "MimoreLiveBridge"
 
-    val webView = remember(session.sessionId, session.viewOnlyUrl) {
-        WebView(context).apply {
+/**
+ * Tiny JS snippet injected into the live viewer page to notify Android the moment
+ * Steel emits `steel:ready` (via DOM event or iframe postMessage) so our dark cover
+ * fades out cleanly without ever showing a Steel splash screen.
+ */
+private val READY_LISTENER_JS = """
+(function() {
+  if (window.__mimoreReadyHooked) return;
+  window.__mimoreReadyHooked = true;
+  function signalReady() {
+    try {
+      if (window.$READY_BRIDGE_NAME && typeof window.$READY_BRIDGE_NAME.onReady === 'function') {
+        window.$READY_BRIDGE_NAME.onReady();
+      }
+    } catch (_) {}
+  }
+  window.addEventListener('steel:ready', signalReady, { once: true });
+  document.addEventListener('steel:ready', signalReady, { once: true });
+  window.addEventListener('message', function(e) {
+    try {
+      var d = e && e.data;
+      if (d === 'steel:ready' || (d && (d.type === 'steel:ready' || d.event === 'steel:ready' || d.status === 'ready'))) {
+        signalReady();
+      }
+    } catch (_) {}
+  });
+})();
+""".trimIndent()
+
+/**
+ * Single retained hardware-accelerated WebView per Steel live session.
+ * - Loads `session.interactiveUrl` (`hideOverlay=true&hideInteractionDialog=true`) ONCE.
+ * - Toggling between inline view-only and Take Control re-attaches this exact WebView
+ *   and switches native touch-gating (`isUserInControl`) with ZERO reload or splash flash!
+ */
+class DeskLiveWebViewHandle(
+    context: Context,
+    val sessionId: String,
+    val interactiveUrl: String,
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var destroyed = false
+    private var postLoadTimer: Runnable? = null
+    private var safetyTimer: Runnable? = null
+
+    val isStreamReady = mutableStateOf(false)
+    @Volatile
+    private var userInControl: Boolean = false
+
+    val webView: WebView = createConfiguredWebView(context)
+
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+    private fun createConfiguredWebView(context: Context): WebView {
+        val wv = WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -101,135 +148,181 @@ fun DeskLiveBrowserViewport(
                 builtInZoomControls = false
                 displayZoomControls = false
             }
-            // View-only: never steal touches or vertical scroll gestures from LazyColumn.
-            setOnTouchListener { _, _ -> false }
+            // Native touch-gating:
+            // - Inline view-only (`userInControl=false`): swallows accidental taps while letting LazyColumn scroll smoothly.
+            // - Take Control (`userInControl=true`): sends all taps, drags, and keyboard input straight to the WebRTC stream.
+            setOnTouchListener { view, _ ->
+                view.parent?.requestDisallowInterceptTouchEvent(userInControl)
+                !userInControl
+            }
+            addJavascriptInterface(
+                object {
+                    @JavascriptInterface
+                    fun onReady() {
+                        mainHandler.post { markReady() }
+                    }
+                },
+                READY_BRIDGE_NAME,
+            )
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    if (newProgress >= 80 && !isReady) {
-                        isReady = true
+                    if (newProgress >= 35) {
+                        runCatching { view?.evaluateJavascript(READY_LISTENER_JS, null) }
                     }
                 }
             }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    isReady = true
+                    runCatching { view?.evaluateJavascript(READY_LISTENER_JS, null) }
+                    schedulePostLoadReady(700L)
                 }
             }
-            loadUrl(session.viewOnlyUrl)
+        }
+        scheduleSafetyFallback(2500L)
+        wv.loadUrl(interactiveUrl)
+        return wv
+    }
+
+    fun setUserInControl(inControl: Boolean) {
+        userInControl = inControl
+        mainHandler.post {
+            if (destroyed) return@post
+            webView.isFocusable = inControl
+            webView.isFocusableInTouchMode = inControl
+            webView.settings.setSupportZoom(inControl)
+            webView.settings.builtInZoomControls = inControl
+            if (inControl) {
+                webView.requestFocus()
+            } else {
+                webView.clearFocus()
+            }
         }
     }
 
-    DisposableEffect(webView) {
-        onDispose {
-            runCatching {
-                webView.stopLoading()
-                webView.loadUrl("about:blank")
-                webView.onPause()
-                webView.removeAllViews()
-                webView.destroy()
-            }
-        }
+    fun detachFromParent(): WebView {
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        return webView
     }
 
-    Box(modifier = modifier) {
-        AndroidView(
-            factory = { webView },
-            update = { view ->
-                if (view.url != session.viewOnlyUrl && view.originalUrl != session.viewOnlyUrl) {
-                    view.loadUrl(session.viewOnlyUrl)
-                }
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .alpha(if (isReady) 1f else 0.02f),
-        )
+    private fun markReady() {
+        if (destroyed || isStreamReady.value) return
+        cancelTimers()
+        isStreamReady.value = true
+    }
 
-        // Subtle shimmer placeholder visible until the live WebRTC viewer finishes loading.
-        androidx.compose.animation.AnimatedVisibility(
-            visible = !isReady,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(340)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MimoreTheme.palette.secondaryBackground),
-            ) {
-                DeskLiveFrameShimmerPlaceholder()
-            }
+    private fun schedulePostLoadReady(delayMs: Long) {
+        if (destroyed || isStreamReady.value || postLoadTimer != null) return
+        val r = Runnable { markReady() }
+        postLoadTimer = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun scheduleSafetyFallback(delayMs: Long) {
+        if (destroyed || isStreamReady.value) return
+        val r = Runnable { markReady() }
+        safetyTimer = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelTimers() {
+        postLoadTimer?.let { mainHandler.removeCallbacks(it) }
+        safetyTimer?.let { mainHandler.removeCallbacks(it) }
+        postLoadTimer = null
+        safetyTimer = null
+    }
+
+    fun destroy() {
+        if (destroyed) return
+        destroyed = true
+        cancelTimers()
+        runCatching {
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.stopLoading()
+            webView.removeJavascriptInterface(READY_BRIDGE_NAME)
+            webView.loadUrl("about:blank")
+            webView.onPause()
+            webView.removeAllViews()
+            webView.destroy()
         }
     }
 }
 
 /**
- * Fullscreen / spacious interactive "Take control" overlay where touch & keyboard input
- * flow straight into Steel's live `interactive_url` WebRTC viewer.
+ * White-labeled inline view-only WebRTC viewport.
+ * Reuses the retained [DeskLiveWebViewHandle] so toggling Take Control never reloads or flashes.
  */
-@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun DeskLiveBrowserViewport(
+    handle: DeskLiveWebViewHandle,
+    modifier: Modifier = Modifier,
+) {
+    val ready by handle.isStreamReady
+    val coverAlpha by animateFloatAsState(
+        targetValue = if (ready) 0f else 1f,
+        animationSpec = tween(durationMillis = 300),
+        label = "live_cover_alpha",
+    )
+
+    DisposableEffect(handle) {
+        handle.setUserInControl(false)
+        onDispose {}
+    }
+
+    Box(modifier = modifier.background(WHITE_LABEL_DARK_BG)) {
+        AndroidView(
+            factory = { handle.detachFromParent() },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Transparent non-consuming layer prevents accidental taps from triggering the WebView in view-only mode
+        // while letting vertical scroll gestures pass straight through to LazyColumn.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(handle) {
+                    // Intentionally do NOT consume drag/scroll events so LazyColumn scrolls smoothly.
+                },
+        )
+
+        if (coverAlpha > 0.01f) {
+            WhiteLabelBrowserCover(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = coverAlpha },
+            )
+        }
+    }
+}
+
+/**
+ * Fullscreen interactive "Take control" overlay reusing the exact same retained [DeskLiveWebViewHandle].
+ * Zero reload, zero Steel splash, instant native touch/keyboard handoff.
+ */
 @Composable
 fun DeskTakeControlOverlay(
+    handle: DeskLiveWebViewHandle,
     session: DeskLiveSession,
     activeUrl: String,
     pauseReason: String?,
     onDoneResume: () -> Unit,
 ) {
     val p = MimoreTheme.palette
-    val context = LocalContext.current
     val doneInteraction = remember { MutableInteractionSource() }
-    var isReady by remember(session.sessionId, session.interactiveUrl) { mutableStateOf(false) }
+    val ready by handle.isStreamReady
+    val coverAlpha by animateFloatAsState(
+        targetValue = if (ready) 0f else 1f,
+        animationSpec = tween(durationMillis = 300),
+        label = "control_cover_alpha",
+    )
 
     BackHandler(enabled = true) {
         onDoneResume()
     }
 
-    val webView = remember(session.sessionId, session.interactiveUrl) {
-        WebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            setBackgroundColor(if (p.isDark) 0xFF141311.toInt() else 0xFFF4F1EC.toInt())
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            isFocusable = true
-            isFocusableInTouchMode = true
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                mediaPlaybackRequiresUserGesture = false
-                loadWithOverviewMode = true
-                useWideViewPort = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                cacheMode = WebSettings.LOAD_DEFAULT
-                setSupportZoom(true)
-                builtInZoomControls = true
-                displayZoomControls = false
-            }
-            webChromeClient = object : WebChromeClient() {
-                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    if (newProgress >= 80 && !isReady) {
-                        isReady = true
-                    }
-                }
-            }
-            webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    isReady = true
-                    view?.requestFocus()
-                }
-            }
-            loadUrl(session.interactiveUrl)
-        }
-    }
-
-    DisposableEffect(webView) {
+    DisposableEffect(handle) {
+        handle.setUserInControl(true)
         onDispose {
-            runCatching {
-                webView.stopLoading()
-                webView.loadUrl("about:blank")
-                webView.onPause()
-                webView.removeAllViews()
-                webView.destroy()
-            }
+            handle.setUserInControl(false)
         }
     }
 
@@ -243,7 +336,7 @@ fun DeskTakeControlOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(p.background)
-            .pointerInput(Unit) {
+            .pointerInput(session.sessionId) {
                 awaitPointerEventScope {
                     while (true) {
                         awaitPointerEvent()
@@ -289,27 +382,25 @@ fun DeskTakeControlOverlay(
                 }
             }
 
-            // Full interactive WebRTC viewport
+            // Same retained WebRTC viewport — instant switch with zero reconnect splash
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(p.secondaryBackground),
+                    .background(WHITE_LABEL_DARK_BG),
             ) {
                 AndroidView(
-                    factory = { webView },
+                    factory = { handle.detachFromParent() },
                     modifier = Modifier.fillMaxSize(),
                 )
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = !isReady,
-                    enter = fadeIn(tween(150)),
-                    exit = fadeOut(tween(320)),
-                ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        DeskLiveFrameShimmerPlaceholder()
-                    }
+                if (coverAlpha > 0.01f) {
+                    WhiteLabelBrowserCover(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = coverAlpha },
+                    )
                 }
             }
 
@@ -373,31 +464,64 @@ fun DeskExpandIcon(
         val stroke = s * 0.11f
         val pad = s * 0.16f
         val arm = s * 0.28f
-        // Top-right corner
         drawLine(tint, Offset(s - pad - arm, pad), Offset(s - pad, pad), strokeWidth = stroke, cap = StrokeCap.Round)
         drawLine(tint, Offset(s - pad, pad), Offset(s - pad, pad + arm), strokeWidth = stroke, cap = StrokeCap.Round)
         drawLine(tint, Offset(s * 0.56f, s * 0.44f), Offset(s - pad, pad), strokeWidth = stroke, cap = StrokeCap.Round)
-        // Bottom-left corner
         drawLine(tint, Offset(pad, s - pad - arm), Offset(pad, s - pad), strokeWidth = stroke, cap = StrokeCap.Round)
         drawLine(tint, Offset(pad, s - pad), Offset(pad + arm, s - pad), strokeWidth = stroke, cap = StrokeCap.Round)
         drawLine(tint, Offset(s * 0.44f, s * 0.56f), Offset(pad, s - pad), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 
+/**
+ * Mimore's clean, frameless white-label dark cover (`#121210`) with a subtle breathing shimmer
+ * and quiet muted text — completely hides Steel's branded loading/error splash screens.
+ */
 @Composable
-private fun DeskLiveFrameShimmerPlaceholder() {
-    val p = MimoreTheme.palette
+private fun WhiteLabelBrowserCover(
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "mimore_browser_cover")
+    val shift by transition.animateFloat(
+        initialValue = -260f,
+        targetValue = 980f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1550, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "cover_shimmer_x",
+    )
+    val breathe by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 0.92f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "cover_text_breathe",
+    )
+
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(p.secondaryBackground),
+        modifier = modifier
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        WHITE_LABEL_DARK_BG,
+                        Color(0xFF1C1B18),
+                        WHITE_LABEL_DARK_BG,
+                    ),
+                    start = Offset(shift, 0f),
+                    end = Offset(shift + 320f, 180f),
+                ),
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "Connecting live browser…",
+            text = "Connecting browser…",
             fontFamily = FigtreeFontFamily,
             fontSize = 12.5.sp,
-            color = p.mutedText,
+            fontWeight = FontWeight.Normal,
+            color = Color(0xFF8C8880).copy(alpha = breathe),
         )
     }
 }

@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity() {
                 val deskLiveFrames by viewModel.deskLiveFrames.collectAsStateWithLifecycle()
                 val deskLiveSessions by viewModel.deskLiveSessions.collectAsStateWithLifecycle()
                 val deskActiveControlSession by viewModel.deskActiveControlSession.collectAsStateWithLifecycle()
+                val deskActiveChallenges by viewModel.deskActiveChallenges.collectAsStateWithLifecycle()
                 val deskMessageFrames by viewModel.deskMessageFrames.collectAsStateWithLifecycle()
                 val deskTabThumbnails by viewModel.deskTabThumbnails.collectAsStateWithLifecycle()
                 val deskTurnRunning by viewModel.deskTurnRunning.collectAsStateWithLifecycle()
@@ -683,6 +684,7 @@ class MainActivity : ComponentActivity() {
                                 liveFrames = deskLiveFrames,
                                 liveSessions = deskLiveSessions,
                                 activeControlSession = deskActiveControlSession,
+                                activeChallenges = deskActiveChallenges,
                                 messageFrames = deskMessageFrames,
                                 tabThumbnails = deskTabThumbnails,
                                 isTurnRunning = deskTurnRunning,

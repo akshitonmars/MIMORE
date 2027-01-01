@@ -20,6 +20,7 @@ import {
   isSearchEngineUrl,
   truncateMarkdown,
 } from './cloudflareBrowser.js';
+import { getNeonConfig, getNeonSql } from './neon.js';
 
 const STEEL_API_BASE = 'https://api.steel.dev/v1';
 const DEFAULT_STEEL_TIMEOUT_MS = 22000;
@@ -385,13 +386,141 @@ const LIVE_COMMAND_TIMEOUT_MS = 18000;
 const LIVE_SCREENSHOT_TIMEOUT_MS = 10000;
 const LIVE_RELEASE_TIMEOUT_MS = 6000;
 const MAX_PAUSE_WAIT_MS = 180_000; // 3 minutes max while human is in control
+const CONTROL_POLL_INTERVAL_MS = 900;
 
 /**
- * In-memory registry tracking active live browser sessions so
- * POST /desk/session/control can pause, resume, or immediately release them.
+ * In-memory fast-path cache backed by Neon Postgres (`public.desk_live_sessions`)
+ * so POST /desk/session/control and POST /desk/chat/stream stay synchronized even
+ * across separate Vercel serverless instances.
  * NEVER store or log tokenized debugUrl values here.
  */
 const activeSessionControls = new Map();
+let deskSessionsTableReady = false;
+
+function resolveOptionalSql(sqlOverride = null) {
+  if (sqlOverride) return sqlOverride;
+  try {
+    if (!getNeonConfig().configured) return null;
+    return getNeonSql();
+  } catch {
+    return null;
+  }
+}
+
+async function ensureDeskSessionsTable(sql) {
+  if (!sql || deskSessionsTableReady) return;
+  try {
+    await sql`
+      CREATE TABLE IF NOT EXISTS public.desk_live_sessions (
+        session_id text PRIMARY KEY,
+        owner_user_id uuid NOT NULL,
+        status text NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'paused', 'released')),
+        current_url text NOT NULL DEFAULT '',
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )
+    `;
+    deskSessionsTableReady = true;
+  } catch (err) {
+    console.warn('[steelBrowser] desk_live_sessions ensure skipped:', String(err?.message || err).slice(0, 100));
+  }
+}
+
+export async function upsertPersistedSessionState(
+  sessionId,
+  { ownerUserId = '', status = 'running', currentUrl = '', sql = null } = {},
+) {
+  const id = sanitizeSessionId(sessionId);
+  const client = resolveOptionalSql(sql);
+  if (!id || !client) return false;
+  const safeStatus = (status === 'paused' || status === 'released') ? status : 'running';
+  const safeOwner = String(ownerUserId || '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(safeOwner)) {
+    // Allow status update on existing row even if caller doesn't pass UUID
+    try {
+      await ensureDeskSessionsTable(client);
+      await client`
+        UPDATE public.desk_live_sessions
+        SET status = ${safeStatus},
+            current_url = CASE WHEN ${String(currentUrl || '')} <> '' THEN ${String(currentUrl || '').slice(0, 1000)} ELSE current_url END,
+            updated_at = now()
+        WHERE session_id = ${id}
+      `;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    await ensureDeskSessionsTable(client);
+    await client`
+      INSERT INTO public.desk_live_sessions (session_id, owner_user_id, status, current_url, updated_at)
+      VALUES (${id}, ${safeOwner}::uuid, ${safeStatus}, ${String(currentUrl || '').slice(0, 1000)}, now())
+      ON CONFLICT (session_id) DO UPDATE
+      SET status = CASE
+            WHEN public.desk_live_sessions.owner_user_id = EXCLUDED.owner_user_id THEN EXCLUDED.status
+            ELSE public.desk_live_sessions.status
+          END,
+          current_url = CASE
+            WHEN public.desk_live_sessions.owner_user_id = EXCLUDED.owner_user_id AND EXCLUDED.current_url <> '' THEN EXCLUDED.current_url
+            ELSE public.desk_live_sessions.current_url
+          END,
+          updated_at = now()
+      WHERE public.desk_live_sessions.owner_user_id = EXCLUDED.owner_user_id
+    `;
+    return true;
+  } catch (err) {
+    console.warn('[steelBrowser] persist session state failed:', String(err?.message || err).slice(0, 100));
+    return false;
+  }
+}
+
+export async function readPersistedSessionState(sessionId, { sql = null } = {}) {
+  const id = sanitizeSessionId(sessionId);
+  const client = resolveOptionalSql(sql);
+  if (!id || !client) return null;
+  try {
+    await ensureDeskSessionsTable(client);
+    const [row] = await client`
+      SELECT session_id, owner_user_id::text AS owner_user_id, status, current_url, updated_at
+      FROM public.desk_live_sessions
+      WHERE session_id = ${id}
+      LIMIT 1
+    `;
+    if (!row) return null;
+    return {
+      id: row.session_id,
+      ownerUserId: row.owner_user_id || '',
+      status: row.status || 'running',
+      currentUrl: row.current_url || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+const BOT_CHALLENGE_RE = /\b(just a moment|verify you are human|checking your browser|attention required|access denied|cloudflare|turnstile|cf[-_]?challenge|cf[-_]?ray|recaptcha|hcaptcha|are you a robot|security check|ddos protection|please wait while we verify)\b/i;
+
+/**
+ * Detects Cloudflare / Turnstile / bot verification interstitial screens
+ * from page URL, title, visible markdown, or interactive snapshot text.
+ */
+export function detectBotChallenge({ url = '', title = '', markdown = '', snapshotText = '' } = {}) {
+  const lowerUrl = String(url || '').toLowerCase();
+  if (/challenges\.cloudflare\.com|\/cdn-cgi\/challenge-platform|\/captcha|\/challenge\//.test(lowerUrl)) {
+    return { isChallenge: true, reason: 'cloudflare_url' };
+  }
+  const head = `${String(title || '')}\n${String(markdown || '').slice(0, 1400)}\n${String(snapshotText || '').slice(0, 1400)}`;
+  if (BOT_CHALLENGE_RE.test(head)) {
+    // Only flag short/challenge-like pages or explicit title/challenge widget hits
+    const titleHit = /\b(just a moment|attention required|access denied|checking your browser|verify you are human|security check)\b/i.test(String(title || ''));
+    const widgetHit = /\b(verify you are human|checking your browser|cf[-_]?turnstile|challenges\.cloudflare\.com|recaptcha|hcaptcha|are you a robot)\b/i.test(head);
+    const shortDenied = /\baccess denied\b/i.test(head) && String(markdown || '').length < 1800;
+    if (titleHit || widgetHit || shortDenied) {
+      return { isChallenge: true, reason: titleHit ? 'challenge_title' : 'challenge_widget' };
+    }
+  }
+  return { isChallenge: false, reason: null };
+}
 
 function sanitizeSessionId(raw) {
   const s = String(raw || '').trim();
@@ -400,19 +529,31 @@ function sanitizeSessionId(raw) {
   return s;
 }
 
+/**
+ * Builds white-labeled viewer URLs from Steel's tokenized `session.debugUrl`.
+ * Always appends `hideOverlay=true&hideInteractionDialog=true` so Steel's branded
+ * splash screen and "Click to interact" overlay are completely hidden.
+ */
 export function buildViewerUrls(rawDebugUrl) {
-  const interactiveUrl = String(rawDebugUrl || '').trim();
-  if (!interactiveUrl) return { viewOnlyUrl: '', interactiveUrl: '' };
+  const raw = String(rawDebugUrl || '').trim();
+  if (!raw) return { viewOnlyUrl: '', interactiveUrl: '' };
   try {
-    const parsed = new URL(interactiveUrl);
+    const parsed = new URL(raw);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return { viewOnlyUrl: '', interactiveUrl: '' };
     }
     const viewOnly = new URL(parsed.toString());
     viewOnly.searchParams.set('interactive', 'false');
+    viewOnly.searchParams.set('hideOverlay', 'true');
+    viewOnly.searchParams.set('hideInteractionDialog', 'true');
+
+    const interactive = new URL(parsed.toString());
+    interactive.searchParams.set('hideOverlay', 'true');
+    interactive.searchParams.set('hideInteractionDialog', 'true');
+
     return {
       viewOnlyUrl: viewOnly.toString(),
-      interactiveUrl: parsed.toString(),
+      interactiveUrl: interactive.toString(),
     };
   } catch {
     return { viewOnlyUrl: '', interactiveUrl: '' };
@@ -472,66 +613,121 @@ export function isLiveSessionReleased(sessionId) {
   return Boolean(activeSessionControls.get(id)?.released);
 }
 
-export function pauseLiveSession(sessionId, { ownerUserId = '' } = {}) {
+export async function syncLiveSessionState(sessionId, { sql = null } = {}) {
   const id = sanitizeSessionId(sessionId);
-  if (!id) return { ok: false, status: 400, error: 'Invalid session_id' };
-  const entry = activeSessionControls.get(id);
-  if (entry && entry.ownerUserId && ownerUserId && entry.ownerUserId !== ownerUserId) {
-    return { ok: false, status: 403, error: 'Forbidden' };
+  if (!id) return null;
+  const persisted = await readPersistedSessionState(id, { sql });
+  if (persisted) {
+    let entry = activeSessionControls.get(id);
+    if (!entry) {
+      entry = registerLiveSession(id, { ownerUserId: persisted.ownerUserId });
+    }
+    if (persisted.status === 'released') {
+      entry.released = true;
+      entry.paused = false;
+      resolveWaiters(entry, 'released');
+    } else if (persisted.status === 'paused') {
+      entry.paused = true;
+      if (!entry.pausedAt) entry.pausedAt = Date.now();
+    } else if (persisted.status === 'running' && entry.paused) {
+      entry.paused = false;
+      entry.pausedAt = 0;
+      resolveWaiters(entry, 'resumed');
+    }
+    return { status: persisted.status, ownerUserId: persisted.ownerUserId, currentUrl: persisted.currentUrl };
   }
-  if (!entry) {
-    // Allow pausing even if control request hits a warm worker before registration
-    // (or record pause intent cleanly).
-    const created = registerLiveSession(id, { ownerUserId });
-    created.paused = true;
-    created.pausedAt = Date.now();
-    return { ok: true, paused: true, session_id: id, registered: false };
-  }
-  if (entry.released) {
-    return { ok: false, status: 409, error: 'Session already released' };
-  }
-  entry.paused = true;
-  entry.pausedAt = Date.now();
-  return { ok: true, paused: true, session_id: id, registered: true };
+  const local = activeSessionControls.get(id);
+  if (!local) return null;
+  return {
+    status: local.released ? 'released' : (local.paused ? 'paused' : 'running'),
+    ownerUserId: local.ownerUserId,
+    currentUrl: '',
+  };
 }
 
-export function resumeLiveSession(sessionId, { ownerUserId = '' } = {}) {
+export async function pauseLiveSession(sessionId, { ownerUserId = '', currentUrl = '', sql = null } = {}) {
   const id = sanitizeSessionId(sessionId);
   if (!id) return { ok: false, status: 400, error: 'Invalid session_id' };
   const entry = activeSessionControls.get(id);
   if (entry && entry.ownerUserId && ownerUserId && entry.ownerUserId !== ownerUserId) {
     return { ok: false, status: 403, error: 'Forbidden' };
   }
-  if (!entry) {
-    return { ok: true, paused: false, session_id: id, registered: false };
+  // Also enforce ownership against persisted Neon row when hitting a different Vercel instance
+  const persisted = await readPersistedSessionState(id, { sql });
+  if (persisted && persisted.ownerUserId && ownerUserId && persisted.ownerUserId !== ownerUserId) {
+    return { ok: false, status: 403, error: 'Forbidden' };
   }
-  if (entry.released) {
+  if (entry?.released || persisted?.status === 'released') {
     return { ok: false, status: 409, error: 'Session already released' };
   }
-  entry.paused = false;
-  entry.pausedAt = 0;
-  resolveWaiters(entry, 'resumed');
-  return { ok: true, paused: false, session_id: id, registered: true };
+  if (!entry) {
+    const created = registerLiveSession(id, { ownerUserId: ownerUserId || persisted?.ownerUserId || '' });
+    created.paused = true;
+    created.pausedAt = Date.now();
+  } else {
+    entry.paused = true;
+    entry.pausedAt = Date.now();
+  }
+  await upsertPersistedSessionState(id, {
+    ownerUserId: ownerUserId || entry?.ownerUserId || persisted?.ownerUserId || '',
+    status: 'paused',
+    currentUrl,
+    sql,
+  });
+  return { ok: true, paused: true, status: 'paused', session_id: id, registered: Boolean(entry) };
+}
+
+export async function resumeLiveSession(sessionId, { ownerUserId = '', currentUrl = '', sql = null } = {}) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return { ok: false, status: 400, error: 'Invalid session_id' };
+  const entry = activeSessionControls.get(id);
+  if (entry && entry.ownerUserId && ownerUserId && entry.ownerUserId !== ownerUserId) {
+    return { ok: false, status: 403, error: 'Forbidden' };
+  }
+  const persisted = await readPersistedSessionState(id, { sql });
+  if (persisted && persisted.ownerUserId && ownerUserId && persisted.ownerUserId !== ownerUserId) {
+    return { ok: false, status: 403, error: 'Forbidden' };
+  }
+  if (entry?.released || persisted?.status === 'released') {
+    return { ok: false, status: 409, error: 'Session already released' };
+  }
+  if (entry) {
+    entry.paused = false;
+    entry.pausedAt = 0;
+    resolveWaiters(entry, 'resumed');
+  }
+  await upsertPersistedSessionState(id, {
+    ownerUserId: ownerUserId || entry?.ownerUserId || persisted?.ownerUserId || '',
+    status: 'running',
+    currentUrl,
+    sql,
+  });
+  return { ok: true, paused: false, status: 'running', session_id: id, registered: Boolean(entry) };
 }
 
 export async function waitWhileSessionPaused(
   sessionId,
-  { signal = null, maxWaitMs = MAX_PAUSE_WAIT_MS } = {},
+  { signal = null, maxWaitMs = MAX_PAUSE_WAIT_MS, sql = null, pollIntervalMs = CONTROL_POLL_INTERVAL_MS } = {},
 ) {
   const id = sanitizeSessionId(sessionId);
   if (!id) return { paused: false, resumed: false, released: false, timedOut: false, aborted: false };
-  const entry = activeSessionControls.get(id);
-  if (!entry) return { paused: false, resumed: false, released: false, timedOut: false, aborted: false };
-  if (entry.released) return { paused: false, resumed: false, released: true, timedOut: false, aborted: false };
-  if (!entry.paused) return { paused: false, resumed: false, released: false, timedOut: false, aborted: false };
+
+  // Sync from Neon first in case `pause` or `release` hit a different Vercel instance.
+  const synced = await syncLiveSessionState(id, { sql });
+  let entry = activeSessionControls.get(id);
+  if (!entry) return { paused: false, resumed: false, released: synced?.status === 'released', timedOut: false, aborted: false };
+  if (entry.released || synced?.status === 'released') return { paused: false, resumed: false, released: true, timedOut: false, aborted: false };
+  if (!entry.paused && synced?.status !== 'paused') return { paused: false, resumed: false, released: false, timedOut: false, aborted: false };
   if (signal?.aborted) return { paused: true, resumed: false, released: false, timedOut: false, aborted: true };
 
   const waitOutcome = await new Promise((resolve) => {
     let settled = false;
+    let pollTimer = null;
     const finish = (reason) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (pollTimer) clearInterval(pollTimer);
       if (signal && onAbort) {
         try {
           signal.removeEventListener('abort', onAbort);
@@ -547,11 +743,30 @@ export async function waitWhileSessionPaused(
     const timer = setTimeout(() => finish('timeout'), Math.max(100, Math.min(MAX_PAUSE_WAIT_MS, maxWaitMs)));
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     entry.waiters.push(finish);
+
+    // Cross-instance DB poll so resume/release from another Vercel worker wakes us within <1s.
+    if (resolveOptionalSql(sql)) {
+      pollTimer = setInterval(async () => {
+        if (settled) return;
+        const p = await readPersistedSessionState(id, { sql });
+        if (!p || settled) return;
+        if (p.status === 'released') {
+          entry.released = true;
+          entry.paused = false;
+          finish('released');
+        } else if (p.status === 'running') {
+          entry.paused = false;
+          entry.pausedAt = 0;
+          finish('resumed');
+        }
+      }, Math.max(250, pollIntervalMs));
+    }
   });
 
   if (waitOutcome === 'timeout') {
     entry.paused = false;
     entry.pausedAt = 0;
+    await upsertPersistedSessionState(id, { ownerUserId: entry.ownerUserId, status: 'running', sql });
   }
 
   return {
@@ -561,6 +776,45 @@ export async function waitWhileSessionPaused(
     timedOut: waitOutcome === 'timeout',
     aborted: waitOutcome === 'aborted' || Boolean(signal?.aborted),
   };
+}
+
+/**
+ * Waits up to `windowMs` (default 12s) on a Cloudflare/bot challenge screen
+ * to see if the user taps "Take control".
+ * - If user taps Take control -> stays paused until Done, resume Desk.
+ * - If user doesn't tap within 12s -> returns `{ timedOut: true, userTookControl: false }`
+ *   so Desk pivots cleanly to alternative sources.
+ */
+export async function waitForChallengeTakeoverWindow(
+  sessionId,
+  { signal = null, windowMs = 12000, sql = null, pollIntervalMs = 500, maxPauseWaitMs = MAX_PAUSE_WAIT_MS } = {},
+) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return { userTookControl: false, resumed: false, released: false, timedOut: true, aborted: false };
+  const deadline = Date.now() + Math.max(200, windowMs);
+
+  while (Date.now() < deadline) {
+    if (signal?.aborted) {
+      return { userTookControl: false, resumed: false, released: false, timedOut: false, aborted: true };
+    }
+    const synced = await syncLiveSessionState(id, { sql });
+    if (synced?.status === 'released' || isLiveSessionReleased(id)) {
+      return { userTookControl: false, resumed: false, released: true, timedOut: false, aborted: false };
+    }
+    if (synced?.status === 'paused' || isLiveSessionPaused(id)) {
+      const waitRes = await waitWhileSessionPaused(id, { signal, maxWaitMs: maxPauseWaitMs, sql });
+      return {
+        userTookControl: true,
+        resumed: waitRes.resumed,
+        released: waitRes.released,
+        timedOut: waitRes.timedOut,
+        aborted: waitRes.aborted,
+      };
+    }
+    await new Promise((r) => setTimeout(r, Math.min(pollIntervalMs, Math.max(50, deadline - Date.now()))));
+  }
+
+  return { userTookControl: false, resumed: false, released: false, timedOut: true, aborted: false };
 }
 
 export function unregisterLiveSession(sessionId) {
@@ -636,6 +890,7 @@ export async function createSteelLiveSession({
     }
 
     registerLiveSession(sessionId, { ownerUserId });
+    await upsertPersistedSessionState(sessionId, { ownerUserId, status: 'running' });
     return {
       ok: true,
       session_id: sessionId,
@@ -684,12 +939,16 @@ export async function releaseSteelSession(
 
 export async function releaseLiveSession(
   sessionId,
-  { ownerUserId = '', env = process.env, fetchImpl = fetch } = {},
+  { ownerUserId = '', env = process.env, fetchImpl = fetch, sql = null } = {},
 ) {
   const id = sanitizeSessionId(sessionId);
   if (!id) return { ok: false, status: 400, error: 'Invalid session_id' };
   const entry = activeSessionControls.get(id);
   if (entry && entry.ownerUserId && ownerUserId && entry.ownerUserId !== ownerUserId) {
+    return { ok: false, status: 403, error: 'Forbidden' };
+  }
+  const persisted = await readPersistedSessionState(id, { sql });
+  if (persisted && persisted.ownerUserId && ownerUserId && persisted.ownerUserId !== ownerUserId) {
     return { ok: false, status: 403, error: 'Forbidden' };
   }
   if (entry) {
@@ -698,8 +957,13 @@ export async function releaseLiveSession(
     resolveWaiters(entry, 'released');
     activeSessionControls.delete(id);
   }
+  await upsertPersistedSessionState(id, {
+    ownerUserId: ownerUserId || entry?.ownerUserId || persisted?.ownerUserId || '',
+    status: 'released',
+    sql,
+  });
   const rel = await releaseSteelSession(id, { env, fetchImpl });
-  return { ok: true, released: true, session_id: id, steel_released: Boolean(rel?.ok) };
+  return { ok: true, released: true, status: 'released', session_id: id, steel_released: Boolean(rel?.ok) };
 }
 
 /**

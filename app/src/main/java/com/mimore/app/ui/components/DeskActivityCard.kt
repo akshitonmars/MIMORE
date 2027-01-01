@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.data.db.DeskMessageEntity
+import com.mimore.app.desk.DeskChallengeNotice
 import com.mimore.app.desk.DeskLiveFrame
 import com.mimore.app.desk.DeskLiveSession
 import com.mimore.app.desk.DeskStepRecord
@@ -77,6 +78,8 @@ fun DeskActivityCard(
     message: DeskMessageEntity,
     latestFrame: DeskLiveFrame?,
     liveSession: DeskLiveSession? = null,
+    liveWebViewHandle: DeskLiveWebViewHandle? = null,
+    challengeNotice: DeskChallengeNotice? = null,
     isControlExpanded: Boolean = false,
     capturedFrames: List<DeskLiveFrame>,
     steps: List<DeskStepRecord>,
@@ -93,7 +96,7 @@ fun DeskActivityCard(
         .ifBlank { message.lastFrameUrl }
     val frameTitle = latestFrame?.title?.takeIf { it.isNotBlank() } ?: message.lastFrameTitle
     val hasFrame = !frameBase64.isNullOrBlank()
-    val hasLiveVideo = liveSession != null && message.isRunning && !isControlExpanded
+    val hasLiveVideo = liveSession != null && liveWebViewHandle != null && message.isRunning && !isControlExpanded
 
     var expanded by remember(message.id, message.isRunning) { mutableStateOf(message.isRunning) }
 
@@ -290,9 +293,9 @@ fun DeskActivityCard(
                             }
                         },
                 ) {
-                    if (hasLiveVideo && liveSession != null) {
+                    if (hasLiveVideo && liveWebViewHandle != null) {
                         DeskLiveBrowserViewport(
-                            session = liveSession,
+                            handle = liveWebViewHandle,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
@@ -314,6 +317,18 @@ fun DeskActivityCard(
                             }
                         }
                     }
+                }
+
+                // Quiet Cloudflare / bot-check handoff caption (zero loud warning boxes or dots)
+                if (hasLiveVideo && challengeNotice != null) {
+                    Text(
+                        text = challengeNotice.message,
+                        fontFamily = FigtreeFontFamily,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        color = p.warning,
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    )
                 }
 
                 // Quiet controls bar directly beneath the viewport (plain text/icons, zero loud pills)

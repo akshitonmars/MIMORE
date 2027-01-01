@@ -28,6 +28,7 @@ import {
 import {
   buildHighlightPulseScript,
   buildViewerUrls,
+  detectBotChallenge,
   fetchSteelScrape,
   parseSteelScrapeResponse,
   pauseLiveSession,
@@ -913,12 +914,18 @@ test('buildStreamPromptContext budgets latest page more generously and normalize
   assert.equal(forced.sources.length, 1);
 });
 
-test('buildViewerUrls derives view_only_url and preserves interactive_url', () => {
+test('buildViewerUrls derives view_only_url and interactive_url with white-label query params', () => {
   const urls = buildViewerUrls('https://app.steel.dev/v1/sessions/sess_123/debug?token=abc123');
-  assert.equal(urls.interactiveUrl, 'https://app.steel.dev/v1/sessions/sess_123/debug?token=abc123');
-  const parsed = new URL(urls.viewOnlyUrl);
-  assert.equal(parsed.searchParams.get('interactive'), 'false');
-  assert.equal(parsed.searchParams.get('token'), 'abc123');
+  const viewOnly = new URL(urls.viewOnlyUrl);
+  const interactive = new URL(urls.interactiveUrl);
+  assert.equal(viewOnly.searchParams.get('interactive'), 'false');
+  assert.equal(viewOnly.searchParams.get('hideOverlay'), 'true');
+  assert.equal(viewOnly.searchParams.get('hideInteractionDialog'), 'true');
+  assert.equal(viewOnly.searchParams.get('token'), 'abc123');
+  assert.equal(interactive.searchParams.get('interactive'), null);
+  assert.equal(interactive.searchParams.get('hideOverlay'), 'true');
+  assert.equal(interactive.searchParams.get('hideInteractionDialog'), 'true');
+  assert.equal(interactive.searchParams.get('token'), 'abc123');
 });
 
 test('live session control pauses, resumes, enforces ownership, and releases cleanly', async () => {
@@ -926,26 +933,154 @@ test('live session control pauses, resumes, enforces ownership, and releases cle
   registerLiveSession(sid, { ownerUserId: 'user_a' });
 
   // Wrong owner is rejected
-  const denied = pauseLiveSession(sid, { ownerUserId: 'user_b' });
+  const denied = await pauseLiveSession(sid, { ownerUserId: 'user_b' });
   assert.equal(denied.ok, false);
   assert.equal(denied.status, 403);
 
   // Correct owner pauses and resumes cleanly
-  assert.equal(pauseLiveSession(sid, { ownerUserId: 'user_a' }).ok, true);
+  assert.equal((await pauseLiveSession(sid, { ownerUserId: 'user_a' })).ok, true);
   const waitPromise = waitWhileSessionPaused(sid, { maxWaitMs: 2000 });
-  setTimeout(() => resumeLiveSession(sid, { ownerUserId: 'user_a' }), 25);
+  setTimeout(() => { resumeLiveSession(sid, { ownerUserId: 'user_a' }); }, 25);
   const waited = await waitPromise;
   assert.equal(waited.paused, true);
   assert.equal(waited.resumed, true);
   assert.equal(waited.released, false);
 
   // Release terminates waiter immediately
-  assert.equal(pauseLiveSession(sid, { ownerUserId: 'user_a' }).ok, true);
+  assert.equal((await pauseLiveSession(sid, { ownerUserId: 'user_a' })).ok, true);
   const waitRel = waitWhileSessionPaused(sid, { maxWaitMs: 2000 });
-  setTimeout(() => releaseLiveSession(sid, { ownerUserId: 'user_a', env: {} }), 20);
+  setTimeout(() => { releaseLiveSession(sid, { ownerUserId: 'user_a', env: {} }); }, 20);
   const waitedRel = await waitRel;
   assert.equal(waitedRel.released, true);
   unregisterLiveSession(sid);
+});
+
+test('detectBotChallenge detects Cloudflare interstitials and ignores normal pages', () => {
+  assert.equal(detectBotChallenge({ url: 'https://robu.in', title: 'Just a moment...', markdown: 'Checking your browser' }).isChallenge, true);
+  assert.equal(detectBotChallenge({ url: 'https://example.com', title: 'Attention Required! | Cloudflare', markdown: 'Access denied' }).isChallenge, true);
+  assert.equal(detectBotChallenge({ url: 'https://challenges.cloudflare.com/turnstile', title: 'Verify' }).isChallenge, true);
+  assert.equal(detectBotChallenge({ url: 'https://sparksin.vercel.app', title: 'Sparks In', markdown: 'Full product pricing table and details.' }).isChallenge, false);
+});
+
+test('runDeskChatStreamLoop handles Cloudflare challenge: emits challenge_detected, pivots on timeout, and continues in place on takeover', async () => {
+  // Case A: User does NOT take control within 12s window -> pivots cleanly
+  const eventsA = [];
+  let snapCountA = 0;
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'check https://blocked.example.com' }],
+    seedUrl: 'https://blocked.example.com',
+    taskMode: 'quick',
+    challengeAutoWaitMs: 1,
+    challengeTakeoverWindowMs: 50,
+    sleepFn: async () => {},
+    emit: (type, data) => eventsA.push({ type, data }),
+    createLiveSession: async () => ({
+      ok: true,
+      session_id: 'sess_ch_a',
+      view_only_url: 'https://steel.example/d?interactive=false&hideOverlay=true&hideInteractionDialog=true',
+      interactive_url: 'https://steel.example/d?hideOverlay=true&hideInteractionDialog=true',
+    }),
+    releaseLiveSessionFn: async () => ({ ok: true }),
+    sendCommands: async () => ({ ok: true, results: [] }),
+    captureLiveSnapshot: async (sid, opts) => {
+      if (opts?.fallbackUrl === 'https://alt.example.com') {
+        return {
+          ok: true,
+          url: 'https://alt.example.com',
+          title: 'Alternative Source',
+          markdown: 'Clean product data from alternative site.',
+          snapshotText: '',
+          links: [],
+          maxScroll: 0,
+          source: 'steel',
+        };
+      }
+      snapCountA += 1;
+      return {
+        ok: true,
+        url: 'https://blocked.example.com',
+        title: 'Just a moment...',
+        markdown: 'Verify you are human',
+        snapshotText: 'cf-turnstile',
+        links: [],
+        maxScroll: 0,
+        source: 'steel',
+      };
+    },
+    waitForChallengeWindow: async () => ({ userTookControl: false, resumed: false, released: false, timedOut: true, aborted: false }),
+    captureSessionScreenshot: async () => '',
+    callLlm: async () => ({ parsed: { mode: 'research', queries: ['alt source'] } }),
+    callSynthesis: async () => ({ text: 'Alternative result [1].' }),
+    searchWeb: async () => ({ provider: 'mock', summary: 'Alt summary', sources: [{ title: 'Alt', url: 'https://alt.example.com' }] }),
+    fetchHttp: async () => ({ ok: true, url: 'https://alt.example.com', title: 'Alt', markdown: 'A'.repeat(250), links: [], source: 'http' }),
+  });
+  assert.equal(eventsA.some((e) => e.type === 'challenge_detected' && e.data.session_id === 'sess_ch_a'), true);
+  assert.equal(snapCountA, 2); // initial + 1 retry after 3s wait
+  assert.equal(eventsA.some((e) => e.type === 'done' && !e.data.error), true);
+
+  // Case B: User takes control, solves challenge, taps Done, resume Desk -> continues in place with HUMAN_HANDOFF_COMPLETE note
+  const eventsB = [];
+  let synthPromptB = '';
+  let navCountB = 0;
+  let snapCountB = 0;
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'check https://robu.in/product/esp32' }],
+    seedUrl: 'https://robu.in/product/esp32',
+    taskMode: 'quick',
+    challengeAutoWaitMs: 1,
+    challengeTakeoverWindowMs: 50,
+    sleepFn: async () => {},
+    emit: (type, data) => eventsB.push({ type, data }),
+    createLiveSession: async () => ({
+      ok: true,
+      session_id: 'sess_ch_b',
+      view_only_url: 'https://steel.example/d?interactive=false&hideOverlay=true&hideInteractionDialog=true',
+      interactive_url: 'https://steel.example/d?hideOverlay=true&hideInteractionDialog=true',
+    }),
+    releaseLiveSessionFn: async () => ({ ok: true }),
+    sendCommands: async (sid, cmds) => {
+      if (cmds.some((c) => c.command === 'navigate')) navCountB += 1;
+      return { ok: true, results: [] };
+    },
+    captureLiveSnapshot: async () => {
+      snapCountB += 1;
+      if (snapCountB <= 2) {
+        return {
+          ok: true,
+          url: 'https://robu.in/product/esp32',
+          title: 'Just a moment...',
+          markdown: 'Checking your browser',
+          snapshotText: 'turnstile',
+          links: [],
+          maxScroll: 0,
+          source: 'steel',
+        };
+      }
+      return {
+        ok: true,
+        url: 'https://robu.in/cart',
+        title: 'Robu Cart',
+        markdown: 'ESP32 DevKit added to cart at Rs 399.',
+        snapshotText: '',
+        links: [],
+        maxScroll: 0,
+        source: 'steel',
+      };
+    },
+    waitForChallengeWindow: async () => ({ userTookControl: true, resumed: true, released: false, timedOut: false, aborted: false }),
+    captureSessionScreenshot: async () => 'IMG',
+    callLlm: async () => ({ parsed: { mode: 'chat' } }),
+    callSynthesis: async ({ userPrompt }) => {
+      synthPromptB = userPrompt;
+      return { text: 'ESP32 is in your Robu cart at Rs 399 [1].' };
+    },
+    searchWeb: async () => ({ provider: 'mock', summary: '', sources: [] }),
+    fetchHttp: async () => ({ ok: false }),
+  });
+  assert.equal(navCountB, 1); // NEVER re-navigated back to start URL after resume!
+  assert.ok(synthPromptB.includes('HUMAN_HANDOFF_COMPLETE'));
+  assert.ok(synthPromptB.includes('https://robu.in/cart'));
+  assert.equal(eventsB.some((e) => e.type === 'step' && e.data.status_text.includes('Continuing from robu.in')), true);
 });
 
 test('pickInteractiveExploreTarget and highlight pulse script behave cleanly', () => {

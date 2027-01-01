@@ -175,6 +175,7 @@ const HUMANIZE_SYSTEM_PROMPT = `You rewrite software release notes into friendly
 STRICT RULES:
 - Output ONLY a JSON object: {"bullets": ["...", "...", "..."]}
 - Write 3 to 5 short, crystal-clear bullet points (max 10 to 14 words each).
+- Summarize ONLY real, concrete changes actually mentioned in RAW_NOTES. NEVER invent generic filler like "App launches faster", "Subtle performance boosts", or "Minor visual tweaks" unless RAW_NOTES specifically mentions them.
 - Write as if telling a friend what just got better in the app they use every day.
 - STRICTLY FORBID all technical jargon: never mention API, WebRTC, SSE, HTTP, JSON, ViewModel, Compose, Room DB, CDP, keystore, Groq, Steel, Gemini, PR #, commit hashes, filenames, code names, endpoints, or developer terms.
 - Focus purely on what the user can see, feel, or do better now.

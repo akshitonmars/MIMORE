@@ -287,6 +287,7 @@ class MimoreMainViewModel @Inject constructor(
     val deskLiveFrames: StateFlow<Map<Long, DeskLiveFrame>> = deskChatEngine.liveFrames
     val deskLiveSessions: StateFlow<Map<Long, com.mimore.app.desk.DeskLiveSession>> = deskChatEngine.liveSessions
     val deskActiveControlSession: StateFlow<Pair<Long, com.mimore.app.desk.DeskLiveSession>?> = deskChatEngine.activeControlSession
+    val deskActiveChallenges: StateFlow<Map<Long, com.mimore.app.desk.DeskChallengeNotice>> = deskChatEngine.activeChallenges
     val deskMessageFrames: StateFlow<Map<Long, List<DeskLiveFrame>>> = deskChatEngine.messageFrames
     val deskTabThumbnails: StateFlow<Map<String, String>> = deskChatEngine.tabThumbnails
     val deskVisitedTabs: StateFlow<List<DeskVisitedTab>> = deskChatEngine.activeThreadTabs

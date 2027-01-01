@@ -21,6 +21,7 @@ import {
   captureLiveSessionSnapshot,
   captureSteelSessionScreenshot,
   createSteelLiveSession,
+  detectBotChallenge,
   fetchSteelScrape,
   highlightAndActInSession,
   isLiveSessionReleased,
@@ -30,6 +31,8 @@ import {
   resumeLiveSession,
   sendSteelCommands,
   unregisterLiveSession,
+  upsertPersistedSessionState,
+  waitForChallengeTakeoverWindow,
   waitWhileSessionPaused,
 } from './steelBrowser.js';
 import { getNeonSql, verifyNeonUser } from './neon.js';
@@ -1579,7 +1582,11 @@ export async function runDeskChatStreamLoop({
   captureLiveSnapshot = (sessionId, opts) => captureLiveSessionSnapshot(sessionId, opts),
   captureSessionScreenshot = (sessionId, opts) => captureSteelSessionScreenshot(sessionId, opts),
   waitWhilePaused = (sessionId, opts) => waitWhileSessionPaused(sessionId, opts),
+  waitForChallengeWindow = (sessionId, opts) => waitForChallengeTakeoverWindow(sessionId, opts),
   highlightAndAct = (sessionId, act, opts) => highlightAndActInSession(sessionId, act, opts),
+  sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
+  challengeAutoWaitMs = 3000,
+  challengeTakeoverWindowMs = 12000,
   ownerUserId = '',
   enableLiveSession = true,
   onLiveSessionCreated = () => {},
@@ -1600,7 +1607,15 @@ export async function runDeskChatStreamLoop({
   let liveSessionFailed = false;
   let liveNavCount = 0;
   let commandsApiSupported = true;
+  const handoffScratchpadNotes = [];
   const checkSessionStopped = () => checkAborted() || Boolean(activeLiveSession?.session_id && isLiveSessionReleased(activeLiveSession.session_id));
+
+  const recordHandoffComplete = (currentUrl) => {
+    const safeUrl = String(currentUrl || lastLiveUrl || 'the current page').trim();
+    const note = `HUMAN_HANDOFF_COMPLETE: The user just took control of the browser and returned control to you. You are ALREADY on ${safeUrl}. Inspect the current snapshot and continue the remaining steps directly from this exact page. Do NOT navigate back to the homepage or restart the search unless the current page is broken.`;
+    handoffScratchpadNotes.push(note);
+    return note;
+  };
 
   const ensureLiveSession = async () => {
     if (!enableLiveSession || liveSessionFailed || activeLiveSession || checkAborted()) return activeLiveSession;
@@ -1634,17 +1649,86 @@ export async function runDeskChatStreamLoop({
     }
     if (waitRes.resumed) {
       // User finished interacting / logging in; capture fresh snapshot of exact page state.
+      // NEVER re-run the initial navigate(startUrl) step.
       const freshSnap = await captureLiveSnapshot(activeLiveSession.session_id, { signal, fallbackUrl });
+      const resumedUrl = freshSnap?.url || lastLiveUrl || fallbackUrl;
+      const resumedDomain = resumedUrl ? extractDomain(resumedUrl) : 'current page';
       if (freshSnap?.url) {
         lastLiveUrl = freshSnap.url;
-        lastLiveTitle = freshSnap.title || extractDomain(freshSnap.url);
+        lastLiveTitle = freshSnap.title || resumedDomain;
       }
+      recordHandoffComplete(resumedUrl);
+      emitStep(`Continuing from ${resumedDomain}`, resumedUrl);
       if (freshSnap?.ok) {
         recordPage(freshSnap, true);
       }
       return { proceed: true, resumed: true, freshSnap };
     }
     return { proceed: true, resumed: false };
+  };
+
+  const handleChallengeIfPresent = async (liveSnap, sessionId, fallbackUrl) => {
+    const check = detectBotChallenge({
+      url: liveSnap?.url || fallbackUrl,
+      title: liveSnap?.title || '',
+      markdown: liveSnap?.markdown || '',
+      snapshotText: liveSnap?.snapshotText || '',
+    });
+    if (!check.isChallenge) {
+      return { snap: liveSnap, skipped: false, aborted: false, resumedFromChallenge: false };
+    }
+
+    // 1. Wait ~3 seconds once and re-snapshot in case Steel Stealth auto-clears the JS challenge.
+    if (challengeAutoWaitMs > 0) {
+      await sleepFn(challengeAutoWaitMs);
+    }
+    if (checkSessionStopped()) return { snap: liveSnap, skipped: false, aborted: true, resumedFromChallenge: false };
+
+    const retrySnap = await captureLiveSnapshot(sessionId, { signal, fallbackUrl });
+    if (checkSessionStopped()) return { snap: retrySnap, skipped: false, aborted: true, resumedFromChallenge: false };
+
+    const recheck = detectBotChallenge({
+      url: retrySnap?.url || fallbackUrl,
+      title: retrySnap?.title || '',
+      markdown: retrySnap?.markdown || '',
+      snapshotText: retrySnap?.snapshotText || '',
+    });
+    if (!recheck.isChallenge && retrySnap?.ok) {
+      return { snap: retrySnap, skipped: false, aborted: false, resumedFromChallenge: false };
+    }
+
+    // 2. Still blocked: inform user and give a clean 12-second Take control window.
+    const chUrl = retrySnap?.url || liveSnap?.url || fallbackUrl;
+    const chDomain = extractDomain(chUrl);
+    emitStep('Site asked for quick human verification', chUrl);
+    emit('challenge_detected', {
+      session_id: sessionId,
+      domain: chDomain,
+      url: chUrl,
+      message: 'Tap Take control to pass the check, or wait to try another site',
+      window_ms: challengeTakeoverWindowMs,
+    });
+
+    const decision = await waitForChallengeWindow(sessionId, {
+      signal,
+      windowMs: challengeTakeoverWindowMs,
+    });
+    if (decision.aborted || decision.released || checkSessionStopped()) {
+      return { snap: retrySnap, skipped: false, aborted: true, resumedFromChallenge: false };
+    }
+    if (decision.userTookControl && decision.resumed) {
+      const unlocked = await captureLiveSnapshot(sessionId, { signal, fallbackUrl: chUrl });
+      const unlockedUrl = unlocked?.url || chUrl;
+      lastLiveUrl = unlockedUrl;
+      lastLiveTitle = unlocked?.title || extractDomain(unlockedUrl);
+      recordHandoffComplete(unlockedUrl);
+      emitStep(`Continuing from ${extractDomain(unlockedUrl)}`, unlockedUrl);
+      return { snap: unlocked, skipped: false, aborted: false, resumedFromChallenge: true };
+    }
+
+    // 3. No takeover within 12s -> pivot cleanly to alternative sources.
+    emitStep(`Skipping ${chDomain}, trying another source`, chUrl);
+    return { snap: retrySnap, skipped: true, aborted: false, resumedFromChallenge: false };
   };
   const safeImages = sanitizeAttachedImages(images);
   const cfg = getResearchModeConfig(taskMode);
@@ -1795,8 +1879,25 @@ export async function runDeskChatStreamLoop({
           : await captureLiveSnapshot(live.session_id, { signal, fallbackUrl: cleanUrl });
         if (checkSessionStopped()) return { aborted: true };
 
-        if (liveSnap?.url) lastLiveUrl = liveSnap.url;
+        if (liveSnap?.url) {
+          lastLiveUrl = liveSnap.url;
+          upsertPersistedSessionState(live.session_id, {
+            ownerUserId,
+            status: 'running',
+            currentUrl: liveSnap.url,
+          }).catch(() => {});
+        }
         if (liveSnap?.title) lastLiveTitle = liveSnap.title;
+
+        // Graceful Cloudflare / bot-check handoff (auto-wait 3s, then 12s Take Control window before pivoting).
+        if (!gate1.resumed) {
+          const chOutcome = await handleChallengeIfPresent(liveSnap, live.session_id, cleanUrl);
+          if (chOutcome.aborted) return { aborted: true };
+          if (chOutcome.skipped) return { skipped: true, challenge_timeout: true };
+          liveSnap = chOutcome.snap || liveSnap;
+          if (liveSnap?.url) lastLiveUrl = liveSnap.url;
+          if (liveSnap?.title) lastLiveTitle = liveSnap.title;
+        }
 
         // If a login/CAPTCHA wall appears on a live session, emit handoff with session_id
         // and wait cleanly up to 3 minutes for the user to Take control & Resume!
@@ -1807,7 +1908,7 @@ export async function runDeskChatStreamLoop({
           emit('tab_update', { tabs: visitedTabs });
           emit('handoff', { reason, url: handoffUrl, session_id: live.session_id });
 
-          pauseLiveSession(live.session_id, { ownerUserId });
+          await pauseLiveSession(live.session_id, { ownerUserId, currentUrl: handoffUrl });
           const afterUser = await pauseGate(handoffUrl);
           if (!afterUser.proceed) {
             return { aborted: true };
@@ -1851,7 +1952,13 @@ export async function runDeskChatStreamLoop({
               { action: 'click', target: explore.ref, label: explore.label },
               { signal },
             );
-            const afterClick = await captureLiveSnapshot(live.session_id, { signal, fallbackUrl: lastLiveUrl || cleanUrl });
+            let afterClick = await captureLiveSnapshot(live.session_id, { signal, fallbackUrl: lastLiveUrl || cleanUrl });
+            if (checkSessionStopped()) return { aborted: true };
+            const postClickChallenge = await handleChallengeIfPresent(afterClick, live.session_id, lastLiveUrl || cleanUrl);
+            if (postClickChallenge.aborted) return { aborted: true };
+            if (!postClickChallenge.skipped && postClickChallenge.snap) {
+              afterClick = postClickChallenge.snap;
+            }
             if (afterClick?.ok && afterClick.markdown.length >= 160) {
               liveSnap = {
                 ...afterClick,
@@ -2387,6 +2494,7 @@ export async function runDeskChatStreamLoop({
   try {
     const synthPrompt = [
       `TASK_MODE: ${cfg.mode}`,
+      handoffScratchpadNotes.length > 0 ? handoffScratchpadNotes.join('\n') : '',
       visionContext?.image_description
         ? `VERIFIED_IMAGE_CONTENT (${visionContext.subject || 'attached image'}):\n${visionContext.image_description}`
         : '',
@@ -2465,11 +2573,11 @@ export async function handleDeskSessionControl(req, res) {
   }
 
   if (action === 'pause') {
-    const out = pauseLiveSession(sessionId, { ownerUserId: auth.user.id });
+    const out = await pauseLiveSession(sessionId, { ownerUserId: auth.user.id });
     return res.status(out.ok ? 200 : (out.status || 400)).json(out);
   }
   if (action === 'resume') {
-    const out = resumeLiveSession(sessionId, { ownerUserId: auth.user.id });
+    const out = await resumeLiveSession(sessionId, { ownerUserId: auth.user.id });
     return res.status(out.ok ? 200 : (out.status || 400)).json(out);
   }
   const out = await releaseLiveSession(sessionId, { ownerUserId: auth.user.id });

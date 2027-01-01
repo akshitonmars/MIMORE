@@ -69,6 +69,10 @@ class DeskChatEngine @Inject constructor(
     private val _activeControlSession = MutableStateFlow<Pair<Long, DeskLiveSession>?>(null)
     val activeControlSession: StateFlow<Pair<Long, DeskLiveSession>?> = _activeControlSession.asStateFlow()
 
+    // Active Cloudflare / bot-check handoff notices keyed by assistant message ID.
+    private val _activeChallenges = MutableStateFlow<Map<Long, DeskChallengeNotice>>(emptyMap())
+    val activeChallenges: StateFlow<Map<Long, DeskChallengeNotice>> = _activeChallenges.asStateFlow()
+
     // In-memory gallery of captured live frames per assistant message (for screenshot carousel).
     private val _messageFrames = MutableStateFlow<Map<Long, List<DeskLiveFrame>>>(emptyMap())
     val messageFrames: StateFlow<Map<Long, List<DeskLiveFrame>>> = _messageFrames.asStateFlow()
@@ -108,6 +112,7 @@ class DeskChatEngine @Inject constructor(
             _liveFrames.value = emptyMap()
             _liveSessions.value = emptyMap()
             _activeControlSession.value = null
+            _activeChallenges.value = emptyMap()
             _messageFrames.value = emptyMap()
             _tabThumbnails.value = emptyMap()
             _activeThreadTabs.value = emptyList()
@@ -117,6 +122,7 @@ class DeskChatEngine @Inject constructor(
     fun pauseSessionForControl(assistantMessageId: Long) {
         val session = _liveSessions.value[assistantMessageId] ?: return
         val pausedSession = session.copy(isPausedByUser = true)
+        _activeChallenges.update { it - assistantMessageId }
         _liveSessions.update { it + (assistantMessageId to pausedSession) }
         _activeControlSession.value = assistantMessageId to pausedSession
         scope.launch(Dispatchers.IO) {
@@ -124,6 +130,10 @@ class DeskChatEngine @Inject constructor(
         }
     }
 
+    /**
+     * Resumes the EXISTING open SSE stream directly from the page the user left it on.
+     * NEVER fires a new POST /desk/chat/stream request.
+     */
     fun resumeSessionFromControl(assistantMessageId: Long) {
         val session = _liveSessions.value[assistantMessageId]
             ?: _activeControlSession.value?.takeIf { it.first == assistantMessageId }?.second
@@ -132,6 +142,7 @@ class DeskChatEngine @Inject constructor(
                 return
             }
         val resumedSession = session.copy(isPausedByUser = false)
+        _activeChallenges.update { it - assistantMessageId }
         _activeControlSession.value = null
         _liveSessions.update { it + (assistantMessageId to resumedSession) }
         scope.launch(Dispatchers.IO) {
@@ -207,6 +218,7 @@ class DeskChatEngine @Inject constructor(
         _activeTurnStartedAtMs.value = 0L
         _liveSessions.value = emptyMap()
         _activeControlSession.value = null
+        _activeChallenges.value = emptyMap()
 
         jobToCancel?.cancel()
         if (liveSessionToRelease.isNotBlank()) {
@@ -461,6 +473,10 @@ class DeskChatEngine @Inject constructor(
                         when (event) {
                             is DeskStreamEvent.Step -> {
                                 val label = event.statusText.trim().trimEnd('…')
+                                // Clear any stale challenge banner when Desk moves on to a new page/step.
+                                if (!label.contains("verification", ignoreCase = true)) {
+                                    _activeChallenges.update { it - assistantId }
+                                }
                                 if (label.isNotEmpty()) {
                                     if (steps.lastOrNull()?.label != label) {
                                         steps.add(DeskStepRecord(label = label, url = event.url))
@@ -483,6 +499,19 @@ class DeskChatEngine @Inject constructor(
                                 )
                                 activeLiveSessionId = event.sessionId
                                 _liveSessions.update { it + (assistantId to session) }
+                            }
+                            is DeskStreamEvent.ChallengeDetected -> {
+                                _activeChallenges.update {
+                                    it + (
+                                        assistantId to DeskChallengeNotice(
+                                            sessionId = event.sessionId,
+                                            domain = event.domain,
+                                            url = event.url,
+                                            message = event.message,
+                                            windowMs = event.windowMs,
+                                        )
+                                    )
+                                }
                             }
                             is DeskStreamEvent.Frame -> {
                                 if (event.screenshotBase64.isNotBlank()) {
@@ -540,6 +569,7 @@ class DeskChatEngine @Inject constructor(
                                 receivedDone = true
                                 // Tear down live WebView immediately once the turn finishes so no background WebRTC stays open.
                                 _liveSessions.update { it - assistantId }
+                                _activeChallenges.update { it - assistantId }
                                 if (_activeControlSession.value?.first == assistantId) {
                                     _activeControlSession.value = null
                                 }
@@ -696,6 +726,7 @@ class DeskChatEngine @Inject constructor(
                     activeLiveSessionId = ""
                     _liveSessions.value = emptyMap()
                     _activeControlSession.value = null
+                    _activeChallenges.value = emptyMap()
                     _isTurnRunning.value = false
                     _activeTurnStartedAtMs.value = 0L
                     if (straySession.isNotBlank()) {

@@ -118,6 +118,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.mimore.app.data.db.DeskMessageEntity
 import com.mimore.app.desk.DeskAttachedImageWire
+import com.mimore.app.desk.DeskChallengeNotice
 import com.mimore.app.desk.DeskLiveFrame
 import com.mimore.app.desk.DeskLiveSession
 import com.mimore.app.desk.DeskSourceLink
@@ -134,6 +135,7 @@ import com.mimore.app.ui.components.DeskCopyIcon
 import com.mimore.app.ui.components.DeskEditIcon
 import com.mimore.app.ui.components.DeskFullscreenImageViewer
 import com.mimore.app.ui.components.DeskGlobeIcon
+import com.mimore.app.ui.components.DeskLiveWebViewHandle
 import com.mimore.app.ui.components.DeskRefreshIcon
 import com.mimore.app.ui.components.DeskRichMarkdown
 import com.mimore.app.ui.components.DeskShareIcon
@@ -188,6 +190,7 @@ fun DeskScreen(
     liveFrames: Map<Long, DeskLiveFrame>,
     liveSessions: Map<Long, DeskLiveSession> = emptyMap(),
     activeControlSession: Pair<Long, DeskLiveSession>? = null,
+    activeChallenges: Map<Long, DeskChallengeNotice> = emptyMap(),
     messageFrames: Map<Long, List<DeskLiveFrame>> = emptyMap(),
     tabThumbnails: Map<String, String> = emptyMap(),
     isTurnRunning: Boolean,
@@ -280,9 +283,36 @@ fun DeskScreen(
         }
     }
 
-    // Release any active live Steel.dev WebRTC session cleanly when navigating away from Desk.
+    // Single retained WebView handle per live Steel sessionId — prevents reload flash
+    // and Steel splash when toggling between inline view-only and Take Control.
+    val webViewHandles = remember { androidx.compose.runtime.mutableStateMapOf<String, DeskLiveWebViewHandle>() }
+    val allActiveSessions = remember(liveSessions, activeControlSession) {
+        buildMap<String, DeskLiveSession> {
+            liveSessions.values.forEach { put(it.sessionId, it) }
+            activeControlSession?.second?.let { put(it.sessionId, it) }
+        }
+    }
+    LaunchedEffect(allActiveSessions.keys.toSet()) {
+        allActiveSessions.forEach { (sid, sess) ->
+            if (!webViewHandles.containsKey(sid)) {
+                webViewHandles[sid] = DeskLiveWebViewHandle(
+                    context = context,
+                    sessionId = sid,
+                    interactiveUrl = sess.interactiveUrl,
+                )
+            }
+        }
+        val staleIds = webViewHandles.keys.filterNot { it in allActiveSessions.keys }
+        staleIds.forEach { sid ->
+            webViewHandles.remove(sid)?.destroy()
+        }
+    }
+
+    // Release any active live Steel.dev WebRTC session and destroy WebViews cleanly on exit.
     DisposableEffect(Unit) {
         onDispose {
+            webViewHandles.values.forEach { it.destroy() }
+            webViewHandles.clear()
             onScreenDisposed()
         }
     }
@@ -416,7 +446,7 @@ fun DeskScreen(
         )
     }
 
-    // Interactive "Take control" overlay for logins, CAPTCHAs, or direct page interaction
+    // Interactive "Take control" overlay reusing the exact same retained WebView (zero reload splash!)
     activeControlSession?.let { (controlMsgId, controlSession) ->
         val controlMsg = messages.firstOrNull { it.id == controlMsgId }
         val activeUrl = controlMsg?.handoffUrl?.takeIf { it.isNotBlank() }
@@ -424,7 +454,15 @@ fun DeskScreen(
             .ifBlank {
                 controlMsg?.let { decodeSteps(it.stepsJson).lastOrNull { st -> st.url.startsWith("http") }?.url }.orEmpty()
             }
+        val retainedHandle = webViewHandles.getOrPut(controlSession.sessionId) {
+            DeskLiveWebViewHandle(
+                context = context,
+                sessionId = controlSession.sessionId,
+                interactiveUrl = controlSession.interactiveUrl,
+            )
+        }
         DeskTakeControlOverlay(
+            handle = retainedHandle,
             session = controlSession,
             activeUrl = activeUrl,
             pauseReason = controlMsg?.pauseReason,
@@ -583,11 +621,14 @@ fun DeskScreen(
                             } else {
                                 msg
                             }
+                            val msgLiveSession = liveSessions[msg.id]
                             DeskAssistantBlock(
                                 message = displayMsg,
                                 animateWords = !displayMsg.isRunning && displayMsg.id in seenRunningMsgIds && displayMsg.content.isNotBlank(),
                                 latestFrame = liveFrames[msg.id],
-                                liveSession = liveSessions[msg.id],
+                                liveSession = msgLiveSession,
+                                liveWebViewHandle = msgLiveSession?.let { webViewHandles[it.sessionId] },
+                                challengeNotice = activeChallenges[msg.id],
                                 isControlExpanded = activeControlSession?.first == msg.id,
                                 capturedFrames = messageFrames[msg.id].orEmpty(),
                                 steps = remember(msg.stepsJson) { decodeSteps(msg.stepsJson) },
@@ -1428,6 +1469,8 @@ private fun DeskAssistantBlock(
     animateWords: Boolean = false,
     latestFrame: DeskLiveFrame?,
     liveSession: DeskLiveSession? = null,
+    liveWebViewHandle: DeskLiveWebViewHandle? = null,
+    challengeNotice: DeskChallengeNotice? = null,
     isControlExpanded: Boolean = false,
     capturedFrames: List<DeskLiveFrame>,
     steps: List<DeskStepRecord>,
@@ -1479,6 +1522,8 @@ private fun DeskAssistantBlock(
                 message = message,
                 latestFrame = latestFrame,
                 liveSession = liveSession,
+                liveWebViewHandle = liveWebViewHandle,
+                challengeNotice = challengeNotice,
                 isControlExpanded = isControlExpanded,
                 capturedFrames = capturedFrames,
                 steps = steps,

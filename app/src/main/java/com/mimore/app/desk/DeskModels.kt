@@ -165,12 +165,27 @@ data class DeskLiveSession(
     val isPausedByUser: Boolean = false,
 )
 
+data class DeskChallengeNotice(
+    val sessionId: String,
+    val domain: String,
+    val url: String,
+    val message: String,
+    val windowMs: Long = 12_000L,
+)
+
 sealed class DeskStreamEvent {
     data class Step(val stepId: Int, val statusText: String, val url: String = "") : DeskStreamEvent()
     data class LiveSession(
         val sessionId: String,
         val viewOnlyUrl: String,
         val interactiveUrl: String,
+    ) : DeskStreamEvent()
+    data class ChallengeDetected(
+        val sessionId: String,
+        val domain: String,
+        val url: String,
+        val message: String,
+        val windowMs: Long = 12_000L,
     ) : DeskStreamEvent()
     data class Frame(val url: String, val title: String, val screenshotBase64: String) : DeskStreamEvent()
     data class TabUpdate(val tabs: List<DeskVisitedTab>) : DeskStreamEvent()

@@ -211,6 +211,23 @@ class DeskApiClient @Inject constructor(
                     )
                 } else null
             }
+            "challenge_detected" -> {
+                val sid = obj["session_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val domain = obj["domain"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val msg = obj["message"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: "Tap Take control to pass the check, or wait to try another site"
+                val windowMs = obj["window_ms"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 12_000L
+                if (sid.isNotEmpty()) {
+                    DeskStreamEvent.ChallengeDetected(
+                        sessionId = sid,
+                        domain = domain,
+                        url = url,
+                        message = msg,
+                        windowMs = windowMs,
+                    )
+                } else null
+            }
             "frame" -> DeskStreamEvent.Frame(
                 url = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
