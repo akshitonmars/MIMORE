@@ -24,8 +24,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -141,7 +143,7 @@ fun ForceUpdateOverlay(
             Spacer(Modifier.height(10.dp))
 
             Text(
-                text = "A new version of Mimore is ready. Update now to keep using the app.",
+                text = "A newer version of Mimore is out. Update now to keep going.",
                 fontFamily = FigtreeFontFamily,
                 fontSize = 15.sp,
                 lineHeight = 22.sp,
@@ -149,47 +151,48 @@ fun ForceUpdateOverlay(
                 textAlign = TextAlign.Center,
             )
 
-            if (updateInfo.releaseNotes.isNotEmpty()) {
-                Spacer(Modifier.height(24.dp))
-                Surface(
-                    color = p.surface,
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(0.75.dp, p.hairline),
-                    modifier = Modifier.fillMaxWidth(),
+            val displayNotes = updateInfo.whatsNew.ifEmpty { updateInfo.releaseNotes }
+            if (displayNotes.isNotEmpty()) {
+                Spacer(Modifier.height(26.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "What's new",
-                            fontFamily = FigtreeFontFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.2.sp,
-                            color = p.mutedText,
-                        )
-                        updateInfo.releaseNotes.take(5).forEach { note ->
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(top = 8.dp)
-                                        .size(4.dp)
-                                        .clip(CircleShape)
-                                        .background(p.mutedText),
-                                )
-                                Text(
-                                    text = note,
-                                    fontFamily = FigtreeFontFamily,
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 19.sp,
-                                    color = p.primaryText,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
+                    Text(
+                        text = "What's new",
+                        fontFamily = FigtreeFontFamily,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.2.sp,
+                        color = p.mutedText,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                    displayNotes.take(6).forEach { note ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                text = "–",
+                                fontFamily = FigtreeFontFamily,
+                                fontSize = 14.5.sp,
+                                lineHeight = 21.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = p.accent,
+                            )
+                            Text(
+                                text = note,
+                                fontFamily = FigtreeFontFamily,
+                                fontSize = 14.5.sp,
+                                lineHeight = 21.sp,
+                                color = p.primaryText,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }

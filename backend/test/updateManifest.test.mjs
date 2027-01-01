@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildUpdateManifest,
+  DEFAULT_WHATS_NEW_FALLBACK,
+  extractExplicitUserNotes,
   fetchLatestAppVersion,
+  humanizeReleaseNotes,
+  isCleanHumanBullet,
   parseGitHubReleasePayload,
   resetVersionCacheForTests,
 } from '../api/v1/_lib/updateManifest.js';
@@ -160,4 +164,92 @@ test('fetchLatestAppVersion caches 60s and fails open on GitHub errors', async (
   assert.equal(offline.status, 200);
   assert.equal(offline.body.force_update, false);
   assert.equal(offline.body.apk_url, '');
+});
+
+test('extractExplicitUserNotes, jargon filter, and humanizeReleaseNotes cache per tag and fallback safely', async () => {
+  resetVersionCacheForTests();
+
+  // Explicit HTML comment markers
+  const fromMarker = extractExplicitUserNotes([
+    '<!-- user-notes -->',
+    '- Watch Desk scroll websites live',
+    '- Smoother animations across the app',
+    '<!-- /user-notes -->',
+    '## Developer Notes',
+    '- Refactored ViewModel and SSE parser',
+  ].join('\n'));
+  assert.deepEqual(fromMarker, [
+    'Watch Desk scroll websites live',
+    'Smoother animations across the app',
+  ]);
+
+  // Explicit "## What's New" section
+  const fromHeading = extractExplicitUserNotes([
+    '## What\'s New',
+    '- Faster replies when browsing pages',
+    '- Take control of Desk anytime',
+    '## Technical',
+    '- HTTP 502 retry tweak',
+  ].join('\n'));
+  assert.deepEqual(fromHeading, [
+    'Faster replies when browsing pages',
+    'Take control of Desk anytime',
+  ]);
+
+  // Strict jargon filter rejects developer terms
+  assert.equal(isCleanHumanBullet('Watch Desk scroll through websites live'), true);
+  assert.equal(isCleanHumanBullet('Upgraded Steel WebRTC SSE endpoint in ViewModel'), false);
+  assert.equal(isCleanHumanBullet('Fixed PR #42 commit 9f8a7b6c in DeskScreen.kt'), false);
+  assert.equal(isCleanHumanBullet('Updated Groq API JSON schema'), false);
+
+  // Empty release body falls back to friendly default bullets
+  const emptyRes = await humanizeReleaseNotes('', { tagName: 'v0.10.10+77' });
+  assert.deepEqual(emptyRes, DEFAULT_WHATS_NEW_FALLBACK);
+
+  // Raw technical notes get rewritten once via LLM and cached per tag
+  let llmCalls = 0;
+  const mockLlmFetch = async (url) => {
+    llmCalls += 1;
+    assert.ok(url.includes('groq.com'));
+    return new Response(JSON.stringify({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            bullets: [
+              'Watch Desk scroll and click through websites live',
+              'Take control anytime to sign in or tap pages yourself',
+              'Upgraded WebRTC API endpoint', // should be stripped by jargon filter
+            ],
+          }),
+        },
+      }],
+    }), { status: 200 });
+  };
+  const first = await humanizeReleaseNotes(
+    'feat: steel sessions api webrtc + DeskScreen.kt compose viewmodel',
+    { tagName: 'v0.10.11+78', env: { GROQ_API_KEY: 'test-key' }, fetchImpl: mockLlmFetch },
+  );
+  const second = await humanizeReleaseNotes(
+    'different raw body ignored due to tag cache',
+    { tagName: 'v0.10.11+78', env: { GROQ_API_KEY: 'test-key' }, fetchImpl: mockLlmFetch },
+  );
+  assert.equal(llmCalls, 1);
+  assert.deepEqual(first, [
+    'Watch Desk scroll and click through websites live',
+    'Take control anytime to sign in or tap pages yourself',
+  ]);
+  assert.deepEqual(second, first);
+
+  // fetchLatestAppVersion returns both whats_new and release_notes identically
+  resetVersionCacheForTests();
+  const ver = await fetchLatestAppVersion({
+    env: {},
+    fetchImpl: async () => new Response(JSON.stringify({
+      tag_name: 'v0.10.12+79',
+      body: '## What\'s New\n- Faster camera commands\n- Cleaner sidebar spacing',
+      assets: [{ name: 'Mimore.apk', browser_download_url: 'https://github.com/akshitonmars/Mimore/releases/download/v0.10.12+79/Mimore.apk' }],
+    }), { status: 200 }),
+  });
+  assert.deepEqual(ver.body.whats_new, ['Faster camera commands', 'Cleaner sidebar spacing']);
+  assert.deepEqual(ver.body.release_notes, ver.body.whats_new);
 });

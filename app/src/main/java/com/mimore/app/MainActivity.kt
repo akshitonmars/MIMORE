@@ -149,6 +149,8 @@ class MainActivity : ComponentActivity() {
                 val deskMessages by viewModel.deskMessages.collectAsStateWithLifecycle()
                 val deskVisitedTabs by viewModel.deskVisitedTabs.collectAsStateWithLifecycle()
                 val deskLiveFrames by viewModel.deskLiveFrames.collectAsStateWithLifecycle()
+                val deskLiveSessions by viewModel.deskLiveSessions.collectAsStateWithLifecycle()
+                val deskActiveControlSession by viewModel.deskActiveControlSession.collectAsStateWithLifecycle()
                 val deskMessageFrames by viewModel.deskMessageFrames.collectAsStateWithLifecycle()
                 val deskTabThumbnails by viewModel.deskTabThumbnails.collectAsStateWithLifecycle()
                 val deskTurnRunning by viewModel.deskTurnRunning.collectAsStateWithLifecycle()
@@ -679,6 +681,8 @@ class MainActivity : ComponentActivity() {
                                 messages = deskMessages,
                                 visitedTabs = deskVisitedTabs,
                                 liveFrames = deskLiveFrames,
+                                liveSessions = deskLiveSessions,
+                                activeControlSession = deskActiveControlSession,
                                 messageFrames = deskMessageFrames,
                                 tabThumbnails = deskTabThumbnails,
                                 isTurnRunning = deskTurnRunning,
@@ -695,6 +699,9 @@ class MainActivity : ComponentActivity() {
                                 onRegenerateMessage = viewModel::regenerateDeskMessage,
                                 onEditAndResend = { id, text, images -> viewModel.editAndResendDeskMessage(id, text, images) },
                                 onStopTurn = viewModel::stopDeskTurn,
+                                onTakeControl = viewModel::takeControlDeskSession,
+                                onResumeFromControl = viewModel::resumeDeskSessionFromControl,
+                                onScreenDisposed = viewModel::onDeskScreenDisposed,
                                 onOpenExternalUrl = { url -> DeskExternalBrowser.openUrl(this@MainActivity, url) },
                                 onOpenVoiceAssist = viewModel::openAssistSheet,
                             )

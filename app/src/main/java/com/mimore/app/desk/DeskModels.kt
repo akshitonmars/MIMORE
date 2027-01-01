@@ -158,11 +158,23 @@ data class DeskLiveFrame(
     val seq: Long = 0L,
 )
 
+data class DeskLiveSession(
+    val sessionId: String,
+    val viewOnlyUrl: String,
+    val interactiveUrl: String,
+    val isPausedByUser: Boolean = false,
+)
+
 sealed class DeskStreamEvent {
     data class Step(val stepId: Int, val statusText: String, val url: String = "") : DeskStreamEvent()
+    data class LiveSession(
+        val sessionId: String,
+        val viewOnlyUrl: String,
+        val interactiveUrl: String,
+    ) : DeskStreamEvent()
     data class Frame(val url: String, val title: String, val screenshotBase64: String) : DeskStreamEvent()
     data class TabUpdate(val tabs: List<DeskVisitedTab>) : DeskStreamEvent()
-    data class Handoff(val reason: String, val url: String) : DeskStreamEvent()
+    data class Handoff(val reason: String, val url: String, val sessionId: String = "") : DeskStreamEvent()
     data class Done(
         val replyMarkdown: String,
         val sources: List<DeskSourceLink>,

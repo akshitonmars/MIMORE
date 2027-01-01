@@ -26,8 +26,17 @@ import {
   searchWithGeminiGrounding,
 } from '../api/v1/_lib/webEngine.js';
 import {
+  buildHighlightPulseScript,
+  buildViewerUrls,
   fetchSteelScrape,
   parseSteelScrapeResponse,
+  pauseLiveSession,
+  pickInteractiveExploreTarget,
+  registerLiveSession,
+  releaseLiveSession,
+  resumeLiveSession,
+  unregisterLiveSession,
+  waitWhileSessionPaused,
 } from '../api/v1/_lib/steelBrowser.js';
 import {
   CF_MIN_INTERVAL_MS,
@@ -902,4 +911,113 @@ test('buildStreamPromptContext budgets latest page more generously and normalize
   );
   assert.equal(forced.mode, 'chat');
   assert.equal(forced.sources.length, 1);
+});
+
+test('buildViewerUrls derives view_only_url and preserves interactive_url', () => {
+  const urls = buildViewerUrls('https://app.steel.dev/v1/sessions/sess_123/debug?token=abc123');
+  assert.equal(urls.interactiveUrl, 'https://app.steel.dev/v1/sessions/sess_123/debug?token=abc123');
+  const parsed = new URL(urls.viewOnlyUrl);
+  assert.equal(parsed.searchParams.get('interactive'), 'false');
+  assert.equal(parsed.searchParams.get('token'), 'abc123');
+});
+
+test('live session control pauses, resumes, enforces ownership, and releases cleanly', async () => {
+  const sid = 'sess_ctrl_test_1';
+  registerLiveSession(sid, { ownerUserId: 'user_a' });
+
+  // Wrong owner is rejected
+  const denied = pauseLiveSession(sid, { ownerUserId: 'user_b' });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.status, 403);
+
+  // Correct owner pauses and resumes cleanly
+  assert.equal(pauseLiveSession(sid, { ownerUserId: 'user_a' }).ok, true);
+  const waitPromise = waitWhileSessionPaused(sid, { maxWaitMs: 2000 });
+  setTimeout(() => resumeLiveSession(sid, { ownerUserId: 'user_a' }), 25);
+  const waited = await waitPromise;
+  assert.equal(waited.paused, true);
+  assert.equal(waited.resumed, true);
+  assert.equal(waited.released, false);
+
+  // Release terminates waiter immediately
+  assert.equal(pauseLiveSession(sid, { ownerUserId: 'user_a' }).ok, true);
+  const waitRel = waitWhileSessionPaused(sid, { maxWaitMs: 2000 });
+  setTimeout(() => releaseLiveSession(sid, { ownerUserId: 'user_a', env: {} }), 20);
+  const waitedRel = await waitRel;
+  assert.equal(waitedRel.released, true);
+  unregisterLiveSession(sid);
+});
+
+test('pickInteractiveExploreTarget and highlight pulse script behave cleanly', () => {
+  const snap = [
+    '- link "Sign In" [ref=e1]',
+    '- button "Accept cookies" [ref=e2]',
+    '- link "Pricing" [ref=e3]',
+  ].join('\n');
+  assert.deepEqual(pickInteractiveExploreTarget(snap), { ref: 'e3', label: 'Pricing' });
+  const script = buildHighlightPulseScript({ label: 'Pricing' });
+  assert.ok(script.includes('450ms'));
+  assert.ok(script.includes('217,107,67'));
+});
+
+test('runDeskChatStreamLoop streams live_session, drives Commands API, captures final frame, and always releases session', async () => {
+  const events = [];
+  const commandsSent = [];
+  let releasedId = '';
+  let screenshotCaptured = false;
+
+  await runDeskChatStreamLoop({
+    messages: [{ role: 'user', content: 'open sparksin.vercel.app and summarize it' }],
+    seedUrl: 'https://sparksin.vercel.app',
+    taskMode: 'quick',
+    emit: (type, data) => events.push({ type, data }),
+    createLiveSession: async () => ({
+      ok: true,
+      session_id: 'sess_live_42',
+      view_only_url: 'https://steel.example/debug?token=t&interactive=false',
+      interactive_url: 'https://steel.example/debug?token=t',
+    }),
+    releaseLiveSessionFn: async (sid) => {
+      releasedId = sid;
+      return { ok: true };
+    },
+    sendCommands: async (sid, cmds) => {
+      commandsSent.push(...cmds);
+      return { ok: true, status: 200, results: [] };
+    },
+    captureLiveSnapshot: async () => ({
+      ok: true,
+      needs_user_browser: false,
+      url: 'https://sparksin.vercel.app',
+      title: 'Sparks In',
+      markdown: 'Sparks In is a live product page with pricing and specs.',
+      links: [],
+      snapshotText: '- link "Pricing" [ref=e5]',
+      maxScroll: 900,
+      source: 'steel',
+    }),
+    highlightAndAct: async (sid, act) => {
+      commandsSent.push({ command: 'highlight_and_act', ...act });
+      return { ok: true, results: [] };
+    },
+    captureSessionScreenshot: async (sid) => {
+      screenshotCaptured = sid === 'sess_live_42';
+      return 'FINAL_JPEG_BASE64';
+    },
+    waitWhilePaused: async () => ({ paused: false, resumed: false, released: false }),
+    callLlm: async () => ({ parsed: { mode: 'chat', thread_title: 'Sparks In Summary' } }),
+    callSynthesis: async () => ({ text: 'Sparks In overview [1].\n<!--FOLLOW_UPS: ["Check pricing details"]-->' }),
+    searchWeb: async () => ({ provider: 'mock', summary: '', sources: [] }),
+    fetchHttp: async () => ({ ok: false }),
+    fetchSnapshot: async () => ({ ok: false }),
+  });
+
+  assert.equal(events.some((e) => e.type === 'live_session' && e.data.session_id === 'sess_live_42'), true);
+  assert.equal(commandsSent.some((c) => c.command === 'navigate' && c.url === 'https://sparksin.vercel.app'), true);
+  assert.equal(commandsSent.some((c) => c.command === 'scroll'), true);
+  assert.equal(commandsSent.some((c) => c.command === 'highlight_and_act' && c.target === 'e5'), true);
+  assert.equal(screenshotCaptured, true);
+  assert.equal(events.some((e) => e.type === 'frame' && e.data.screenshot_base64 === 'FINAL_JPEG_BASE64'), true);
+  assert.equal(releasedId, 'sess_live_42');
+  assert.equal(events.some((e) => e.type === 'done' && !e.data.error), true);
 });

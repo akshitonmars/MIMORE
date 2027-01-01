@@ -285,6 +285,8 @@ class MimoreMainViewModel @Inject constructor(
     val deskActiveTurnStartedAtMs: StateFlow<Long> = deskChatEngine.activeTurnStartedAtMs
     val deskTaskMode: StateFlow<com.mimore.app.desk.DeskTaskMode> = deskChatEngine.taskMode
     val deskLiveFrames: StateFlow<Map<Long, DeskLiveFrame>> = deskChatEngine.liveFrames
+    val deskLiveSessions: StateFlow<Map<Long, com.mimore.app.desk.DeskLiveSession>> = deskChatEngine.liveSessions
+    val deskActiveControlSession: StateFlow<Pair<Long, com.mimore.app.desk.DeskLiveSession>?> = deskChatEngine.activeControlSession
     val deskMessageFrames: StateFlow<Map<Long, List<DeskLiveFrame>>> = deskChatEngine.messageFrames
     val deskTabThumbnails: StateFlow<Map<String, String>> = deskChatEngine.tabThumbnails
     val deskVisitedTabs: StateFlow<List<DeskVisitedTab>> = deskChatEngine.activeThreadTabs
@@ -1226,6 +1228,18 @@ class MimoreMainViewModel @Inject constructor(
 
     fun stopDeskTurn() {
         deskChatEngine.stopActiveTurn()
+    }
+
+    fun takeControlDeskSession(messageId: Long) {
+        deskChatEngine.pauseSessionForControl(messageId)
+    }
+
+    fun resumeDeskSessionFromControl(messageId: Long) {
+        deskChatEngine.resumeSessionFromControl(messageId)
+    }
+
+    fun onDeskScreenDisposed() {
+        deskChatEngine.onDeskScreenDisposed()
     }
 
     fun openDeskTabById(tabId: Long) {

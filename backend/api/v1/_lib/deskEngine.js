@@ -17,7 +17,21 @@ import {
   isSafePublicHttpUrl,
   isSearchEngineUrl,
 } from './cloudflareBrowser.js';
-import { fetchSteelScrape } from './steelBrowser.js';
+import {
+  captureLiveSessionSnapshot,
+  captureSteelSessionScreenshot,
+  createSteelLiveSession,
+  fetchSteelScrape,
+  highlightAndActInSession,
+  isLiveSessionReleased,
+  pauseLiveSession,
+  pickInteractiveExploreTarget,
+  releaseLiveSession,
+  resumeLiveSession,
+  sendSteelCommands,
+  unregisterLiveSession,
+  waitWhileSessionPaused,
+} from './steelBrowser.js';
 import { getNeonSql, verifyNeonUser } from './neon.js';
 import { parseFirstJsonObject } from './providerRouter.js';
 import { computeNextLocalMidnightMs, formatLocalDate, limitsForPlan, normalizeTimezone, ROLLING_HOUR_MS } from './usagePolicy.js';
@@ -1559,6 +1573,16 @@ export async function runDeskChatStreamLoop({
   fetchSnapshot = (url, opts) => fetchSteelScrape(url, opts),
   fetchHttp = (url, opts) => fetchHttpPageMarkdown(url, { timeoutMs: HTTP_PAGE_TIMEOUT_MS, ...(opts || {}) }),
   searchWeb = (q, opts) => runFastWebSearch(q, process.env, { maxSources: 10, concise: false, timeoutMs: 9000, ...(opts || {}) }),
+  createLiveSession = (opts) => createSteelLiveSession(opts),
+  releaseLiveSessionFn = (sessionId) => releaseLiveSession(sessionId),
+  sendCommands = (sessionId, commands, opts) => sendSteelCommands(sessionId, commands, opts),
+  captureLiveSnapshot = (sessionId, opts) => captureLiveSessionSnapshot(sessionId, opts),
+  captureSessionScreenshot = (sessionId, opts) => captureSteelSessionScreenshot(sessionId, opts),
+  waitWhilePaused = (sessionId, opts) => waitWhileSessionPaused(sessionId, opts),
+  highlightAndAct = (sessionId, act, opts) => highlightAndActInSession(sessionId, act, opts),
+  ownerUserId = '',
+  enableLiveSession = true,
+  onLiveSessionCreated = () => {},
   onChargeQuota = async () => {},
   budgetMs,
   wave1HttpLimit,
@@ -1570,6 +1594,58 @@ export async function runDeskChatStreamLoop({
   nowFn = () => Date.now(),
 } = {}) {
   const checkAborted = () => Boolean(signal?.aborted || isAborted());
+  let activeLiveSession = null;
+  let lastLiveUrl = '';
+  let lastLiveTitle = '';
+  let liveSessionFailed = false;
+  let liveNavCount = 0;
+  let commandsApiSupported = true;
+  const checkSessionStopped = () => checkAborted() || Boolean(activeLiveSession?.session_id && isLiveSessionReleased(activeLiveSession.session_id));
+
+  const ensureLiveSession = async () => {
+    if (!enableLiveSession || liveSessionFailed || activeLiveSession || checkAborted()) return activeLiveSession;
+    const created = await createLiveSession({ signal, ownerUserId });
+    if (checkAborted()) {
+      if (created?.ok && created.session_id) {
+        await releaseLiveSessionFn(created.session_id).catch(() => {});
+      }
+      return null;
+    }
+    if (created?.ok && created.session_id && created.view_only_url && created.interactive_url) {
+      activeLiveSession = created;
+      onLiveSessionCreated(created.session_id);
+      emit('live_session', {
+        session_id: created.session_id,
+        view_only_url: created.view_only_url,
+        interactive_url: created.interactive_url,
+      });
+      return created;
+    }
+    // Silent fallback to static /v1/scrape flow
+    liveSessionFailed = true;
+    return null;
+  };
+
+  const pauseGate = async (fallbackUrl = '') => {
+    if (!activeLiveSession?.session_id) return { proceed: !checkAborted(), resumed: false };
+    const waitRes = await waitWhilePaused(activeLiveSession.session_id, { signal });
+    if (waitRes.aborted || waitRes.released || checkSessionStopped()) {
+      return { proceed: false, resumed: false };
+    }
+    if (waitRes.resumed) {
+      // User finished interacting / logging in; capture fresh snapshot of exact page state.
+      const freshSnap = await captureLiveSnapshot(activeLiveSession.session_id, { signal, fallbackUrl });
+      if (freshSnap?.url) {
+        lastLiveUrl = freshSnap.url;
+        lastLiveTitle = freshSnap.title || extractDomain(freshSnap.url);
+      }
+      if (freshSnap?.ok) {
+        recordPage(freshSnap, true);
+      }
+      return { proceed: true, resumed: true, freshSnap };
+    }
+    return { proceed: true, resumed: false };
+  };
   const safeImages = sanitizeAttachedImages(images);
   const cfg = getResearchModeConfig(taskMode);
   const effectiveBudgetMs = Number.isFinite(budgetMs) ? budgetMs : cfg.budgetMs;
@@ -1684,26 +1760,136 @@ export async function runDeskChatStreamLoop({
   const inspectWithSteel = async (targetUrl, { forceHandoffOnBlock = false } = {}) => {
     const cleanUrl = String(targetUrl || '').trim().split('#')[0];
     if (!isSafePublicHttpUrl(cleanUrl) || isSearchEngineUrl(cleanUrl)) return { skipped: true };
-    if (checkAborted() || remainingMs() < cfg.minRemainingForSteelMs) return { skipped: true };
+    if (checkSessionStopped() || remainingMs() < cfg.minRemainingForSteelMs) return { skipped: true };
 
-    emitStep(`Reading ${extractDomain(cleanUrl)}`, cleanUrl);
+    const domain = extractDomain(cleanUrl);
+    // Try live interactive Steel session + Commands API first for visible 20 FPS WebRTC browsing.
+    const live = await ensureLiveSession();
+    if (live?.session_id && commandsApiSupported && !checkSessionStopped()) {
+      const gate0 = await pauseGate(cleanUrl);
+      if (!gate0.proceed) return { aborted: true };
+
+      emitStep(`Opening ${domain}`, cleanUrl);
+      const navRes = await sendCommands(
+        live.session_id,
+        [{ command: 'navigate', url: cleanUrl }],
+        { signal },
+      );
+      if (checkSessionStopped()) return { aborted: true };
+
+      if (!navRes?.ok) {
+        // Commands API unavailable or rejected on this Steel tier -> fall back cleanly to static scrape.
+        if (navRes?.status === 404 || navRes?.status === 405 || navRes?.status === 501) {
+          commandsApiSupported = false;
+        }
+      } else {
+        liveNavCount += 1;
+        lastLiveUrl = cleanUrl;
+        lastLiveTitle = domain;
+
+        const gate1 = await pauseGate(cleanUrl);
+        if (!gate1.proceed) return { aborted: true };
+
+        let liveSnap = gate1.resumed && gate1.freshSnap
+          ? gate1.freshSnap
+          : await captureLiveSnapshot(live.session_id, { signal, fallbackUrl: cleanUrl });
+        if (checkSessionStopped()) return { aborted: true };
+
+        if (liveSnap?.url) lastLiveUrl = liveSnap.url;
+        if (liveSnap?.title) lastLiveTitle = liveSnap.title;
+
+        // If a login/CAPTCHA wall appears on a live session, emit handoff with session_id
+        // and wait cleanly up to 3 minutes for the user to Take control & Resume!
+        if (liveSnap?.needs_user_browser && (forceHandoffOnBlock || (seedUrl && cleanUrl.toLowerCase() === seedUrl.split('#')[0].toLowerCase()))) {
+          const handoffUrl = liveSnap.fallback_url || cleanUrl;
+          const reason = liveSnap.reason || 'Sign in or complete the check in the live browser, then tap Done, resume Desk.';
+          visitedTabs = upsertVisitedTab(visitedTabs, handoffUrl, liveSnap.title || domain);
+          emit('tab_update', { tabs: visitedTabs });
+          emit('handoff', { reason, url: handoffUrl, session_id: live.session_id });
+
+          pauseLiveSession(live.session_id, { ownerUserId });
+          const afterUser = await pauseGate(handoffUrl);
+          if (!afterUser.proceed) {
+            return { aborted: true };
+          }
+          if (afterUser.freshSnap) {
+            liveSnap = afterUser.freshSnap;
+          }
+        }
+
+        // Smoothly scroll down to reveal pricing/spec tables visibly on the WebRTC stream.
+        if (!checkSessionStopped() && liveSnap?.maxScroll > 260 && remainingMs() > cfg.minRemainingForSteelMs) {
+          const gateScroll = await pauseGate(lastLiveUrl || cleanUrl);
+          if (!gateScroll.proceed) return { aborted: true };
+          emitStep(
+            /pricing|plans|cost|fare|tariff/i.test(liveSnap.markdown || cleanUrl)
+              ? 'Checking pricing table'
+              : 'Scrolling to specifications',
+            lastLiveUrl || cleanUrl,
+          );
+          await sendCommands(
+            live.session_id,
+            [{ command: 'scroll', direction: 'down', amount: 520 }],
+            { signal },
+          );
+        }
+
+        // On the primary live page, softly highlight & click one relevant tab/pricing/specs link if present.
+        if (
+          !checkSessionStopped() &&
+          liveNavCount === 1 &&
+          liveSnap?.snapshotText &&
+          remainingMs() > cfg.minRemainingForSteelMs + 6000
+        ) {
+          const explore = pickInteractiveExploreTarget(liveSnap.snapshotText);
+          if (explore) {
+            const gateClick = await pauseGate(lastLiveUrl || cleanUrl);
+            if (!gateClick.proceed) return { aborted: true };
+            emitStep(`Opening ${explore.label}`, lastLiveUrl || cleanUrl);
+            await highlightAndAct(
+              live.session_id,
+              { action: 'click', target: explore.ref, label: explore.label },
+              { signal },
+            );
+            const afterClick = await captureLiveSnapshot(live.session_id, { signal, fallbackUrl: lastLiveUrl || cleanUrl });
+            if (afterClick?.ok && afterClick.markdown.length >= 160) {
+              liveSnap = {
+                ...afterClick,
+                markdown: `${liveSnap.markdown}\n\n---\n\n${afterClick.markdown}`.slice(0, 12000),
+              };
+              lastLiveUrl = afterClick.url || lastLiveUrl;
+              lastLiveTitle = afterClick.title || lastLiveTitle;
+            }
+          }
+        }
+
+        if (liveSnap?.ok) {
+          steelUsedCount += 1;
+          recordPage(liveSnap, true);
+          return { ok: true, page: liveSnap };
+        }
+      }
+    }
+
+    // Silent fallback: existing static /v1/scrape snapshot flow
+    emitStep(`Reading ${domain}`, cleanUrl);
     const snap = await fetchSnapshot(cleanUrl, { screenshot: true, delayMs: 1000, preferHttpFallback: true, signal });
-    if (checkAborted()) return { aborted: true };
+    if (checkSessionStopped()) return { aborted: true };
 
     steelUsedCount += 1;
     if (snap.needs_user_browser && (forceHandoffOnBlock || (seedUrl && cleanUrl.toLowerCase() === seedUrl.split('#')[0].toLowerCase()))) {
       const handoffUrl = snap.fallback_url || cleanUrl;
       const reason = snap.reason || 'This page requires your browser (login, CAPTCHA, or human check).';
-      visitedTabs = upsertVisitedTab(visitedTabs, handoffUrl, snap.title || extractDomain(handoffUrl));
+      visitedTabs = upsertVisitedTab(visitedTabs, handoffUrl, snap.title || domain);
       emit('tab_update', { tabs: visitedTabs });
       if (snap.screenshot_base64) {
         emit('frame', {
           url: snap.url || handoffUrl,
-          title: snap.title || extractDomain(handoffUrl),
+          title: snap.title || domain,
           screenshot_base64: snap.screenshot_base64,
         });
       }
-      emit('handoff', { reason, url: handoffUrl });
+      emit('handoff', { reason, url: handoffUrl, ...(activeLiveSession?.session_id ? { session_id: activeLiveSession.session_id } : {}) });
       emit('done', {
         reply_markdown: '',
         sources: [],
@@ -1717,14 +1903,14 @@ export async function runDeskChatStreamLoop({
     }
 
     if (!snap.ok) {
-      return { error: snap.error || `Skipped ${extractDomain(cleanUrl)}` };
+      return { error: snap.error || `Skipped ${domain}` };
     }
 
     recordPage(snap, true);
     if (snap.screenshot_base64) {
       emit('frame', {
         url: snap.url || cleanUrl,
-        title: snap.title || extractDomain(cleanUrl),
+        title: snap.title || domain,
         screenshot_base64: snap.screenshot_base64,
       });
     }
@@ -1802,6 +1988,30 @@ export async function runDeskChatStreamLoop({
     return { readCount, sparseUrls };
   };
 
+  const runFinalLiveScreenshotAndRelease = async () => {
+    if (!activeLiveSession?.session_id) return;
+    const sessionId = activeLiveSession.session_id;
+    activeLiveSession = null;
+    try {
+      if (!checkAborted() && !isLiveSessionReleased(sessionId) && lastLiveUrl) {
+        const b64 = await captureSessionScreenshot(sessionId, { signal, targetUrl: lastLiveUrl });
+        if (b64 && !checkAborted()) {
+          emit('frame', {
+            url: lastLiveUrl,
+            title: lastLiveTitle || extractDomain(lastLiveUrl),
+            screenshot_base64: b64,
+          });
+        }
+      }
+    } catch {
+      // never block session release
+    } finally {
+      unregisterLiveSession(sessionId);
+      await releaseLiveSessionFn(sessionId).catch(() => {});
+    }
+  };
+
+  try {
   // Direct URL fast-path + clean login handoff (BEFORE LLM planning — never triggers blunt refusals!).
   const effectiveSeedUrl = (seedUrl && isSafePublicHttpUrl(seedUrl))
     ? seedUrl
@@ -2214,6 +2424,7 @@ export async function runDeskChatStreamLoop({
   }
 
   if (checkAborted()) return;
+  await runFinalLiveScreenshotAndRelease();
   const charged = Boolean(await onChargeQuota(Math.max(1, stepsSummary.length)));
   emit('done', {
     reply_markdown: finalMarkdown,
@@ -2223,6 +2434,46 @@ export async function runDeskChatStreamLoop({
     quota_charged: charged,
     ...buildDoneMeta(totalSourcesCount, followUps),
   });
+  } finally {
+    await runFinalLiveScreenshotAndRelease();
+  }
+}
+
+/**
+ * POST /desk/session/control
+ * Human-in-the-loop controls for an active live Steel.dev session:
+ * - pause: halts Desk browser commands immediately while user interacts (up to 3 min max)
+ * - resume: clears pause flag and lets Desk continue seamlessly from the current page
+ * - release: immediately releases the Steel session to protect credits
+ */
+export async function handleDeskSessionControl(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (!verifyClientAuth(req, res)) return;
+
+  const auth = await verifyNeonUser(req);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, configured: auth.configured, error: auth.error });
+
+  const body = req.body || {};
+  const sessionId = String(body.session_id || body.sessionId || '').trim();
+  const action = String(body.action || '').trim().toLowerCase();
+
+  if (!sessionId) {
+    return res.status(400).json({ ok: false, error: 'Missing required field: session_id' });
+  }
+  if (action !== 'pause' && action !== 'resume' && action !== 'release') {
+    return res.status(400).json({ ok: false, error: 'action must be pause, resume, or release' });
+  }
+
+  if (action === 'pause') {
+    const out = pauseLiveSession(sessionId, { ownerUserId: auth.user.id });
+    return res.status(out.ok ? 200 : (out.status || 400)).json(out);
+  }
+  if (action === 'resume') {
+    const out = resumeLiveSession(sessionId, { ownerUserId: auth.user.id });
+    return res.status(out.ok ? 200 : (out.status || 400)).json(out);
+  }
+  const out = await releaseLiveSession(sessionId, { ownerUserId: auth.user.id });
+  return res.status(out.ok ? 200 : (out.status || 400)).json(out);
 }
 
 export async function handleDeskChatStream(req, res) {
@@ -2279,6 +2530,7 @@ export async function handleDeskChatStream(req, res) {
 
   const abortController = new AbortController();
   let aborted = false;
+  let activeSessionId = '';
   const triggerAbort = () => {
     if (!aborted) {
       aborted = true;
@@ -2287,9 +2539,19 @@ export async function handleDeskChatStream(req, res) {
       } catch {
         // ignore double abort
       }
+      if (activeSessionId) {
+        const sid = activeSessionId;
+        activeSessionId = '';
+        releaseLiveSession(sid, { ownerUserId: auth.user.id }).catch(() => {});
+      }
     }
   };
   req.on('aborted', triggerAbort);
+  req.on('close', () => {
+    if (!res.writableEnded) {
+      triggerAbort();
+    }
+  });
   res.on('close', () => {
     if (!res.writableEnded) {
       triggerAbort();
@@ -2323,6 +2585,14 @@ export async function handleDeskChatStream(req, res) {
       emit,
       signal: abortController.signal,
       isAborted: () => aborted || abortController.signal.aborted || res.writableEnded,
+      ownerUserId: auth.user.id,
+      onLiveSessionCreated: (sid) => {
+        activeSessionId = sid;
+        if (aborted) {
+          activeSessionId = '';
+          releaseLiveSession(sid, { ownerUserId: auth.user.id }).catch(() => {});
+        }
+      },
       onChargeQuota: async (stepsCount = 1) => {
         if (!runKey || aborted || abortController.signal.aborted || res.writableEnded) return false;
         return Boolean(
@@ -2349,6 +2619,11 @@ export async function handleDeskChatStream(req, res) {
       quota_charged: false,
     });
   } finally {
+    if (activeSessionId) {
+      const sid = activeSessionId;
+      activeSessionId = '';
+      await releaseLiveSession(sid, { ownerUserId: auth.user.id }).catch(() => {});
+    }
     if (!res.writableEnded) {
       try {
         res.end();

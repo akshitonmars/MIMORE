@@ -375,3 +375,650 @@ export async function fetchSteelScrape(
     };
   }
 }
+
+// =============================================================================
+// Live Interactive Steel.dev Sessions API + Commands API + Control Registry
+// =============================================================================
+
+const LIVE_SESSION_CREATE_TIMEOUT_MS = 14000;
+const LIVE_COMMAND_TIMEOUT_MS = 18000;
+const LIVE_SCREENSHOT_TIMEOUT_MS = 10000;
+const LIVE_RELEASE_TIMEOUT_MS = 6000;
+const MAX_PAUSE_WAIT_MS = 180_000; // 3 minutes max while human is in control
+
+/**
+ * In-memory registry tracking active live browser sessions so
+ * POST /desk/session/control can pause, resume, or immediately release them.
+ * NEVER store or log tokenized debugUrl values here.
+ */
+const activeSessionControls = new Map();
+
+function sanitizeSessionId(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 160) return '';
+  if (!/^[a-zA-Z0-9_-]+$/.test(s)) return '';
+  return s;
+}
+
+export function buildViewerUrls(rawDebugUrl) {
+  const interactiveUrl = String(rawDebugUrl || '').trim();
+  if (!interactiveUrl) return { viewOnlyUrl: '', interactiveUrl: '' };
+  try {
+    const parsed = new URL(interactiveUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { viewOnlyUrl: '', interactiveUrl: '' };
+    }
+    const viewOnly = new URL(parsed.toString());
+    viewOnly.searchParams.set('interactive', 'false');
+    return {
+      viewOnlyUrl: viewOnly.toString(),
+      interactiveUrl: parsed.toString(),
+    };
+  } catch {
+    return { viewOnlyUrl: '', interactiveUrl: '' };
+  }
+}
+
+export function registerLiveSession(sessionId, { ownerUserId = '' } = {}) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return null;
+  const entry = {
+    id,
+    ownerUserId: String(ownerUserId || '').trim(),
+    paused: false,
+    released: false,
+    pausedAt: 0,
+    waiters: [],
+  };
+  activeSessionControls.set(id, entry);
+  return entry;
+}
+
+function resolveWaiters(entry, reason) {
+  if (!entry || !Array.isArray(entry.waiters) || entry.waiters.length === 0) return;
+  const pending = entry.waiters.splice(0, entry.waiters.length);
+  for (const fn of pending) {
+    try {
+      fn(reason);
+    } catch {
+      // ignore waiter error
+    }
+  }
+}
+
+export function getLiveSessionState(sessionId) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return null;
+  const entry = activeSessionControls.get(id);
+  if (!entry) return null;
+  return {
+    id: entry.id,
+    ownerUserId: entry.ownerUserId,
+    paused: entry.paused,
+    released: entry.released,
+    pausedAt: entry.pausedAt,
+  };
+}
+
+export function isLiveSessionPaused(sessionId) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return false;
+  return Boolean(activeSessionControls.get(id)?.paused);
+}
+
+export function isLiveSessionReleased(sessionId) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return false;
+  return Boolean(activeSessionControls.get(id)?.released);
+}
+
+export function pauseLiveSession(sessionId, { ownerUserId = '' } = {}) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return { ok: false, status: 400, error: 'Invalid session_id' };
+  const entry = activeSessionControls.get(id);
+  if (entry && entry.ownerUserId && ownerUserId && entry.ownerUserId !== ownerUserId) {
+    return { ok: false, status: 403, error: 'Forbidden' };
+  }
+  if (!entry) {
+    // Allow pausing even if control request hits a warm worker before registration
+    // (or record pause intent cleanly).
+    const created = registerLiveSession(id, { ownerUserId });
+    created.paused = true;
+    created.pausedAt = Date.now();
+    return { ok: true, paused: true, session_id: id, registered: false };
+  }
+  if (entry.released) {
+    return { ok: false, status: 409, error: 'Session already released' };
+  }
+  entry.paused = true;
+  entry.pausedAt = Date.now();
+  return { ok: true, paused: true, session_id: id, registered: true };
+}
+
+export function resumeLiveSession(sessionId, { ownerUserId = '' } = {}) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return { ok: false, status: 400, error: 'Invalid session_id' };
+  const entry = activeSessionControls.get(id);
+  if (entry && entry.ownerUserId && ownerUserId && entry.ownerUserId !== ownerUserId) {
+    return { ok: false, status: 403, error: 'Forbidden' };
+  }
+  if (!entry) {
+    return { ok: true, paused: false, session_id: id, registered: false };
+  }
+  if (entry.released) {
+    return { ok: false, status: 409, error: 'Session already released' };
+  }
+  entry.paused = false;
+  entry.pausedAt = 0;
+  resolveWaiters(entry, 'resumed');
+  return { ok: true, paused: false, session_id: id, registered: true };
+}
+
+export async function waitWhileSessionPaused(
+  sessionId,
+  { signal = null, maxWaitMs = MAX_PAUSE_WAIT_MS } = {},
+) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return { paused: false, resumed: false, released: false, timedOut: false, aborted: false };
+  const entry = activeSessionControls.get(id);
+  if (!entry) return { paused: false, resumed: false, released: false, timedOut: false, aborted: false };
+  if (entry.released) return { paused: false, resumed: false, released: true, timedOut: false, aborted: false };
+  if (!entry.paused) return { paused: false, resumed: false, released: false, timedOut: false, aborted: false };
+  if (signal?.aborted) return { paused: true, resumed: false, released: false, timedOut: false, aborted: true };
+
+  const waitOutcome = await new Promise((resolve) => {
+    let settled = false;
+    const finish = (reason) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (signal && onAbort) {
+        try {
+          signal.removeEventListener('abort', onAbort);
+        } catch {
+          // ignore
+        }
+      }
+      const idx = entry.waiters.indexOf(finish);
+      if (idx >= 0) entry.waiters.splice(idx, 1);
+      resolve(reason);
+    };
+    const onAbort = () => finish('aborted');
+    const timer = setTimeout(() => finish('timeout'), Math.max(100, Math.min(MAX_PAUSE_WAIT_MS, maxWaitMs)));
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    entry.waiters.push(finish);
+  });
+
+  if (waitOutcome === 'timeout') {
+    entry.paused = false;
+    entry.pausedAt = 0;
+  }
+
+  return {
+    paused: true,
+    resumed: waitOutcome === 'resumed',
+    released: waitOutcome === 'released' || entry.released,
+    timedOut: waitOutcome === 'timeout',
+    aborted: waitOutcome === 'aborted' || Boolean(signal?.aborted),
+  };
+}
+
+export function unregisterLiveSession(sessionId) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return;
+  const entry = activeSessionControls.get(id);
+  if (!entry) return;
+  entry.released = true;
+  entry.paused = false;
+  resolveWaiters(entry, 'released');
+  activeSessionControls.delete(id);
+}
+
+/**
+ * Creates a headful interactive Steel.dev session with live WebRTC viewer URLs.
+ * Never logs `debugUrl` or any tokenized query string.
+ */
+export async function createSteelLiveSession({
+  env = process.env,
+  fetchImpl = fetch,
+  signal = null,
+  ownerUserId = '',
+  timeoutMs = LIVE_SESSION_CREATE_TIMEOUT_MS,
+} = {}) {
+  const apiKey = String(env.STEEL_API_KEY || '').trim();
+  if (!apiKey) {
+    return { ok: false, error: 'STEEL_API_KEY not configured' };
+  }
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, error: 'Aborted' };
+  }
+
+  const body = {
+    blockAds: true,
+    dimensions: { width: 1280, height: 800 },
+    timeout: 300000,
+    inactivityTimeout: 90000,
+    debugConfig: {
+      interactive: true,
+      systemCursor: true,
+    },
+    stealthConfig: {
+      humanizeInteractions: true,
+    },
+  };
+
+  try {
+    const resp = await fetchImpl(`${STEEL_API_BASE}/sessions`, {
+      method: 'POST',
+      headers: {
+        'steel-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: mergeSteelSignal(signal, timeoutMs),
+    });
+
+    if (!resp.ok) {
+      const errTxt = await resp.text().catch(() => '');
+      console.warn(`[steelBrowser] live session create HTTP ${resp.status}: ${errTxt.slice(0, 120)}`);
+      return { ok: false, status: resp.status, error: `HTTP ${resp.status}` };
+    }
+
+    const session = await resp.json().catch(() => null);
+    const sessionId = sanitizeSessionId(session?.id);
+    const { viewOnlyUrl, interactiveUrl } = buildViewerUrls(session?.debugUrl);
+
+    if (!sessionId || !viewOnlyUrl || !interactiveUrl) {
+      if (sessionId) {
+        await releaseSteelSession(sessionId, { env, fetchImpl });
+      }
+      return { ok: false, error: 'Missing id or debugUrl from Steel session response' };
+    }
+
+    registerLiveSession(sessionId, { ownerUserId });
+    return {
+      ok: true,
+      session_id: sessionId,
+      view_only_url: viewOnlyUrl,
+      interactive_url: interactiveUrl,
+    };
+  } catch (err) {
+    if (signal?.aborted) {
+      return { ok: false, aborted: true, error: 'Aborted' };
+    }
+    console.warn(`[steelBrowser] live session create error: ${String(err?.message || err).slice(0, 120)}`);
+    return { ok: false, error: 'Session creation failed' };
+  }
+}
+
+/**
+ * Releases a Steel.dev session immediately to protect credits.
+ * Safe, idempotent, never throws.
+ */
+export async function releaseSteelSession(
+  sessionId,
+  { env = process.env, fetchImpl = fetch, timeoutMs = LIVE_RELEASE_TIMEOUT_MS } = {},
+) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return { ok: false, error: 'Invalid session_id' };
+
+  const apiKey = String(env.STEEL_API_KEY || '').trim();
+  if (!apiKey) return { ok: false, error: 'STEEL_API_KEY not configured' };
+
+  try {
+    const resp = await fetchImpl(`${STEEL_API_BASE}/sessions/${encodeURIComponent(id)}/release`, {
+      method: 'POST',
+      headers: {
+        'steel-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return { ok: resp.ok, status: resp.status };
+  } catch (err) {
+    console.warn(`[steelBrowser] release error for ${id}: ${String(err?.message || err).slice(0, 100)}`);
+    return { ok: false, error: 'Release request failed' };
+  }
+}
+
+export async function releaseLiveSession(
+  sessionId,
+  { ownerUserId = '', env = process.env, fetchImpl = fetch } = {},
+) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return { ok: false, status: 400, error: 'Invalid session_id' };
+  const entry = activeSessionControls.get(id);
+  if (entry && entry.ownerUserId && ownerUserId && entry.ownerUserId !== ownerUserId) {
+    return { ok: false, status: 403, error: 'Forbidden' };
+  }
+  if (entry) {
+    entry.released = true;
+    entry.paused = false;
+    resolveWaiters(entry, 'released');
+    activeSessionControls.delete(id);
+  }
+  const rel = await releaseSteelSession(id, { env, fetchImpl });
+  return { ok: true, released: true, session_id: id, steel_released: Boolean(rel?.ok) };
+}
+
+/**
+ * Executes one or more browser actions via Steel's HTTP Commands API:
+ * POST https://api.steel.dev/v1/sessions/{sessionId}/commands
+ */
+export async function sendSteelCommands(
+  sessionId,
+  commands,
+  { env = process.env, fetchImpl = fetch, signal = null, timeoutMs = LIVE_COMMAND_TIMEOUT_MS } = {},
+) {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return { ok: false, status: 400, error: 'Invalid session_id', results: [] };
+  const apiKey = String(env.STEEL_API_KEY || '').trim();
+  if (!apiKey) return { ok: false, status: 503, error: 'STEEL_API_KEY not configured', results: [] };
+  const list = Array.isArray(commands) ? commands.filter(Boolean) : [];
+  if (list.length === 0) return { ok: true, status: 200, results: [] };
+  if (signal?.aborted || isLiveSessionReleased(id)) {
+    return { ok: false, aborted: true, status: 499, error: 'Aborted', results: [] };
+  }
+
+  try {
+    const resp = await fetchImpl(`${STEEL_API_BASE}/sessions/${encodeURIComponent(id)}/commands`, {
+      method: 'POST',
+      headers: {
+        'steel-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ commands: list }),
+      signal: mergeSteelSignal(signal, timeoutMs),
+    });
+
+    const rawText = await resp.text().catch(() => '');
+    let data = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+
+    if (!resp.ok) {
+      console.warn(`[steelBrowser] commands HTTP ${resp.status} for ${id}: ${String(data?.message || data?.error || rawText).slice(0, 120)}`);
+      return {
+        ok: false,
+        status: resp.status,
+        error: String(data?.message || data?.error || `HTTP ${resp.status}`).slice(0, 120),
+        results: [],
+      };
+    }
+
+    const results = Array.isArray(data?.results)
+      ? data.results
+      : Array.isArray(data?.data)
+        ? data.data
+        : Array.isArray(data)
+          ? data
+          : data ? [data] : [];
+    return { ok: true, status: resp.status, results, raw: data };
+  } catch (err) {
+    if (signal?.aborted || isLiveSessionReleased(id)) {
+      return { ok: false, aborted: true, status: 499, error: 'Aborted', results: [] };
+    }
+    console.warn(`[steelBrowser] commands error for ${id}: ${String(err?.message || err).slice(0, 100)}`);
+    return { ok: false, status: 502, error: 'Commands request failed', results: [] };
+  }
+}
+
+/**
+ * Injects a subtle soft terracotta outline ring fading over 450ms around the target element
+ * before clicking or filling so users watching the live WebRTC stream clearly see what Desk taps.
+ */
+export function buildHighlightPulseScript({ label = '', selector = '' } = {}) {
+  const safeSelector = JSON.stringify(String(selector || '').slice(0, 240));
+  const safeLabel = JSON.stringify(String(label || '').trim().toLowerCase().slice(0, 80));
+  return `(() => {
+    try {
+      const sel = ${safeSelector};
+      const lbl = ${safeLabel};
+      let el = null;
+      if (sel) {
+        try { el = document.querySelector(sel); } catch (_) {}
+      }
+      if (!el && lbl) {
+        const nodes = document.querySelectorAll('a,button,input,textarea,[role="button"],[role="tab"],[role="link"]');
+        for (const n of nodes) {
+          const t = (n.innerText || n.getAttribute('aria-label') || n.getAttribute('placeholder') || '').trim().toLowerCase();
+          if (t && (t === lbl || t.includes(lbl))) { el = n; break; }
+        }
+      }
+      if (!el && document.activeElement && document.activeElement !== document.body) {
+        el = document.activeElement;
+      }
+      if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return false;
+      const ring = document.createElement('div');
+      ring.style.cssText = [
+        'position:fixed',
+        'left:' + Math.max(0, r.left - 4) + 'px',
+        'top:' + Math.max(0, r.top - 4) + 'px',
+        'width:' + (r.width + 8) + 'px',
+        'height:' + (r.height + 8) + 'px',
+        'border:2.5px solid rgba(217,107,67,0.88)',
+        'box-shadow:0 0 0 6px rgba(217,107,67,0.20)',
+        'border-radius:10px',
+        'pointer-events:none',
+        'z-index:2147483647',
+        'opacity:1',
+        'transform:scale(0.96)',
+        'transition:opacity 450ms ease-out,transform 450ms ease-out',
+      ].join(';');
+      document.documentElement.appendChild(ring);
+      requestAnimationFrame(() => {
+        ring.style.opacity = '0';
+        ring.style.transform = 'scale(1.06)';
+      });
+      setTimeout(() => ring.remove(), 480);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  })()`;
+}
+
+export const EXTRACT_PAGE_DOM_SCRIPT = `(() => {
+  try {
+    const title = String(document.title || '').trim().slice(0, 140);
+    const url = String(location.href || '').trim();
+    const text = String((document.body && document.body.innerText) || '')
+      .replace(/[ \\t]+/g, ' ')
+      .replace(/\\n{3,}/g, '\\n\\n')
+      .trim()
+      .slice(0, 11000);
+    const links = [];
+    const seen = new Set();
+    for (const a of Array.from(document.querySelectorAll('a[href]')).slice(0, 80)) {
+      const href = a.href || '';
+      if (!/^https?:\\/\\//i.test(href)) continue;
+      const clean = href.split('#')[0];
+      if (seen.has(clean)) continue;
+      seen.add(clean);
+      const t = (a.innerText || a.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+      if (t.length >= 2) links.push({ title: t, url: clean });
+      if (links.length >= 20) break;
+    }
+    const maxScroll = Math.max(0, (document.documentElement.scrollHeight || 0) - window.innerHeight);
+    return { title, url, text, links, maxScroll };
+  } catch (e) {
+    return { title: '', url: String(location.href || ''), text: '', links: [], maxScroll: 0 };
+  }
+})()`;
+
+/**
+ * Highlights a target element softly and then clicks or fills via Steel Commands API.
+ */
+export async function highlightAndActInSession(
+  sessionId,
+  { action = 'click', target = '', value = '', label = '', selector = '' } = {},
+  opts = {},
+) {
+  const cmds = [];
+  if (label || selector) {
+    cmds.push({ command: 'evaluate', script: buildHighlightPulseScript({ label, selector }) });
+  }
+  if (action === 'fill' && target) {
+    cmds.push({ command: 'fill', target, value: String(value || '') });
+  } else if (action === 'click' && target) {
+    cmds.push({ command: 'click', target });
+  }
+  if (cmds.length === 0) return { ok: false, results: [] };
+  return sendSteelCommands(sessionId, cmds, opts);
+}
+
+/**
+ * Extracts snapshot text + interactive refs from a running live session via Commands API.
+ */
+export async function captureLiveSessionSnapshot(
+  sessionId,
+  { env = process.env, fetchImpl = fetch, signal = null, fallbackUrl = '' } = {},
+) {
+  const res = await sendSteelCommands(
+    sessionId,
+    [
+      { command: 'snapshot', interactive: true },
+      { command: 'evaluate', script: EXTRACT_PAGE_DOM_SCRIPT },
+    ],
+    { env, fetchImpl, signal },
+  );
+
+  if (!res.ok) {
+    return { ok: false, status: res.status, error: res.error, url: fallbackUrl, title: '', markdown: '', links: [], snapshotText: '', maxScroll: 0 };
+  }
+
+  let snapshotText = '';
+  let evalObj = null;
+  for (const r of res.results) {
+    const val = r?.result ?? r?.value ?? r?.data ?? r;
+    if (typeof val === 'string' && !snapshotText) {
+      snapshotText = val;
+    } else if (val && typeof val === 'object') {
+      if (typeof val.snapshot === 'string' && !snapshotText) snapshotText = val.snapshot;
+      if (typeof val.text === 'string' || typeof val.url === 'string') evalObj = val;
+    }
+  }
+
+  const pageUrl = String(evalObj?.url || fallbackUrl || '').trim();
+  const safeUrl = isSafePublicHttpUrl(pageUrl) ? pageUrl : fallbackUrl;
+  const title = String(evalObj?.title || extractDomain(safeUrl)).trim().slice(0, 120);
+  const rawBody = String(evalObj?.text || snapshotText || '').trim();
+  const markdown = truncateMarkdown(rawBody, MAX_MARKDOWN_CHARS);
+  const links = filterRelevantLinks(evalObj?.links || [], safeUrl, MAX_LINKS);
+  const maxScroll = Math.max(0, Number(evalObj?.maxScroll) || 0);
+
+  const blockCheck = detectBlockedOrLoginPage({ url: safeUrl, title, markdown, httpStatus: 200 });
+  return {
+    ok: !blockCheck.needs_user_browser && markdown.length > 0,
+    needs_user_browser: blockCheck.needs_user_browser,
+    reason: blockCheck.reason || null,
+    url: safeUrl,
+    fallback_url: safeUrl,
+    title,
+    markdown,
+    links,
+    snapshotText: snapshotText.slice(0, 6000),
+    maxScroll,
+    source: 'steel',
+  };
+}
+
+/**
+ * Captures a final compressed JPEG screenshot from a live Steel session so completed
+ * Desk threads retain a clean static thumbnail in History after the live browser closes.
+ * Prefers Steel's `/v1/sessions/{id}/computer` (`take_screenshot`), falling back to `/v1/screenshot`.
+ */
+export async function captureSteelSessionScreenshot(
+  sessionId,
+  { env = process.env, fetchImpl = fetch, signal = null, targetUrl = '' } = {},
+) {
+  const id = sanitizeSessionId(sessionId);
+  const apiKey = String(env.STEEL_API_KEY || '').trim();
+  if (!apiKey) return '';
+
+  // 1. Live session computer screenshot (exact final state including any user logins/scroll)
+  if (id) {
+    try {
+      const resp = await fetchImpl(`${STEEL_API_BASE}/sessions/${encodeURIComponent(id)}/computer`, {
+        method: 'POST',
+        headers: {
+          'steel-api-key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'take_screenshot' }),
+        signal: mergeSteelSignal(signal, LIVE_SCREENSHOT_TIMEOUT_MS),
+      });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => null);
+        const raw = data?.base64_image || data?.image || data?.screenshot || '';
+        const cleaned = stripDataUriPrefix(raw);
+        if (cleaned && cleaned.length <= MAX_SCREENSHOT_BASE64_CHARS) {
+          return cleaned;
+        }
+      }
+    } catch {
+      // fall through cleanly to /v1/screenshot
+    }
+  }
+
+  // 2. Fallback: stateless /v1/screenshot for the target URL
+  const safeTarget = isSafePublicHttpUrl(targetUrl) ? targetUrl : '';
+  if (safeTarget && !signal?.aborted) {
+    try {
+      const resp = await fetchImpl(`${STEEL_API_BASE}/screenshot`, {
+        method: 'POST',
+        headers: {
+          'steel-api-key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ url: safeTarget }),
+        signal: mergeSteelSignal(signal, LIVE_SCREENSHOT_TIMEOUT_MS),
+      });
+      if (resp.ok) {
+        const ct = String(resp.headers?.get?.('content-type') || '').toLowerCase();
+        if (ct.startsWith('image/')) {
+          const buf = Buffer.from(await resp.arrayBuffer());
+          if (buf.length > 0 && buf.length <= MAX_SCREENSHOT_BYTES) {
+            return buf.toString('base64');
+          }
+        } else {
+          const data = await resp.json().catch(() => null);
+          const resolved = await resolveScreenshotToBase64(data?.screenshot || data?.url || data?.image || '', { apiKey, fetchImpl });
+          if (resolved) return resolved;
+        }
+      }
+    } catch {
+      // ignore fallback screenshot failure
+    }
+  }
+  return '';
+}
+
+/**
+ * Picks a calm, high-signal tab/pricing/specs link ref from a Steel interactive snapshot
+ * (e.g. "Pricing", "Specifications", "Specs", "Docs") so live browsing visibly explores the page.
+ */
+export function pickInteractiveExploreTarget(snapshotText) {
+  const text = String(snapshotText || '');
+  if (!text) return null;
+  const INTEREST_RE = /\b(pricing|plans|specifications|specs|features|benchmarks|compare|details|overview|docs)\b/i;
+  const SKIP_RE = /\b(sign\s*in|log\s*in|login|register|sign\s*up|checkout|buy\s*now|subscribe|cookie|accept|privacy|terms)\b/i;
+  const lines = text.split('\n');
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || SKIP_RE.test(trimmed)) continue;
+    if (!INTEREST_RE.test(trimmed)) continue;
+    const refMatch = trimmed.match(/\[?ref=([a-z0-9_-]+)\]?/i) || trimmed.match(/\[([e#]?\d+)\]/i);
+    if (!refMatch) continue;
+    const labelMatch = trimmed.match(/"([^"]{3,48})"/);
+    const label = labelMatch ? labelMatch[1] : trimmed.replace(/\[[^\]]+\]/g, '').trim().slice(0, 40);
+    return { ref: refMatch[1], label };
+  }
+  return null;
+}

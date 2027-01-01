@@ -199,6 +199,18 @@ class DeskApiClient @Inject constructor(
                 statusText = obj["status_text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 url = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             )
+            "live_session" -> {
+                val sid = obj["session_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val viewOnly = obj["view_only_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val interactive = obj["interactive_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (sid.isNotEmpty() && viewOnly.startsWith("http") && interactive.startsWith("http")) {
+                    DeskStreamEvent.LiveSession(
+                        sessionId = sid,
+                        viewOnlyUrl = viewOnly,
+                        interactiveUrl = interactive,
+                    )
+                } else null
+            }
             "frame" -> DeskStreamEvent.Frame(
                 url = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
@@ -215,6 +227,7 @@ class DeskApiClient @Inject constructor(
                 reason = obj["reason"]?.jsonPrimitive?.contentOrNull
                     ?: "Needs your browser — login or CAPTCHA detected.",
                 url = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
             )
             "done" -> {
                 val sources = obj["sources"]?.jsonArray?.mapNotNull { el ->
@@ -429,6 +442,41 @@ class DeskApiClient @Inject constructor(
                     throw IllegalStateException("Watch evaluation failed (HTTP ${resp.code})")
                 }
                 json.decodeFromString<DeskWatchEvalResponse>(body)
+            }
+        }
+    }
+
+    suspend fun controlSession(
+        sessionId: String,
+        action: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanId = sessionId.trim()
+        val cleanAction = action.trim().lowercase()
+        if (cleanId.isEmpty() || cleanAction !in setOf("pause", "resume", "release")) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid session control request"))
+        }
+        val (baseUrl, token, clientToken) = resolveAuth()
+            ?: return@withContext Result.failure(IllegalStateException("Sign in required."))
+        val payload = buildJsonObject {
+            put("session_id", cleanId)
+            put("action", cleanAction)
+        }
+        runCatching {
+            val req = Request.Builder()
+                .url("$baseUrl/desk/session/control")
+                .addHeader("Authorization", "Bearer $token")
+                .apply {
+                    if (clientToken.isNotEmpty()) {
+                        addHeader("X-Mimore-Client-Token", clientToken)
+                        addHeader("X-Mimore-Client-Key", clientToken)
+                    }
+                }
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Session control failed (HTTP ${resp.code})")
+                }
             }
         }
     }

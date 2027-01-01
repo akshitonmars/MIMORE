@@ -11,6 +11,7 @@ import {
   handleDeskChat,
   handleDeskChatStream,
   handleDeskEvaluateWatch,
+  handleDeskSessionControl,
 } from '../_lib/deskEngine.js';
 import { planIntentAndTier, warmSelfHostedGuiEndpoint } from '../_lib/providerRouter.js';
 import { buildUpdateManifest, fetchLatestAppVersion } from '../_lib/updateManifest.js';
@@ -41,6 +42,9 @@ export default async function handler(req, res) {
   }
   if (route === 'desk-chat-stream' || url.startsWith('/desk/chat/stream') || url.startsWith('/v1/desk/chat/stream')) {
     return handleDeskChatStream(req, res);
+  }
+  if (route === 'desk-session-control' || url.startsWith('/desk/session/control') || url.startsWith('/v1/desk/session/control')) {
+    return handleDeskSessionControl(req, res);
   }
   if (route === 'desk-chat' || url.startsWith('/desk/chat') || url.startsWith('/v1/desk/chat')) {
     return handleDeskChat(req, res);

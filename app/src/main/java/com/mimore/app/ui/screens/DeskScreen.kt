@@ -119,6 +119,7 @@ import kotlinx.coroutines.withContext
 import com.mimore.app.data.db.DeskMessageEntity
 import com.mimore.app.desk.DeskAttachedImageWire
 import com.mimore.app.desk.DeskLiveFrame
+import com.mimore.app.desk.DeskLiveSession
 import com.mimore.app.desk.DeskSourceLink
 import com.mimore.app.desk.DeskStepRecord
 import com.mimore.app.desk.DeskTaskMode
@@ -138,6 +139,7 @@ import com.mimore.app.ui.components.DeskRichMarkdown
 import com.mimore.app.ui.components.DeskShareIcon
 import com.mimore.app.ui.components.DeskSourcesSheet
 import com.mimore.app.ui.components.DeskSpeakerIcon
+import com.mimore.app.ui.components.DeskTakeControlOverlay
 import com.mimore.app.ui.components.DeskVisitedPagesSheet
 import com.mimore.app.ui.components.DottedGlobeCanvas
 import com.mimore.app.ui.components.MicOutlineIcon
@@ -184,6 +186,8 @@ fun DeskScreen(
     messages: List<DeskMessageEntity>,
     visitedTabs: List<DeskVisitedTab>,
     liveFrames: Map<Long, DeskLiveFrame>,
+    liveSessions: Map<Long, DeskLiveSession> = emptyMap(),
+    activeControlSession: Pair<Long, DeskLiveSession>? = null,
     messageFrames: Map<Long, List<DeskLiveFrame>> = emptyMap(),
     tabThumbnails: Map<String, String> = emptyMap(),
     isTurnRunning: Boolean,
@@ -200,6 +204,9 @@ fun DeskScreen(
     onRegenerateMessage: (Long, DeskTaskMode?) -> Unit = { _, _ -> },
     onEditAndResend: (Long, String, List<DeskAttachedImageWire>) -> Unit = { _, _, _ -> },
     onStopTurn: () -> Unit,
+    onTakeControl: (Long) -> Unit = {},
+    onResumeFromControl: (Long) -> Unit = {},
+    onScreenDisposed: () -> Unit = {},
     onOpenExternalUrl: (String) -> Unit,
     onOpenVoiceAssist: () -> Unit,
 ) {
@@ -270,6 +277,13 @@ fun DeskScreen(
                 tts.stop()
                 tts.shutdown()
             }
+        }
+    }
+
+    // Release any active live Steel.dev WebRTC session cleanly when navigating away from Desk.
+    DisposableEffect(Unit) {
+        onDispose {
+            onScreenDisposed()
         }
     }
 
@@ -400,6 +414,23 @@ fun DeskScreen(
             onOpenUrl = onOpenExternalUrl,
             onDismiss = { fullscreenFrame = null },
         )
+    }
+
+    // Interactive "Take control" overlay for logins, CAPTCHAs, or direct page interaction
+    activeControlSession?.let { (controlMsgId, controlSession) ->
+        val controlMsg = messages.firstOrNull { it.id == controlMsgId }
+        val activeUrl = controlMsg?.handoffUrl?.takeIf { it.isNotBlank() }
+            ?: liveFrames[controlMsgId]?.url.orEmpty()
+            .ifBlank {
+                controlMsg?.let { decodeSteps(it.stepsJson).lastOrNull { st -> st.url.startsWith("http") }?.url }.orEmpty()
+            }
+        DeskTakeControlOverlay(
+            session = controlSession,
+            activeUrl = activeUrl,
+            pauseReason = controlMsg?.pauseReason,
+            onDoneResume = { onResumeFromControl(controlMsgId) },
+        )
+        return
     }
 
     // Clean Column layout matching CommandScreen: LazyColumn naturally resizes above composer & IME
@@ -556,6 +587,8 @@ fun DeskScreen(
                                 message = displayMsg,
                                 animateWords = !displayMsg.isRunning && displayMsg.id in seenRunningMsgIds && displayMsg.content.isNotBlank(),
                                 latestFrame = liveFrames[msg.id],
+                                liveSession = liveSessions[msg.id],
+                                isControlExpanded = activeControlSession?.first == msg.id,
                                 capturedFrames = messageFrames[msg.id].orEmpty(),
                                 steps = remember(msg.stepsJson) { decodeSteps(msg.stepsJson) },
                                 sources = remember(msg.sourcesJson) { decodeSources(msg.sourcesJson) },
@@ -565,6 +598,7 @@ fun DeskScreen(
                                 isSpeaking = speakingMessageId == msg.id,
                                 onToggleSpeak = { toggleSpeak(msg.id, displayMsg.content) },
                                 onRegenerate = { forceMode -> onRegenerateMessage(msg.id, forceMode) },
+                                onTakeControl = { onTakeControl(msg.id) },
                                 onOpenExternalUrl = onOpenExternalUrl,
                                 onOpenSourcesSheet = { list -> activeSourcesSheet = list },
                                 onExpandImage = { fr -> fullscreenFrame = fr },
@@ -1393,6 +1427,8 @@ private fun DeskAssistantBlock(
     message: DeskMessageEntity,
     animateWords: Boolean = false,
     latestFrame: DeskLiveFrame?,
+    liveSession: DeskLiveSession? = null,
+    isControlExpanded: Boolean = false,
     capturedFrames: List<DeskLiveFrame>,
     steps: List<DeskStepRecord>,
     sources: List<DeskSourceLink>,
@@ -1402,6 +1438,7 @@ private fun DeskAssistantBlock(
     isSpeaking: Boolean,
     onToggleSpeak: () -> Unit,
     onRegenerate: (DeskTaskMode?) -> Unit,
+    onTakeControl: () -> Unit = {},
     onOpenExternalUrl: (String) -> Unit,
     onOpenSourcesSheet: (List<DeskSourceLink>) -> Unit,
     onExpandImage: (DeskLiveFrame) -> Unit,
@@ -1410,7 +1447,7 @@ private fun DeskAssistantBlock(
     val p = MimoreTheme.palette
     val context = LocalContext.current
     val hasFrame = !latestFrame?.screenshotBase64.isNullOrBlank() || !message.lastFrameBase64.isNullOrBlank()
-    val hasActivity = message.isRunning || steps.isNotEmpty() || hasFrame
+    val hasActivity = message.isRunning || steps.isNotEmpty() || hasFrame || liveSession != null
     var copied by remember { mutableStateOf(false) }
     var regenMenuOpen by remember { mutableStateOf(false) }
 
@@ -1441,9 +1478,12 @@ private fun DeskAssistantBlock(
             DeskActivityCard(
                 message = message,
                 latestFrame = latestFrame,
+                liveSession = liveSession,
+                isControlExpanded = isControlExpanded,
                 capturedFrames = capturedFrames,
                 steps = steps,
                 activeTurnStartedAtMs = activeTurnStartedAtMs,
+                onTakeControl = onTakeControl,
                 onOpenExternalUrl = onOpenExternalUrl,
                 onExpandImage = onExpandImage,
             )

@@ -10,6 +10,8 @@
     { "source": "/api/send-verify", "destination": "/api/v1/account/me?_route=send-verify" },
     { "source": "/desk/chat/stream", "destination": "/api/v1/agent/plan?_route=desk-chat-stream" },
     { "source": "/v1/desk/chat/stream", "destination": "/api/v1/agent/plan?_route=desk-chat-stream" },
+    { "source": "/desk/session/control", "destination": "/api/v1/agent/plan?_route=desk-session-control" },
+    { "source": "/v1/desk/session/control", "destination": "/api/v1/agent/plan?_route=desk-session-control" },
     { "source": "/desk/chat", "destination": "/api/v1/agent/plan?_route=desk-chat" },
     { "source": "/v1/desk/chat", "destination": "/api/v1/agent/plan?_route=desk-chat" },
     { "source": "/desk/act", "destination": "/api/v1/agent/plan?_route=desk-act" },

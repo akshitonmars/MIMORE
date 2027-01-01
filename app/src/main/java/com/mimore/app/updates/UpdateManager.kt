@@ -34,6 +34,7 @@ data class AppUpdateInfo(
     val minSupportedVersionCode: Int,
     val forceUpdate: Boolean,
     val apkUrl: String,
+    val whatsNew: List<String>,
     val releaseNotes: List<String>,
 )
 
@@ -375,20 +376,23 @@ object UpdateManager {
         File(File(context.cacheDir, UPDATE_DIR), UPDATE_APK_NAME)
 
     private fun parseVersionJson(json: JSONObject): AppUpdateInfo {
-        val notesArr = json.optJSONArray("release_notes") ?: JSONArray()
-        val notes = buildList {
-            for (i in 0 until notesArr.length()) {
-                val item = notesArr.optString(i).trim()
+        fun parseStringArray(arr: JSONArray?): List<String> = buildList {
+            if (arr == null) return@buildList
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i).trim()
                 if (item.isNotEmpty()) add(item)
             }
         }
+        val notes = parseStringArray(json.optJSONArray("release_notes"))
+        val whatsNew = parseStringArray(json.optJSONArray("whats_new")).ifEmpty { notes }
         return AppUpdateInfo(
             latestVersionCode = json.optInt("latest_version_code", 0),
             latestVersionName = json.optString("latest_version_name", "").trim(),
             minSupportedVersionCode = json.optInt("min_supported_version_code", 0),
             forceUpdate = json.optBoolean("force_update", false),
             apkUrl = json.optString("apk_url", "").trim(),
-            releaseNotes = notes,
+            whatsNew = whatsNew,
+            releaseNotes = notes.ifEmpty { whatsNew },
         )
     }
 }

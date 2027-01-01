@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mimore.app.data.db.DeskMessageEntity
 import com.mimore.app.desk.DeskLiveFrame
+import com.mimore.app.desk.DeskLiveSession
 import com.mimore.app.desk.DeskStepRecord
 import com.mimore.app.desk.DeskUrlHelper
 import com.mimore.app.ui.theme.FigtreeFontFamily
@@ -75,18 +76,24 @@ import kotlinx.coroutines.withContext
 fun DeskActivityCard(
     message: DeskMessageEntity,
     latestFrame: DeskLiveFrame?,
+    liveSession: DeskLiveSession? = null,
+    isControlExpanded: Boolean = false,
     capturedFrames: List<DeskLiveFrame>,
     steps: List<DeskStepRecord>,
     activeTurnStartedAtMs: Long,
+    onTakeControl: () -> Unit = {},
     onOpenExternalUrl: (String) -> Unit,
     onExpandImage: (DeskLiveFrame) -> Unit,
 ) {
     val p = MimoreTheme.palette
     val frameBase64 = latestFrame?.screenshotBase64?.takeIf { it.isNotBlank() }
         ?: message.lastFrameBase64?.takeIf { it.isNotBlank() }
-    val frameUrl = latestFrame?.url?.takeIf { it.isNotBlank() } ?: message.lastFrameUrl
+    val frameUrl = latestFrame?.url?.takeIf { it.isNotBlank() }
+        ?: steps.lastOrNull { it.url.startsWith("http", ignoreCase = true) }?.url.orEmpty()
+        .ifBlank { message.lastFrameUrl }
     val frameTitle = latestFrame?.title?.takeIf { it.isNotBlank() } ?: message.lastFrameTitle
     val hasFrame = !frameBase64.isNullOrBlank()
+    val hasLiveVideo = liveSession != null && message.isRunning && !isControlExpanded
 
     var expanded by remember(message.id, message.isRunning) { mutableStateOf(message.isRunning) }
 
@@ -150,7 +157,7 @@ fun DeskActivityCard(
             .takeLast(12)
     }
 
-    val hasExpandableDetails = visibleCompletedSteps.isNotEmpty() || hasFrame || capturedFrames.size > 1
+    val hasExpandableDetails = visibleCompletedSteps.isNotEmpty() || hasFrame || hasLiveVideo || capturedFrames.size > 1
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -247,13 +254,18 @@ fun DeskActivityCard(
             }
         }
 
-        // Clean floating live screenshot preview directly on canvas (no nested browser chrome, no dots, no Live pill)
+        // Clean floating live 20 FPS WebRTC viewport (while active) OR static JPEG thumbnail (after done)
         AnimatedVisibility(
-            visible = expanded && hasFrame,
+            visible = (expanded && (hasFrame || hasLiveVideo)) || hasLiveVideo,
             enter = expandVertically(tween(220)) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
         ) {
             val activeDomain = if (frameUrl.isNotBlank()) DeskUrlHelper.extractDomain(frameUrl) else ""
+            val captionText = when {
+                hasLiveVideo && activeDomain.isNotBlank() -> activeDomain
+                hasLiveVideo -> summaryHeader
+                else -> activeDomain
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -266,7 +278,7 @@ fun DeskActivityCard(
                         .aspectRatio(16f / 10f)
                         .clip(RoundedCornerShape(14.dp))
                         .background(p.secondaryBackground)
-                        .clickable(enabled = hasFrame) {
+                        .clickable(enabled = !hasLiveVideo && hasFrame) {
                             frameBase64?.let { b64 ->
                                 onExpandImage(
                                     DeskLiveFrame(
@@ -278,26 +290,93 @@ fun DeskActivityCard(
                             }
                         },
                 ) {
-                    Crossfade(
-                        targetState = decodedBitmap,
-                        animationSpec = tween(durationMillis = 320),
-                        label = "desk_browser_frame",
-                    ) { bmp ->
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = activeDomain.ifBlank { "Page preview" },
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            DeskFrameShimmer()
+                    if (hasLiveVideo && liveSession != null) {
+                        DeskLiveBrowserViewport(
+                            session = liveSession,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Crossfade(
+                            targetState = decodedBitmap,
+                            animationSpec = tween(durationMillis = 320),
+                            label = "desk_browser_frame",
+                        ) { bmp ->
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = activeDomain.ifBlank { "Page preview" },
+                                    contentScale = ContentScale.Crop,
+                                    alignment = Alignment.TopCenter,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                DeskFrameShimmer()
+                            }
                         }
                     }
                 }
 
-                if (activeDomain.isNotBlank() && frameUrl.startsWith("http", ignoreCase = true)) {
+                // Quiet controls bar directly beneath the viewport (plain text/icons, zero loud pills)
+                if (hasLiveVideo) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = frameUrl.startsWith("http", ignoreCase = true)) {
+                                    onOpenExternalUrl(frameUrl)
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = captionText.ifBlank { "Live view" },
+                                fontFamily = FigtreeFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = p.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (frameUrl.startsWith("http", ignoreCase = true)) {
+                                NorthEastArrowIcon(tint = p.mutedText, size = 10.dp)
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Take control",
+                                fontFamily = FigtreeFontFamily,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = p.secondaryText,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onTakeControl)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onTakeControl),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                DeskExpandIcon(tint = p.mutedText, size = 13.dp)
+                            }
+                        }
+                    }
+                } else if (activeDomain.isNotBlank() && frameUrl.startsWith("http", ignoreCase = true)) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))

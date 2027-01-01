@@ -61,6 +61,14 @@ class DeskChatEngine @Inject constructor(
     private val _liveFrames = MutableStateFlow<Map<Long, DeskLiveFrame>>(emptyMap())
     val liveFrames: StateFlow<Map<Long, DeskLiveFrame>> = _liveFrames.asStateFlow()
 
+    // In-memory live Steel.dev WebRTC sessions keyed by assistant message ID.
+    private val _liveSessions = MutableStateFlow<Map<Long, DeskLiveSession>>(emptyMap())
+    val liveSessions: StateFlow<Map<Long, DeskLiveSession>> = _liveSessions.asStateFlow()
+
+    // Currently expanded interactive "Take control" session (messageId to session).
+    private val _activeControlSession = MutableStateFlow<Pair<Long, DeskLiveSession>?>(null)
+    val activeControlSession: StateFlow<Pair<Long, DeskLiveSession>?> = _activeControlSession.asStateFlow()
+
     // In-memory gallery of captured live frames per assistant message (for screenshot carousel).
     private val _messageFrames = MutableStateFlow<Map<Long, List<DeskLiveFrame>>>(emptyMap())
     val messageFrames: StateFlow<Map<Long, List<DeskLiveFrame>>> = _messageFrames.asStateFlow()
@@ -87,6 +95,8 @@ class DeskChatEngine @Inject constructor(
     private var activeStepsSnapshot: List<DeskStepRecord> = emptyList()
     @Volatile
     private var activeLatestFrameSnapshot: DeskLiveFrame? = null
+    @Volatile
+    private var activeLiveSessionId: String = ""
 
     init {
         sessionManager.registerStopWorkHook {
@@ -96,9 +106,50 @@ class DeskChatEngine @Inject constructor(
             stopActiveTurn()
             _activeThreadId.value = null
             _liveFrames.value = emptyMap()
+            _liveSessions.value = emptyMap()
+            _activeControlSession.value = null
             _messageFrames.value = emptyMap()
             _tabThumbnails.value = emptyMap()
             _activeThreadTabs.value = emptyList()
+        }
+    }
+
+    fun pauseSessionForControl(assistantMessageId: Long) {
+        val session = _liveSessions.value[assistantMessageId] ?: return
+        val pausedSession = session.copy(isPausedByUser = true)
+        _liveSessions.update { it + (assistantMessageId to pausedSession) }
+        _activeControlSession.value = assistantMessageId to pausedSession
+        scope.launch(Dispatchers.IO) {
+            deskApiClient.controlSession(session.sessionId, "pause")
+        }
+    }
+
+    fun resumeSessionFromControl(assistantMessageId: Long) {
+        val session = _liveSessions.value[assistantMessageId]
+            ?: _activeControlSession.value?.takeIf { it.first == assistantMessageId }?.second
+            ?: run {
+                _activeControlSession.value = null
+                return
+            }
+        val resumedSession = session.copy(isPausedByUser = false)
+        _activeControlSession.value = null
+        _liveSessions.update { it + (assistantMessageId to resumedSession) }
+        scope.launch(Dispatchers.IO) {
+            deskApiClient.controlSession(session.sessionId, "resume")
+        }
+    }
+
+    fun releaseActiveLiveSessionAsync(sessionId: String) {
+        val clean = sessionId.trim()
+        if (clean.isEmpty()) return
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { deskApiClient.controlSession(clean, "release") }
+        }
+    }
+
+    fun onDeskScreenDisposed() {
+        if (activeLiveSessionId.isNotBlank() || _liveSessions.value.isNotEmpty()) {
+            stopActiveTurn()
         }
     }
 
@@ -139,6 +190,7 @@ class DeskChatEngine @Inject constructor(
         val startedMsSnap = activeRunStartMs
         val stepsSnap = activeStepsSnapshot
         val frameSnap = activeLatestFrameSnapshot
+        val liveSessionToRelease = activeLiveSessionId
 
         activeCall = null
         activeJob = null
@@ -148,12 +200,18 @@ class DeskChatEngine @Inject constructor(
         activeRunStartMs = 0L
         activeStepsSnapshot = emptyList()
         activeLatestFrameSnapshot = null
+        activeLiveSessionId = ""
 
-        // Optimistically unlock composer and reset running state on this exact frame.
+        // Optimistically unlock composer, destroy live WebViews, and reset running state on this exact frame.
         _isTurnRunning.value = false
         _activeTurnStartedAtMs.value = 0L
+        _liveSessions.value = emptyMap()
+        _activeControlSession.value = null
 
         jobToCancel?.cancel()
+        if (liveSessionToRelease.isNotBlank()) {
+            releaseActiveLiveSessionAsync(liveSessionToRelease)
+        }
         if (callToCancel != null) {
             // Dedicated IO scope ensures cancellation dispatches immediately without waiting on Main.
             CoroutineScope(Dispatchers.IO).launch {
@@ -417,6 +475,15 @@ class DeskChatEngine @Inject constructor(
                                     deskRepository.updateMessage(updated)
                                 }
                             }
+                            is DeskStreamEvent.LiveSession -> {
+                                val session = DeskLiveSession(
+                                    sessionId = event.sessionId,
+                                    viewOnlyUrl = event.viewOnlyUrl,
+                                    interactiveUrl = event.interactiveUrl,
+                                )
+                                activeLiveSessionId = event.sessionId
+                                _liveSessions.update { it + (assistantId to session) }
+                            }
                             is DeskStreamEvent.Frame -> {
                                 if (event.screenshotBase64.isNotBlank()) {
                                     val live = DeskLiveFrame(
@@ -453,10 +520,16 @@ class DeskChatEngine @Inject constructor(
                                 handoffOccurred = true
                                 handoffReason = event.reason
                                 handoffUrl = event.url
+                                val matchingSession = _liveSessions.value[assistantId]
+                                if (matchingSession != null && (event.sessionId.isBlank() || event.sessionId == matchingSession.sessionId)) {
+                                    val paused = matchingSession.copy(isPausedByUser = true)
+                                    _liveSessions.update { it + (assistantId to paused) }
+                                    _activeControlSession.value = assistantId to paused
+                                }
                                 val updated = assistantMsg!!.copy(
                                     pauseReason = event.reason,
                                     handoffUrl = event.url,
-                                    statusLine = "Needs your browser",
+                                    statusLine = if (matchingSession != null) "Waiting for you in live view" else "Needs your browser",
                                     stepsJson = deskRepository.encodeSteps(steps),
                                 )
                                 assistantMsg = updated
@@ -465,6 +538,12 @@ class DeskChatEngine @Inject constructor(
                             }
                             is DeskStreamEvent.Done -> {
                                 receivedDone = true
+                                // Tear down live WebView immediately once the turn finishes so no background WebRTC stays open.
+                                _liveSessions.update { it - assistantId }
+                                if (_activeControlSession.value?.first == assistantId) {
+                                    _activeControlSession.value = null
+                                }
+                                activeLiveSessionId = ""
                                 val finalSteps = if (event.stepsSummary.isNotEmpty()) event.stepsSummary else steps
                                 val finalHandoffUrl = event.handoff?.url?.takeIf { it.isNotBlank() } ?: handoffUrl
                                 val finalHandoffReason = event.handoff?.reason?.takeIf { it.isNotBlank() } ?: handoffReason
@@ -606,6 +685,7 @@ class DeskChatEngine @Inject constructor(
                 }
             } finally {
                 if (activeRunId.get() == myRunId) {
+                    val straySession = activeLiveSessionId
                     activeCall = null
                     activeAssistantSnapshot = null
                     activeThreadIdForStop = -1L
@@ -613,8 +693,14 @@ class DeskChatEngine @Inject constructor(
                     activeRunStartMs = 0L
                     activeStepsSnapshot = emptyList()
                     activeLatestFrameSnapshot = null
+                    activeLiveSessionId = ""
+                    _liveSessions.value = emptyMap()
+                    _activeControlSession.value = null
                     _isTurnRunning.value = false
                     _activeTurnStartedAtMs.value = 0L
+                    if (straySession.isNotBlank()) {
+                        releaseActiveLiveSessionAsync(straySession)
+                    }
                 }
             }
         }
