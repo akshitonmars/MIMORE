@@ -8,15 +8,33 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+
+@Serializable
+data class BrowserProfileStatus(
+    val connected: Boolean = false,
+    val status: String = "none", // ready | uploading | none
+    @SerialName("account_hint") val accountHint: String = "",
+    @SerialName("last_used_at") val lastUsedAt: String? = null,
+)
+
+data class BrowserProfileSession(
+    val sessionId: String,
+    val profileId: String,
+    val interactiveUrl: String,
+)
 
 @Serializable
 data class ConnectorInfo(
@@ -60,6 +78,12 @@ class MuseApiClient @Inject constructor(
     private val authClient: NeonAuthClient,
 ) {
     private val client = OkHttpTransport.sharedClient
+    private val saveProfileClient by lazy {
+        OkHttpTransport.sharedClient.newBuilder()
+            .readTimeout(65, TimeUnit.SECONDS)
+            .callTimeout(70, TimeUnit.SECONDS)
+            .build()
+    }
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {
         ignoreUnknownKeys = true
@@ -136,6 +160,97 @@ class MuseApiClient @Inject constructor(
             val req = authedBuilder("$baseUrl/feedback/report", authToken, clientToken)
                 .post(payload.toString().toRequestBody(jsonType))
                 .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            }
+        }
+    }
+
+    suspend fun getBrowserProfile(): Result<BrowserProfileStatus> = withContext(Dispatchers.IO) {
+        val (baseUrl, authToken, clientToken) = resolveAuth()
+            ?: return@withContext Result.failure(IllegalStateException("Sign in to manage browser sign-in"))
+        runCatching {
+            val req = authedBuilder("$baseUrl/connectors/browser-profile", authToken, clientToken).get().build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                val obj = json.parseToJsonElement(raw).jsonObject
+                BrowserProfileStatus(
+                    connected = obj["connected"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    status = obj["status"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "none",
+                    accountHint = obj["account_hint"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    lastUsedAt = obj["last_used_at"]?.jsonPrimitive?.contentOrNull,
+                )
+            }
+        }
+    }
+
+    suspend fun startBrowserProfileSession(
+        startUrl: String = "https://accounts.google.com",
+    ): Result<BrowserProfileSession> = withContext(Dispatchers.IO) {
+        val (baseUrl, authToken, clientToken) = resolveAuth()
+            ?: return@withContext Result.failure(IllegalStateException("Sign in to open secure browser"))
+        val payload = buildJsonObject {
+            put("start_url", startUrl.trim().ifBlank { "https://accounts.google.com" })
+        }
+        runCatching {
+            val req = authedBuilder("$baseUrl/connectors/browser-profile/session", authToken, clientToken)
+                .post(payload.toString().toRequestBody(jsonType))
+                .build()
+            saveProfileClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                if (!resp.isSuccessful) {
+                    val err = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "Could not open secure browser"
+                    throw IllegalStateException(err)
+                }
+                val sessionId = obj?.get("session_id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val profileId = obj?.get("profile_id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val interactiveUrl = obj?.get("interactive_url")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (sessionId.isEmpty() || profileId.isEmpty() || !interactiveUrl.startsWith("http")) {
+                    throw IllegalStateException("Incomplete browser session response")
+                }
+                BrowserProfileSession(sessionId, profileId, interactiveUrl)
+            }
+        }
+    }
+
+    suspend fun saveBrowserProfile(
+        sessionId: String,
+        profileId: String,
+    ): Result<BrowserProfileStatus> = withContext(Dispatchers.IO) {
+        val (baseUrl, authToken, clientToken) = resolveAuth()
+            ?: return@withContext Result.failure(IllegalStateException("Not signed in"))
+        val payload = buildJsonObject {
+            put("session_id", sessionId.trim())
+            put("profile_id", profileId.trim())
+        }
+        runCatching {
+            val req = authedBuilder("$baseUrl/connectors/browser-profile/save", authToken, clientToken)
+                .post(payload.toString().toRequestBody(jsonType))
+                .build()
+            saveProfileClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                if (!resp.isSuccessful) {
+                    val err = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "Could not save browser login"
+                    throw IllegalStateException(err)
+                }
+                BrowserProfileStatus(
+                    connected = obj?.get("connected")?.jsonPrimitive?.booleanOrNull ?: (obj?.get("status")?.jsonPrimitive?.contentOrNull == "ready"),
+                    status = obj?.get("status"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "uploading",
+                    accountHint = "Google & saved sites",
+                    lastUsedAt = obj?.get("last_used_at")?.jsonPrimitive?.contentOrNull,
+                )
+            }
+        }
+    }
+
+    suspend fun deleteBrowserProfile(): Result<Unit> = withContext(Dispatchers.IO) {
+        val (baseUrl, authToken, clientToken) = resolveAuth()
+            ?: return@withContext Result.failure(IllegalStateException("Not signed in"))
+        runCatching {
+            val req = authedBuilder("$baseUrl/connectors/browser-profile", authToken, clientToken).delete().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             }

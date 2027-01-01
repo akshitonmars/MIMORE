@@ -1,5 +1,11 @@
 import { verifyClientAuth } from '../_lib/auth.js';
 import {
+  handleCreateBrowserProfileSession,
+  handleDeleteBrowserProfile,
+  handleGetBrowserProfile,
+  handleSaveBrowserProfile,
+} from '../_lib/browserProfiles.js';
+import {
   executeConnectorTool,
   handleConnectorAuth,
   handleConnectorCallback,
@@ -87,6 +93,17 @@ export default async function handler(req, res) {
   }
   if (route === 'fcm-token' || url.startsWith('/users/fcm-token') || url.startsWith('/v1/users/fcm-token')) {
     return handleRegisterFcmToken(req, res);
+  }
+  if (route === 'browser-profile-session' || url.startsWith('/connectors/browser-profile/session') || url.startsWith('/v1/connectors/browser-profile/session')) {
+    return handleCreateBrowserProfileSession(req, res);
+  }
+  if (route === 'browser-profile-save' || url.startsWith('/connectors/browser-profile/save') || url.startsWith('/v1/connectors/browser-profile/save')) {
+    return handleSaveBrowserProfile(req, res);
+  }
+  if (route === 'browser-profile' || url.startsWith('/connectors/browser-profile') || url.startsWith('/v1/connectors/browser-profile')) {
+    return req.method === 'DELETE'
+      ? handleDeleteBrowserProfile(req, res)
+      : handleGetBrowserProfile(req, res);
   }
   if (route === 'connectors-list') {
     return handleListConnectors(req, res);

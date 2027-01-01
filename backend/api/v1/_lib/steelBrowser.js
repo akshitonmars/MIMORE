@@ -837,7 +837,13 @@ export async function createSteelLiveSession({
   fetchImpl = fetch,
   signal = null,
   ownerUserId = '',
+  profileId = '',
+  persistProfile = false,
+  blockAds = true,
+  inactivityTimeout = 90000,
   timeoutMs = LIVE_SESSION_CREATE_TIMEOUT_MS,
+  onProfileUsed = null,
+  onProfileExpired = null,
 } = {}) {
   const apiKey = String(env.STEEL_API_KEY || '').trim();
   if (!apiKey) {
@@ -847,21 +853,24 @@ export async function createSteelLiveSession({
     return { ok: false, aborted: true, error: 'Aborted' };
   }
 
-  const body = {
-    blockAds: true,
-    dimensions: { width: 1280, height: 800 },
-    timeout: 300000,
-    inactivityTimeout: 90000,
-    debugConfig: {
-      interactive: true,
-      systemCursor: true,
-    },
-    stealthConfig: {
-      humanizeInteractions: true,
-    },
-  };
+  const cleanProfileId = String(profileId || '').trim();
+  const safeProfileId = cleanProfileId && /^[a-zA-Z0-9_-]{1,128}$/.test(cleanProfileId) ? cleanProfileId : '';
 
-  try {
+  const postSession = async (attachProfileId, shouldPersist) => {
+    const body = {
+      ...(attachProfileId ? { profileId: attachProfileId, persistProfile: Boolean(shouldPersist) } : {}),
+      blockAds: Boolean(blockAds),
+      dimensions: { width: 1280, height: 800 },
+      timeout: 300000,
+      inactivityTimeout: Math.max(30000, Math.min(300000, Number(inactivityTimeout) || 90000)),
+      debugConfig: {
+        interactive: true,
+        systemCursor: true,
+      },
+      stealthConfig: {
+        humanizeInteractions: true,
+      },
+    };
     const resp = await fetchImpl(`${STEEL_API_BASE}/sessions`, {
       method: 'POST',
       headers: {
@@ -871,6 +880,32 @@ export async function createSteelLiveSession({
       body: JSON.stringify(body),
       signal: mergeSteelSignal(signal, timeoutMs),
     });
+    return resp;
+  };
+
+  try {
+    let usedProfileId = safeProfileId;
+    let usedPersist = Boolean(safeProfileId && persistProfile);
+    let resp = await postSession(usedProfileId, usedPersist);
+
+    // Resilient profile fallback: never crash a Desk run if profile is UPLOADING (409) or expired (404).
+    if (usedProfileId && (resp.status === 404 || resp.status === 409)) {
+      const failStatus = resp.status;
+      console.warn(`[steelBrowser] profile ${usedProfileId} rejected with HTTP ${failStatus}; retrying without profileId.`);
+      if (failStatus === 404 && typeof onProfileExpired === 'function') {
+        try {
+          await onProfileExpired(usedProfileId);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      usedProfileId = '';
+      usedPersist = false;
+      if (signal?.aborted) {
+        return { ok: false, aborted: true, error: 'Aborted' };
+      }
+      resp = await postSession('', false);
+    }
 
     if (!resp.ok) {
       const errTxt = await resp.text().catch(() => '');
@@ -889,6 +924,14 @@ export async function createSteelLiveSession({
       return { ok: false, error: 'Missing id or debugUrl from Steel session response' };
     }
 
+    if (usedProfileId && typeof onProfileUsed === 'function') {
+      try {
+        await onProfileUsed(usedProfileId);
+      } catch {
+        // never block live session start on last_used_at timestamp update
+      }
+    }
+
     registerLiveSession(sessionId, { ownerUserId });
     await upsertPersistedSessionState(sessionId, { ownerUserId, status: 'running' });
     return {
@@ -896,6 +939,8 @@ export async function createSteelLiveSession({
       session_id: sessionId,
       view_only_url: viewOnlyUrl,
       interactive_url: interactiveUrl,
+      profile_id_active: usedProfileId || null,
+      persist_profile: usedPersist,
     };
   } catch (err) {
     if (signal?.aborted) {

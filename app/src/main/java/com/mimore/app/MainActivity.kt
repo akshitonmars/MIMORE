@@ -70,6 +70,7 @@ import com.mimore.app.ui.components.rememberReducedMotion
 import com.mimore.app.ui.screens.ActionsHistoryDrawer
 import com.mimore.app.ui.screens.AppOnboardingScreen
 import com.mimore.app.ui.screens.AuthScreen
+import com.mimore.app.ui.screens.BrowserProfileSignInSheet
 import com.mimore.app.ui.screens.CommandScreen
 import com.mimore.app.ui.screens.ConnectorsScreen
 import com.mimore.app.ui.screens.DeskBrowserScreen
@@ -161,6 +162,7 @@ class MainActivity : ComponentActivity() {
                 val deskActiveApprovals by viewModel.deskActiveApprovals.collectAsStateWithLifecycle()
                 val connectors by viewModel.connectors.collectAsStateWithLifecycle()
                 val connectorsLoading by viewModel.connectorsLoading.collectAsStateWithLifecycle()
+                val browserProfile by viewModel.browserProfile.collectAsStateWithLifecycle()
                 val monitors by viewModel.monitors.collectAsStateWithLifecycle()
                 val deskMessageFrames by viewModel.deskMessageFrames.collectAsStateWithLifecycle()
                 val deskTabThumbnails by viewModel.deskTabThumbnails.collectAsStateWithLifecycle()
@@ -220,6 +222,7 @@ class MainActivity : ComponentActivity() {
                 val subpageStack = remember { mutableStateListOf<MimoreSubpage>() }
                 val topSubpage = subpageStack.lastOrNull()
                 var selectedTaskDetail by remember { mutableStateOf<TaskSessionUi?>(null) }
+                var browserSignInMode by remember { mutableStateOf<Boolean?>(null) }
 
                 fun pushSubpage(page: MimoreSubpage) {
                     if (subpageStack.lastOrNull() != page) {
@@ -716,6 +719,9 @@ class MainActivity : ComponentActivity() {
                             MimoreSubpage.CONNECTORS -> ConnectorsScreen(
                                 connectors = connectors,
                                 isLoading = connectorsLoading,
+                                browserProfile = browserProfile,
+                                onOpenBrowserSignIn = { adding -> browserSignInMode = adding },
+                                onResetBrowserProfile = viewModel::resetBrowserProfile,
                                 onBack = ::popSubpage,
                                 onConnect = { provider ->
                                     scope.launch {
@@ -779,6 +785,24 @@ class MainActivity : ComponentActivity() {
                         onTakeOver = viewModel::stopBrowserAgent,
                         onClose = viewModel::closeBrowserSheet,
                     )
+
+                    // Full-screen Interactive Browser Sign-In Sheet (persistent per-user Steel profile)
+                    val activeBrowserSignInMode = browserSignInMode
+                    if (activeBrowserSignInMode != null && isSessionSignedIn) {
+                        BrowserProfileSignInSheet(
+                            startUrl = "https://accounts.google.com",
+                            isAddingSites = activeBrowserSignInMode,
+                            onStartSession = { url -> viewModel.museApiClient.startBrowserProfileSession(url) },
+                            onSaveSession = { sid, pid -> viewModel.museApiClient.saveBrowserProfile(sid, pid) },
+                            onReleaseSession = viewModel::releaseBrowserProfileSession,
+                            onSaved = { status ->
+                                viewModel.updateBrowserProfile(status)
+                                browserSignInMode = null
+                                viewModel.refreshBrowserProfile()
+                            },
+                            onDismiss = { browserSignInMode = null },
+                        )
+                    }
 
                     // Cold-start session restoration gate prevents flashing the Login screen to signed-in users.
                     if (sessionState is AuthState.Initializing) {

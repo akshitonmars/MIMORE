@@ -297,6 +297,9 @@ class MimoreMainViewModel @Inject constructor(
     private val _connectorsLoading = MutableStateFlow(false)
     val connectorsLoading: StateFlow<Boolean> = _connectorsLoading.asStateFlow()
 
+    private val _browserProfile = MutableStateFlow(com.mimore.app.muse.BrowserProfileStatus())
+    val browserProfile: StateFlow<com.mimore.app.muse.BrowserProfileStatus> = _browserProfile.asStateFlow()
+
     private val _monitors = MutableStateFlow<List<com.mimore.app.muse.MonitorItem>>(emptyList())
     val monitors: StateFlow<List<com.mimore.app.muse.MonitorItem>> = _monitors.asStateFlow()
     val deskMessageFrames: StateFlow<Map<Long, List<DeskLiveFrame>>> = deskChatEngine.messageFrames
@@ -1287,8 +1290,31 @@ class MimoreMainViewModel @Inject constructor(
         viewModelScope.launch {
             _connectorsLoading.value = true
             museApiClient.listConnectors().onSuccess { _connectors.value = it }
+            museApiClient.getBrowserProfile().onSuccess { _browserProfile.value = it }
             _connectorsLoading.value = false
         }
+    }
+
+    fun refreshBrowserProfile() {
+        viewModelScope.launch {
+            museApiClient.getBrowserProfile().onSuccess { _browserProfile.value = it }
+        }
+    }
+
+    fun updateBrowserProfile(status: com.mimore.app.muse.BrowserProfileStatus) {
+        _browserProfile.value = status
+    }
+
+    fun resetBrowserProfile() {
+        viewModelScope.launch {
+            museApiClient.deleteBrowserProfile().onSuccess {
+                _browserProfile.value = com.mimore.app.muse.BrowserProfileStatus()
+            }
+        }
+    }
+
+    fun releaseBrowserProfileSession(sessionId: String) {
+        deskChatEngine.releaseActiveLiveSessionAsync(sessionId)
     }
 
     fun disconnectConnector(provider: String) {

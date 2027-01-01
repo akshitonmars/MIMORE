@@ -19,11 +19,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mimore.app.muse.BrowserProfileStatus
 import com.mimore.app.muse.ConnectorInfo
 import com.mimore.app.ui.components.MimoreBackIcon
 import com.mimore.app.ui.components.MimoreSpacing
@@ -43,11 +50,64 @@ import com.mimore.app.ui.theme.NewsreaderFontFamily
 fun ConnectorsScreen(
     connectors: List<ConnectorInfo>,
     isLoading: Boolean,
+    browserProfile: BrowserProfileStatus = BrowserProfileStatus(),
+    onOpenBrowserSignIn: (isAddingSites: Boolean) -> Unit = {},
+    onResetBrowserProfile: () -> Unit = {},
     onBack: () -> Unit,
     onConnect: (String) -> Unit,
     onDisconnect: (String) -> Unit,
 ) {
     val p = MimoreTheme.palette
+    var confirmReset by remember { mutableStateOf(false) }
+
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            containerColor = p.elevatedSurface,
+            title = {
+                Text(
+                    text = "Reset browser logins?",
+                    fontFamily = NewsreaderFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 20.sp,
+                    color = p.primaryText,
+                )
+            },
+            text = {
+                Text(
+                    text = "This unlinks your saved Google and website cookies from Mimore. Your next browser session will start completely signed out.",
+                    fontFamily = FigtreeFontFamily,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = p.secondaryText,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmReset = false
+                        onResetBrowserProfile()
+                    },
+                ) {
+                    Text(
+                        text = "Reset",
+                        fontFamily = FigtreeFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        color = p.accent,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReset = false }) {
+                    Text(
+                        text = "Cancel",
+                        fontFamily = FigtreeFontFamily,
+                        color = p.secondaryText,
+                    )
+                }
+            },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -104,8 +164,131 @@ fun ConnectorsScreen(
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
                         color = p.secondaryText,
-                        modifier = Modifier.padding(bottom = 18.dp),
+                        modifier = Modifier.padding(bottom = 14.dp),
                     )
+                }
+
+                // Featured top row: persistent per-user Steel browser sign-in (frameless, zero dots/borders)
+                item(key = "browser_profile_row") {
+                    val isConnected = browserProfile.connected && browserProfile.status == "ready"
+                    val isUploading = browserProfile.status == "uploading"
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(p.surface),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "G",
+                                    fontFamily = NewsreaderFontFamily,
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isConnected) p.accent else p.primaryText,
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = "Browser Sign-In (Google & Sites)",
+                                    fontFamily = FigtreeFontFamily,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = p.primaryText,
+                                    maxLines = 2,
+                                )
+                                Text(
+                                    text = "Sign into Google once so Desk stays logged in and can click 'Continue with Google' on websites.",
+                                    fontFamily = FigtreeFontFamily,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    color = p.mutedText,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 52.dp, bottom = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            when {
+                                isConnected -> {
+                                    Text(
+                                        text = "Connected",
+                                        fontFamily = FigtreeFontFamily,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = p.primaryText,
+                                    )
+                                    Surface(
+                                        color = p.surface,
+                                        shape = CircleShape,
+                                        modifier = Modifier.clickable { onOpenBrowserSignIn(true) },
+                                    ) {
+                                        Text(
+                                            text = "Add sites",
+                                            fontFamily = FigtreeFontFamily,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = p.primaryText,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "Reset",
+                                        fontFamily = FigtreeFontFamily,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = p.mutedText,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { confirmReset = true }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    )
+                                }
+                                isUploading -> {
+                                    Text(
+                                        text = "Saving session…",
+                                        fontFamily = FigtreeFontFamily,
+                                        fontSize = 12.5.sp,
+                                        color = p.secondaryText,
+                                    )
+                                }
+                                else -> {
+                                    Surface(
+                                        color = p.accent,
+                                        shape = CircleShape,
+                                        modifier = Modifier.clickable { onOpenBrowserSignIn(false) },
+                                    ) {
+                                        Text(
+                                            text = "Sign in",
+                                            fontFamily = FigtreeFontFamily,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = p.onAccent,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(thickness = 0.8.dp, color = p.hairline)
+                    }
                 }
 
                 items(connectors, key = { it.id }) { item ->

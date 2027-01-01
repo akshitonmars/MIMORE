@@ -11,6 +11,12 @@
 
 import { verifyClientAuth } from './auth.js';
 import {
+  clearUserBrowserProfile,
+  getUserBrowserProfile,
+  touchUserBrowserProfileLastUsed,
+  upsertUserBrowserProfile,
+} from './browserProfiles.js';
+import {
   executeConnectorTool,
   getConnectedProvidersForUser,
   WRITE_TOOLS_SET,
@@ -1120,6 +1126,15 @@ export function isPassiveRefusalText(text) {
 
 const LOGIN_INTENT_RE = /\b(log\s*in|login|sign\s*in|signin|enter\s+(?:my\s+|the\s+)?(?:password|email|otp|credentials|pin)|i(?:'ll|\s+will)\s+(?:tell|give|share|send)\s+(?:you\s+)?(?:my\s+|the\s+)?(?:password|email|otp|credentials|login)|with\s+my\s+(?:password|email|login|account))\b/i;
 
+const PERSISTENT_PROFILE_INTENT_RE = /\b(sign\s*in|log\s*in|login|signin|my\s+account|continue\s+with\s+google|sign\s+in\s+with\s+google)\b/i;
+
+export const PERSISTENT_PROFILE_ACTIVE_NOTE =
+  "PERSISTENT_PROFILE_ACTIVE: This browser already has the user's saved Google & site sessions. When a website asks to sign in and offers 'Continue with Google' / 'Sign in with Google' / Google One Tap, click it and select the signed-in Google account. If Google asks for a password, 2FA, or new device approval, do NOT guess — emit a Take Control handoff so the user can approve it.";
+
+export function shouldPersistBrowserProfile(text) {
+  return PERSISTENT_PROFILE_INTENT_RE.test(String(text || ''));
+}
+
 const EXPLICIT_FULL_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/i;
 const EXPLICIT_BARE_DOMAIN_RE = /\b((?:[a-z0-9-]+\.)+(?:app|dev|com|org|net|io|ai|in|co\.in|me|co|xyz|info|tech|site|online|gov|edu|uk|us|ca|au|de|fr|jp|sg|store|shop|cloud|pages\.dev|vercel\.app|netlify\.app)(?:\/[^\s<>"'`)\]]*)?)\b/i;
 
@@ -1600,6 +1615,10 @@ export async function runDeskChatStreamLoop({
   challengeAutoWaitMs = 3000,
   challengeTakeoverWindowMs = 12000,
   ownerUserId = '',
+  browserProfileId = '',
+  persistBrowserProfile = false,
+  onBrowserProfileUsed = null,
+  onBrowserProfileExpired = null,
   enableLiveSession = true,
   onLiveSessionCreated = () => {},
   onChargeQuota = async () => {},
@@ -1614,6 +1633,7 @@ export async function runDeskChatStreamLoop({
 } = {}) {
   const checkAborted = () => Boolean(signal?.aborted || isAborted());
   let activeLiveSession = null;
+  let activeProfileIdLoaded = '';
   let lastLiveUrl = '';
   let lastLiveTitle = '';
   let liveSessionFailed = false;
@@ -1631,7 +1651,14 @@ export async function runDeskChatStreamLoop({
 
   const ensureLiveSession = async () => {
     if (!enableLiveSession || liveSessionFailed || activeLiveSession || checkAborted()) return activeLiveSession;
-    const created = await createLiveSession({ signal, ownerUserId });
+    const created = await createLiveSession({
+      signal,
+      ownerUserId,
+      profileId: browserProfileId || '',
+      persistProfile: Boolean(browserProfileId && persistBrowserProfile),
+      onProfileUsed: onBrowserProfileUsed,
+      onProfileExpired: onBrowserProfileExpired,
+    });
     if (checkAborted()) {
       if (created?.ok && created.session_id) {
         await releaseLiveSessionFn(created.session_id).catch(() => {});
@@ -1640,6 +1667,9 @@ export async function runDeskChatStreamLoop({
     }
     if (created?.ok && created.session_id && created.view_only_url && created.interactive_url) {
       activeLiveSession = created;
+      if (created.profile_id_active) {
+        activeProfileIdLoaded = created.profile_id_active;
+      }
       onLiveSessionCreated(created.session_id);
       emit('live_session', {
         session_id: created.session_id,
@@ -2183,12 +2213,17 @@ export async function runDeskChatStreamLoop({
   // Never blindly search unrelated text like "see this" if vision fails or if the prompt is purely visual.
   let visionContext = null;
   let plan = null;
+  const hasSavedProfileConfigured = Boolean(browserProfileId);
+  const profilePlannerNote = (activeProfileIdLoaded || hasSavedProfileConfigured)
+    ? `\n\n${PERSISTENT_PROFILE_ACTIVE_NOTE}`
+    : '';
+
   if (safeImages.length > 0) {
     emitStep(safeImages.length === 1 ? 'Looking at your image' : 'Looking at your images');
     try {
       const visionRes = await callLlm({
         systemPrompt: DESK_VISION_INSPECT_SYSTEM_PROMPT,
-        userPrompt: `TASK_MODE: ${cfg.mode}\nATTACHED_IMAGES: ${safeImages.length}\nUSER_MESSAGE: ${lastUserMsg || 'What is in this image?'}\nCONVERSATION:\n${conversationText}`,
+        userPrompt: `TASK_MODE: ${cfg.mode}\nATTACHED_IMAGES: ${safeImages.length}\nUSER_MESSAGE: ${lastUserMsg || 'What is in this image?'}\nCONVERSATION:\n${conversationText}${profilePlannerNote}`,
         images: safeImages,
         maxTokens: 1600,
         temperature: 0.2,
@@ -2274,7 +2309,7 @@ export async function runDeskChatStreamLoop({
     try {
       const routerRes = await callLlm({
         systemPrompt: DESK_ROUTER_PLAN_SYSTEM_PROMPT,
-        userPrompt: `TASK_MODE: ${cfg.mode}\nATTACHED_IMAGES: 0\nCONVERSATION:\n${conversationText}${seedUrl ? `\nSEED_URL: ${seedUrl}` : ''}`,
+        userPrompt: `TASK_MODE: ${cfg.mode}\nATTACHED_IMAGES: 0\nCONVERSATION:\n${conversationText}${seedUrl ? `\nSEED_URL: ${seedUrl}` : ''}${profilePlannerNote}`,
         images: [],
         maxTokens: 900,
         temperature: 0.15,
@@ -2907,6 +2942,19 @@ export async function handleDeskChatStream(req, res) {
       ]
     : messages;
 
+  // Check user's persistent Steel browser profile (one isolated profile per owner_uid).
+  let savedBrowserProfileId = '';
+  let persistProfileForRun = false;
+  try {
+    const profileRow = await getUserBrowserProfile(auth.user.id, { sql });
+    if (profileRow?.status === 'ready' && profileRow.steel_profile_id) {
+      savedBrowserProfileId = profileRow.steel_profile_id;
+      persistProfileForRun = shouldPersistBrowserProfile(lastUserMsg);
+    }
+  } catch (err) {
+    console.warn('[deskEngine] browser profile lookup skipped:', String(err?.message || err).slice(0, 100));
+  }
+
   try {
     await runDeskChatStreamLoop({
       messages: enrichedMessages,
@@ -2919,6 +2967,22 @@ export async function handleDeskChatStream(req, res) {
       signal: abortController.signal,
       isAborted: () => explicitlyStopped || abortController.signal.aborted,
       ownerUserId: auth.user.id,
+      browserProfileId: savedBrowserProfileId,
+      persistBrowserProfile: persistProfileForRun,
+      onBrowserProfileUsed: async (pid) => {
+        if (persistProfileForRun) {
+          await upsertUserBrowserProfile(
+            auth.user.id,
+            { steelProfileId: pid, status: 'ready', touchLastUsed: true },
+            { sql },
+          );
+        } else {
+          await touchUserBrowserProfileLastUsed(auth.user.id, { sql });
+        }
+      },
+      onBrowserProfileExpired: async () => {
+        await clearUserBrowserProfile(auth.user.id, { sql });
+      },
       onLiveSessionCreated: (sid) => {
         activeSessionId = sid;
         if (explicitlyStopped) {
