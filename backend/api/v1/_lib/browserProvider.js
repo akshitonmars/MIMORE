@@ -83,10 +83,11 @@ export async function createE2BCleanChromeSession({
     }
 
     // Launch clean headed Chrome explicitly on DISPLAY=:0 in the background with ZERO CDP/automation flags.
+    // Note: --disable-gpu / --disable-dev-shm-usage prevent Chrome's GPU process from rendering a black frame on Xvfb.
     const urlArg = shellEscapeSingle(safeUrl);
     await desktop.commands.run(
       `CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true); ` +
-        `DISPLAY=:0 "$CHROME" --user-data-dir=${CHROME_PROFILE_DIR} --no-first-run --no-default-browser-check --start-maximized ${urlArg}`,
+        `DISPLAY=:0 "$CHROME" --user-data-dir=${CHROME_PROFILE_DIR} --no-first-run --no-default-browser-check --disable-gpu --disable-dev-shm-usage --window-position=0,0 --window-size=720,1280 --start-maximized ${urlArg} >/tmp/chrome.log 2>&1`,
       { background: true },
     );
 
@@ -96,12 +97,33 @@ export async function createE2BCleanChromeSession({
       await new Promise((r) => setTimeout(r, 3000));
     }
 
-    // Confirm Chrome process is actually running on the sandbox
-    const procCheck = await desktop.commands.run('pgrep -a chrome || pgrep -a chromium || true').catch(() => ({ stdout: '' }));
-    console.log(`[browserProvider] e2b=${desktop.sandboxId} chrome procs: ${String(procCheck?.stdout || '').trim() || '(none)'}`);
+    // Confirm Chrome process, X11 display/window, and Chrome log diagnostics
+    const procCheck = await desktop.commands.run(
+      'echo "PROCS:"; pgrep -a chrome || pgrep -a chromium || echo "(none)"; ' +
+        'echo "DPY:"; xdpyinfo -display :0 2>/dev/null | grep -E "dimensions|depth" | head -n 3; ' +
+        'echo "CHROME_LOG:"; tail -n 12 /tmp/chrome.log 2>/dev/null || echo "(empty)"',
+    ).catch(() => ({ stdout: '' }));
+    console.log(`[browserProvider] e2b=${desktop.sandboxId} diag:\n${String(procCheck?.stdout || '').trim()}`);
 
     // Start FULL desktop stream (do NOT pass windowId)
     await desktop.stream.start({ requireAuth: true });
+    // Restart x11vnc with -noxdamage to avoid Xvfb + Chrome XDamage black-screen frames
+    await desktop.commands.run(
+      'if pgrep -x x11vnc >/dev/null; then pkill -x x11vnc; sleep 0.3; fi; ' +
+        'x11vnc -bg -display :0 -forever -wait 50 -noxdamage -shared -rfbport 5900 -usepw 2>/tmp/x11vnc_stderr.log; ' +
+        'sleep 0.3; tail -n 5 /tmp/x11vnc_stderr.log 2>/dev/null || true',
+    ).catch(() => {});
+
+    // Quick screenshot byte-size sanity check (helps verify Chrome actually painted pixels on Xvfb)
+    if (typeof desktop.screenshot === 'function') {
+      try {
+        const shot = await desktop.screenshot();
+        console.log(`[browserProvider] e2b=${desktop.sandboxId} screenshot_bytes=${shot?.byteLength ?? shot?.length ?? 0}`);
+      } catch (e) {
+        console.log(`[browserProvider] e2b=${desktop.sandboxId} screenshot_err=${String(e?.message || e).slice(0, 80)}`);
+      }
+    }
+
     const authKey = typeof desktop.stream.getAuthKey === 'function' ? desktop.stream.getAuthKey() : '';
     const liveUrl = desktop.stream.getUrl({
       ...(authKey ? { authKey } : {}),
