@@ -19,7 +19,7 @@ async function loadE2BSandbox(sandboxApiOverride = null) {
 
 const DEFAULT_START_URL = 'https://accounts.google.com';
 const E2B_DEFAULT_TIMEOUT_MS = 300_000;
-const CHROME_PROFILE_DIR = '/tmp/mimore_profile';
+const CHROME_PROFILE_DIR = '/home/user/mimore_profile';
 const CHROME_ARCHIVE_PATH = '/tmp/profile.tar.gz';
 
 export function resolveBrowserProvider(env = process.env, preferred = '') {
@@ -57,9 +57,17 @@ export async function createE2BCleanChromeSession({
     const api = await loadE2BSandbox(sandboxApi);
     desktop = await api.create({
       apiKey,
-      resolution: [1280, 800],
+      resolution: [720, 1280],
+      network: { allowPublicTraffic: true },
       timeoutMs,
     });
+
+    // Give XFCE/X11 a moment to finish booting before launching Chrome on DISPLAY=:0
+    if (typeof desktop.wait === 'function') {
+      await desktop.wait(2000);
+    } else {
+      await new Promise((r) => setTimeout(r, 2000));
+    }
 
     await desktop.commands.run(`mkdir -p ${CHROME_PROFILE_DIR}`);
 
@@ -74,21 +82,35 @@ export async function createE2BCleanChromeSession({
       );
     }
 
-    // Launch plain headed Chrome with ZERO --remote-debugging-port / automation flags.
+    // Launch clean headed Chrome explicitly on DISPLAY=:0 in the background with ZERO CDP/automation flags.
     const urlArg = shellEscapeSingle(safeUrl);
     await desktop.commands.run(
       `CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true); ` +
-        `if [ -z "$CHROME" ]; then echo "NO_CHROME" >&2; exit 127; fi; ` +
-        `nohup "$CHROME" --user-data-dir=${CHROME_PROFILE_DIR} --no-first-run --no-default-browser-check --disable-dev-shm-usage --window-size=1280,800 --start-maximized ${urlArg} >/dev/null 2>&1 &`,
+        `DISPLAY=:0 "$CHROME" --user-data-dir=${CHROME_PROFILE_DIR} --no-first-run --no-default-browser-check --start-maximized ${urlArg}`,
+      { background: true },
     );
 
+    if (typeof desktop.wait === 'function') {
+      await desktop.wait(3000);
+    } else {
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+
+    // Confirm Chrome process is actually running on the sandbox
+    const procCheck = await desktop.commands.run('pgrep -a chrome || pgrep -a chromium || true').catch(() => ({ stdout: '' }));
+    console.log(`[browserProvider] e2b=${desktop.sandboxId} chrome procs: ${String(procCheck?.stdout || '').trim() || '(none)'}`);
+
+    // Start FULL desktop stream (do NOT pass windowId)
     await desktop.stream.start({ requireAuth: true });
     const authKey = typeof desktop.stream.getAuthKey === 'function' ? desktop.stream.getAuthKey() : '';
     const liveUrl = desktop.stream.getUrl({
       ...(authKey ? { authKey } : {}),
       autoConnect: true,
+      viewOnly: false,
       resize: 'scale',
     });
+
+    console.log(`[browserProvider] e2b=${desktop.sandboxId} liveUrl=${liveUrl}`);
 
     if (!desktop.sandboxId || !liveUrl) {
       await desktop.kill().catch(() => {});

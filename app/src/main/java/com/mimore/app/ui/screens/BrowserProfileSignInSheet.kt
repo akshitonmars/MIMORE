@@ -2,8 +2,13 @@ package com.mimore.app.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
+import android.util.Log
 import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -96,6 +101,7 @@ fun BrowserProfileSignInSheet(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageReady by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var streamBannerError by remember { mutableStateOf<String?>(null) }
     var isOpening by remember { mutableStateOf(true) }
     var isSaving by remember { mutableStateOf(false) }
     var saveCompleted by remember { mutableStateOf(false) }
@@ -115,6 +121,7 @@ fun BrowserProfileSignInSheet(
         isOpening = true
         pageReady = false
         errorMessage = null
+        streamBannerError = null
         onStartSession(startUrl)
             .onSuccess { created ->
                 session = created
@@ -243,16 +250,54 @@ fun BrowserProfileSignInSheet(
                                     displayZoomControls = false
                                     useWideViewPort = true
                                     loadWithOverviewMode = true
-                                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                     cacheMode = WebSettings.LOAD_DEFAULT
                                 }
 
-                                webChromeClient = WebChromeClient()
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                        if (consoleMessage != null) {
+                                            Log.d(
+                                                "BrowserSignInWV",
+                                                "[${consoleMessage.messageLevel()}] ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})",
+                                            )
+                                        }
+                                        return super.onConsoleMessage(consoleMessage)
+                                    }
+                                }
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
-                                        // Give VNC canvas a short moment to paint first frame before lifting cover
-                                        view?.postDelayed({ pageReady = true }, 700)
+                                        Log.d("BrowserSignInWV", "onPageFinished: $url")
+                                        pageReady = true
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?,
+                                    ) {
+                                        super.onReceivedError(view, request, error)
+                                        val desc = error?.description?.toString().orEmpty()
+                                        Log.w("BrowserSignInWV", "onReceivedError main=${request?.isForMainFrame} code=${error?.errorCode} desc=$desc url=${request?.url}")
+                                        if (request?.isForMainFrame == true) {
+                                            pageReady = true
+                                            streamBannerError = "Stream error (${error?.errorCode ?: 0}): ${desc.ifBlank { "could not load" }}"
+                                        }
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        errorResponse: WebResourceResponse?,
+                                    ) {
+                                        super.onReceivedHttpError(view, request, errorResponse)
+                                        val code = errorResponse?.statusCode ?: 0
+                                        Log.w("BrowserSignInWV", "onReceivedHttpError main=${request?.isForMainFrame} status=$code url=${request?.url}")
+                                        if (request?.isForMainFrame == true && code >= 400) {
+                                            pageReady = true
+                                            streamBannerError = "HTTP $code loading browser stream"
+                                        }
                                     }
                                 }
 
@@ -298,12 +343,29 @@ fun BrowserProfileSignInSheet(
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         )
                     }
-                } else if (coverAlpha > 0.01f || isOpening) {
+                } else if (!pageReady && (coverAlpha > 0.01f || isOpening)) {
                     CleanBrowserShimmerCover(
                         label = "Opening clean browser…",
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = if (isOpening) 1f else coverAlpha },
+                    )
+                }
+
+                val banner = streamBannerError
+                if (banner != null && errorMessage == null) {
+                    Text(
+                        text = banner,
+                        fontFamily = FigtreeFontFamily,
+                        fontSize = 12.sp,
+                        color = Color(0xFFFFD6A5),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .background(Color(0xD9331B0E))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
                     )
                 }
 

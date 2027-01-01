@@ -205,10 +205,10 @@ test('BrowserProvider resolves steel by default and falls back to E2B on Steel 4
   assert.equal(resolveBrowserProvider(env), 'steel');
   assert.equal(resolveBrowserProvider({ ...env, BROWSER_PROVIDER: 'e2b' }), 'e2b');
 
-  let e2bCreated = false;
+  let e2bCreateOpts = null;
   const fakeSandboxApi = {
-    async create() {
-      e2bCreated = true;
+    async create(opts) {
+      e2bCreateOpts = opts;
       return {
         sandboxId: 'sbx_fallback_1',
         commands: { async run() { return { stdout: '' }; } },
@@ -230,7 +230,8 @@ test('BrowserProvider resolves steel by default and falls back to E2B on Steel 4
     sandboxApi: fakeSandboxApi,
     steelCreateFn: async () => ({ ok: false, status: 402, error: 'Quota exceeded' }),
   });
-  assert.equal(e2bCreated, true);
+  assert.ok(e2bCreateOpts);
+  assert.equal(e2bCreateOpts.network?.allowPublicTraffic, true);
   assert.equal(fallbackRes.ok, true);
   assert.equal(fallbackRes.provider, 'e2b');
 });
