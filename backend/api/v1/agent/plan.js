@@ -6,13 +6,6 @@ import {
   handleSaveBrowserProfile,
 } from '../_lib/browserProfiles.js';
 import {
-  executeConnectorTool,
-  handleConnectorAuth,
-  handleConnectorCallback,
-  handleDisconnectConnector,
-  handleListConnectors,
-} from '../_lib/connectors.js';
-import {
   handleContextCalibrate,
   handleContextConfirmSent,
   handleContextSandboxTurn,
@@ -80,13 +73,7 @@ export default async function handler(req, res) {
     return handleGetDeskJob(req, res);
   }
   if (route === 'desk-approval') {
-    return handleDeskApprovalDecision(req, res, {
-      executeApprovedTool: (uid, apr) => executeConnectorTool(uid, {
-        provider: apr.provider,
-        toolName: apr.tool_name,
-        args: apr.payload_json || {},
-      }),
-    });
+    return handleDeskApprovalDecision(req, res);
   }
   if (route === 'feedback-report' || url.startsWith('/feedback/report') || url.startsWith('/v1/feedback/report')) {
     return handleFeedbackReport(req, res);
@@ -94,28 +81,16 @@ export default async function handler(req, res) {
   if (route === 'fcm-token' || url.startsWith('/users/fcm-token') || url.startsWith('/v1/users/fcm-token')) {
     return handleRegisterFcmToken(req, res);
   }
-  if (route === 'browser-profile-session' || url.startsWith('/connectors/browser-profile/session') || url.startsWith('/v1/connectors/browser-profile/session')) {
+  if (route === 'browser-profile-session' || url.startsWith('/browser-profile/session') || url.startsWith('/v1/browser-profile/session')) {
     return handleCreateBrowserProfileSession(req, res);
   }
-  if (route === 'browser-profile-save' || url.startsWith('/connectors/browser-profile/save') || url.startsWith('/v1/connectors/browser-profile/save')) {
+  if (route === 'browser-profile-save' || url.startsWith('/browser-profile/save') || url.startsWith('/v1/browser-profile/save')) {
     return handleSaveBrowserProfile(req, res);
   }
-  if (route === 'browser-profile' || url.startsWith('/connectors/browser-profile') || url.startsWith('/v1/connectors/browser-profile')) {
+  if (route === 'browser-profile' || url.startsWith('/browser-profile') || url.startsWith('/v1/browser-profile')) {
     return req.method === 'DELETE'
       ? handleDeleteBrowserProfile(req, res)
       : handleGetBrowserProfile(req, res);
-  }
-  if (route === 'connectors-list') {
-    return handleListConnectors(req, res);
-  }
-  if (route === 'connectors-auth') {
-    return handleConnectorAuth(req, res);
-  }
-  if (route === 'connectors-callback') {
-    return handleConnectorCallback(req, res);
-  }
-  if (route === 'connectors-disconnect') {
-    return handleDisconnectConnector(req, res);
   }
   if (route === 'monitors') {
     return req.method === 'POST' ? handleCreateMonitor(req, res) : handleListMonitors(req, res);

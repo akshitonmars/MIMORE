@@ -8,6 +8,8 @@ import {
   sanitizeProfileId,
 } from '../api/v1/_lib/browserProfiles.js';
 import {
+  classifyIrreversibleWebAction,
+  IRREVERSIBLE_ACTION_GUARDRAIL_NOTE,
   PERSISTENT_PROFILE_ACTIVE_NOTE,
   shouldPersistBrowserProfile,
 } from '../api/v1/_lib/deskEngine.js';
@@ -86,9 +88,23 @@ test('shouldPersistBrowserProfile flags login prompts and defaults research runs
   assert.equal(shouldPersistBrowserProfile('Check my account orders'), true);
   assert.ok(PERSISTENT_PROFILE_ACTIVE_NOTE.includes('PERSISTENT_PROFILE_ACTIVE'));
   assert.ok(PERSISTENT_PROFILE_ACTIVE_NOTE.includes('Continue with Google'));
+  assert.ok(PERSISTENT_PROFILE_ACTIVE_NOTE.includes('This browser may not be secure'));
+  assert.ok(IRREVERSIBLE_ACTION_GUARDRAIL_NOTE.includes('APPROVAL_GUARDRAIL'));
 });
 
-test('GET /connectors/browser-profile returns none, ready, and auto-clears on Steel 404', async () => {
+test('classifyIrreversibleWebAction blocks irreversible buttons and ignores benign reads', () => {
+  assert.equal(classifyIrreversibleWebAction('Compare specs', 'https://example.com'), null);
+  assert.equal(classifyIrreversibleWebAction('View pricing', 'https://example.com'), null);
+  const send = classifyIrreversibleWebAction('Send email', 'https://mail.google.com/mail/u/0/#inbox');
+  assert.ok(send);
+  assert.equal(send.domain, 'mail.google.com');
+  assert.equal(send.action_title, 'Send email on mail.google.com');
+  assert.ok(classifyIrreversibleWebAction('Place order', 'https://amazon.in/checkout'));
+  assert.ok(classifyIrreversibleWebAction('Delete repository', 'https://github.com/u/r'));
+  assert.ok(classifyIrreversibleWebAction('Publish post', 'https://notion.so/page'));
+});
+
+test('GET /browser-profile returns none, ready, and auto-clears on Steel 404', async () => {
   const sql = createMockSql();
 
   const resNone = mockRes();

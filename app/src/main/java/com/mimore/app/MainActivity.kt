@@ -59,7 +59,6 @@ import com.mimore.app.desk.DeskExternalBrowser
 import com.mimore.app.desk.DeskForegroundService
 import com.mimore.app.tier0.NotificationHelper
 import com.mimore.app.updates.UpdateManager
-import com.mimore.app.ui.components.AccessibilityDisclosureDialog
 import com.mimore.app.ui.components.ForceUpdateOverlay
 import com.mimore.app.ui.components.LocalAvatarImageCache
 import com.mimore.app.ui.components.MimoreIconBottomNav
@@ -71,8 +70,8 @@ import com.mimore.app.ui.screens.ActionsHistoryDrawer
 import com.mimore.app.ui.screens.AppOnboardingScreen
 import com.mimore.app.ui.screens.AuthScreen
 import com.mimore.app.ui.screens.BrowserProfileSignInSheet
+import com.mimore.app.ui.screens.BrowserSignInScreen
 import com.mimore.app.ui.screens.CommandScreen
-import com.mimore.app.ui.screens.ConnectorsScreen
 import com.mimore.app.ui.screens.DeskBrowserScreen
 import com.mimore.app.ui.screens.DeskScreen
 import com.mimore.app.ui.screens.LibraryScreen
@@ -104,7 +103,7 @@ private enum class MimoreSubpage {
     VOICE_ONBOARDING,
     DESK,
     DESK_BROWSER,
-    CONNECTORS,
+    BROWSER_SIGN_IN,
     MONITORS,
 }
 
@@ -114,7 +113,6 @@ class MainActivity : ComponentActivity() {
     private val pendingOAuthCallback = MutableStateFlow<Uri?>(null)
     private val pendingDeskNotification = MutableStateFlow<Pair<Long, Boolean>?>(null)
     private val pendingThreadDeepLink = MutableStateFlow<Long?>(null)
-    private val pendingConnectorCallback = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -132,7 +130,6 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalAvatarImageCache provides viewModel.avatarImageCache) {
             MimoreTheme(themeMode = preferences.themeMode) {
                 val permissions by viewModel.permissions.collectAsStateWithLifecycle()
-                val showDisclosure by viewModel.showAccessibilityDisclosure.collectAsStateWithLifecycle()
                 val goalInput by viewModel.goalInput.collectAsStateWithLifecycle()
                 val agentState by viewModel.agentState.collectAsStateWithLifecycle()
                 val backendHealth by viewModel.backendHealth.collectAsStateWithLifecycle()
@@ -160,8 +157,6 @@ class MainActivity : ComponentActivity() {
                 val deskActiveControlSession by viewModel.deskActiveControlSession.collectAsStateWithLifecycle()
                 val deskActiveChallenges by viewModel.deskActiveChallenges.collectAsStateWithLifecycle()
                 val deskActiveApprovals by viewModel.deskActiveApprovals.collectAsStateWithLifecycle()
-                val connectors by viewModel.connectors.collectAsStateWithLifecycle()
-                val connectorsLoading by viewModel.connectorsLoading.collectAsStateWithLifecycle()
                 val browserProfile by viewModel.browserProfile.collectAsStateWithLifecycle()
                 val monitors by viewModel.monitors.collectAsStateWithLifecycle()
                 val deskMessageFrames by viewModel.deskMessageFrames.collectAsStateWithLifecycle()
@@ -184,7 +179,6 @@ class MainActivity : ComponentActivity() {
                 val previewingVoiceProfile by viewModel.previewingVoiceProfile.collectAsStateWithLifecycle()
                 val oauthUri by pendingOAuthCallback.collectAsStateWithLifecycle()
                 val threadDeepLink by pendingThreadDeepLink.collectAsStateWithLifecycle()
-                val connectorCallback by pendingConnectorCallback.collectAsStateWithLifecycle()
                 val activeDeskThreadId by viewModel.activeDeskThreadId.collectAsStateWithLifecycle()
 
                 val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -205,11 +199,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Sync FCM token & initial Connectors/Monitors counts when signed in
+                // Sync FCM token & initial Browser Sign-In / Monitors state when signed in
                 LaunchedEffect(isSessionSignedIn) {
                     if (isSessionSignedIn) {
                         viewModel.syncFcmToken()
-                        viewModel.refreshConnectors()
+                        viewModel.refreshBrowserProfile()
                         viewModel.refreshMonitors()
                     }
                 }
@@ -243,15 +237,6 @@ class MainActivity : ComponentActivity() {
                     sidebarOpen = false
                     subpageStack.clear()
                     viewModel.openDeskThread(tid)
-                }
-
-                LaunchedEffect(connectorCallback) {
-                    val status = connectorCallback ?: return@LaunchedEffect
-                    pendingConnectorCallback.value = null
-                    viewModel.refreshConnectors()
-                    if (status == "ok") {
-                        pushSubpage(MimoreSubpage.CONNECTORS)
-                    }
                 }
 
                 // Clear navigation back-stack and close sidebar atomically whenever session signs out.
@@ -350,15 +335,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (showDisclosure) {
-                    AccessibilityDisclosureDialog(
-                        oemHint = viewModel.oemRestrictedHint,
-                        onAllow = viewModel::openAccessibilitySettings,
-                        onOpenAppInfo = viewModel::openAppInfoSettings,
-                        onDismiss = viewModel::dismissAccessibilityDisclosure,
-                    )
-                }
-
                 val taskDetail = selectedTaskDetail
                 if (taskDetail != null) {
                     TaskDetailSheet(
@@ -396,17 +372,17 @@ class MainActivity : ComponentActivity() {
                                 sidebarOpen = sidebarOpen,
                                 deskThreads = deskThreads,
                                 deskRunning = deskTurnRunning,
-                                connectedCount = connectors.count { it.status == "connected" },
+                                browserProfileConnected = browserProfile.connected && browserProfile.status == "ready",
                                 activeMonitorsCount = monitors.count { it.isActive },
                                 onOpenDesk = {
                                     sidebarOpen = false
                                     subpageStack.clear()
                                     viewModel.startNewDeskChat()
                                 },
-                                onOpenConnectors = {
+                                onOpenBrowserSignIn = {
                                     sidebarOpen = false
-                                    viewModel.refreshConnectors()
-                                    pushSubpage(MimoreSubpage.CONNECTORS)
+                                    viewModel.refreshBrowserProfile()
+                                    pushSubpage(MimoreSubpage.BROWSER_SIGN_IN)
                                 },
                                 onOpenMonitors = {
                                     sidebarOpen = false
@@ -716,20 +692,11 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onBackToHub = ::popSubpage,
                             )
-                            MimoreSubpage.CONNECTORS -> ConnectorsScreen(
-                                connectors = connectors,
-                                isLoading = connectorsLoading,
+                            MimoreSubpage.BROWSER_SIGN_IN -> BrowserSignInScreen(
                                 browserProfile = browserProfile,
-                                onOpenBrowserSignIn = { adding -> browserSignInMode = adding },
-                                onResetBrowserProfile = viewModel::resetBrowserProfile,
+                                onOpenSignIn = { adding -> browserSignInMode = adding },
+                                onResetProfile = viewModel::resetBrowserProfile,
                                 onBack = ::popSubpage,
-                                onConnect = { provider ->
-                                    scope.launch {
-                                        val authUrl = viewModel.museApiClient.connectorAuthUrl(provider)
-                                        DeskExternalBrowser.openUrl(this@MainActivity, authUrl)
-                                    }
-                                },
-                                onDisconnect = viewModel::disconnectConnector,
                             )
                             MimoreSubpage.MONITORS -> MonitorsScreen(
                                 monitors = monitors,
@@ -849,8 +816,6 @@ class MainActivity : ComponentActivity() {
         val data = intent?.data ?: return
         if (data.scheme == "mimore" && data.host == "auth" && data.path?.startsWith("/callback") == true) {
             pendingOAuthCallback.value = data
-        } else if (data.scheme == "mimore" && data.host == "oauth" && data.path?.startsWith("/callback") == true) {
-            pendingConnectorCallback.value = data.getQueryParameter("status") ?: "ok"
         } else if (data.scheme == "mimore" && data.host == "thread") {
             val seg = data.pathSegments.firstOrNull() ?: data.lastPathSegment
             seg?.toLongOrNull()?.takeIf { it > 0L }?.let { pendingThreadDeepLink.value = it }

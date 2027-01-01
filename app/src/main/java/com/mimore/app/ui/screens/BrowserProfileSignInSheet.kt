@@ -289,8 +289,7 @@ fun BrowserProfileSignInSheet(
                 Text(
                     text = when {
                         isSaving -> "Saving session…"
-                        isAddingSites -> "Sign into any sites, then tap Save"
-                        else -> "Sign into Google, then tap Save"
+                        else -> "Sign in, then tap Save"
                     },
                     fontFamily = FigtreeFontFamily,
                     fontSize = 13.sp,

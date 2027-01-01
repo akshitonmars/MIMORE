@@ -37,16 +37,6 @@ data class BrowserProfileSession(
 )
 
 @Serializable
-data class ConnectorInfo(
-    val id: String = "",
-    val name: String = "",
-    val summary: String = "",
-    val status: String = "not_configured", // connected | available | not_configured
-    @SerialName("account_label") val accountLabel: String = "",
-    @SerialName("connected_at") val connectedAt: String? = null,
-)
-
-@Serializable
 data class MonitorItem(
     @SerialName("monitor_id") val monitorId: String = "",
     val title: String = "",
@@ -170,7 +160,7 @@ class MuseApiClient @Inject constructor(
         val (baseUrl, authToken, clientToken) = resolveAuth()
             ?: return@withContext Result.failure(IllegalStateException("Sign in to manage browser sign-in"))
         runCatching {
-            val req = authedBuilder("$baseUrl/connectors/browser-profile", authToken, clientToken).get().build()
+            val req = authedBuilder("$baseUrl/browser-profile", authToken, clientToken).get().build()
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
@@ -194,7 +184,7 @@ class MuseApiClient @Inject constructor(
             put("start_url", startUrl.trim().ifBlank { "https://accounts.google.com" })
         }
         runCatching {
-            val req = authedBuilder("$baseUrl/connectors/browser-profile/session", authToken, clientToken)
+            val req = authedBuilder("$baseUrl/browser-profile/session", authToken, clientToken)
                 .post(payload.toString().toRequestBody(jsonType))
                 .build()
             saveProfileClient.newCall(req).execute().use { resp ->
@@ -226,7 +216,7 @@ class MuseApiClient @Inject constructor(
             put("profile_id", profileId.trim())
         }
         runCatching {
-            val req = authedBuilder("$baseUrl/connectors/browser-profile/save", authToken, clientToken)
+            val req = authedBuilder("$baseUrl/browser-profile/save", authToken, clientToken)
                 .post(payload.toString().toRequestBody(jsonType))
                 .build()
             saveProfileClient.newCall(req).execute().use { resp ->
@@ -250,45 +240,10 @@ class MuseApiClient @Inject constructor(
         val (baseUrl, authToken, clientToken) = resolveAuth()
             ?: return@withContext Result.failure(IllegalStateException("Not signed in"))
         runCatching {
-            val req = authedBuilder("$baseUrl/connectors/browser-profile", authToken, clientToken).delete().build()
+            val req = authedBuilder("$baseUrl/browser-profile", authToken, clientToken).delete().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             }
-        }
-    }
-
-    suspend fun listConnectors(): Result<List<ConnectorInfo>> = withContext(Dispatchers.IO) {
-        val (baseUrl, authToken, clientToken) = resolveAuth()
-            ?: return@withContext Result.failure(IllegalStateException("Sign in to manage connectors"))
-        runCatching {
-            val req = authedBuilder("$baseUrl/connectors", authToken, clientToken).get().build()
-            client.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                val arr = json.parseToJsonElement(raw).jsonObject["connectors"]?.jsonArray.orEmpty()
-                arr.map { json.decodeFromJsonElement(ConnectorInfo.serializer(), it) }
-            }
-        }
-    }
-
-    suspend fun disconnectConnector(provider: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val (baseUrl, authToken, clientToken) = resolveAuth()
-            ?: return@withContext Result.failure(IllegalStateException("Not signed in"))
-        runCatching {
-            val req = authedBuilder("$baseUrl/connectors/$provider", authToken, clientToken).delete().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            }
-        }
-    }
-
-    suspend fun connectorAuthUrl(provider: String): String {
-        val base = securePreferences.currentConfig().backendBaseUrl.trim().trimEnd('/')
-        val token = authClient.ensureFreshAccessToken()?.trim().orEmpty()
-        return if (token.isNotEmpty()) {
-            "$base/connectors/$provider/auth?token=${java.net.URLEncoder.encode(token, "UTF-8")}"
-        } else {
-            "$base/connectors/$provider/auth"
         }
     }
 

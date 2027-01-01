@@ -88,7 +88,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-private val drawerSectionOrder = listOf("Today", "Yesterday", "Previous 7 days", "Earlier")
+private val drawerSectionOrder = listOf("Today", "Yesterday", "Earlier")
 private val drawerStarterPrompts = listOf(
     "Find a PDF in Downloads",
     "Compare prices for headphones",
@@ -117,10 +117,10 @@ fun ActionsHistoryDrawer(
     sidebarOpen: Boolean = true,
     deskThreads: List<DeskThreadEntity> = emptyList(),
     deskRunning: Boolean = false,
-    connectedCount: Int = 0,
+    browserProfileConnected: Boolean = false,
     activeMonitorsCount: Int = 0,
     onOpenDesk: () -> Unit = {},
-    onOpenConnectors: () -> Unit = {},
+    onOpenBrowserSignIn: () -> Unit = {},
     onOpenMonitors: () -> Unit = {},
     onOpenDeskThread: (Long) -> Unit = {},
     onNewCommand: (String?) -> Unit,
@@ -186,13 +186,11 @@ fun ActionsHistoryDrawer(
             set(Calendar.MILLISECOND, 0)
         }
         val yesterday = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
-        val weekAgo = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -7) }
 
         filtered.groupBy { item ->
             when {
                 item.sortTimeMs >= today.timeInMillis -> "Today"
                 item.sortTimeMs >= yesterday.timeInMillis -> "Yesterday"
-                item.sortTimeMs >= weekAgo.timeInMillis -> "Previous 7 days"
                 else -> "Earlier"
             }
         }
@@ -404,7 +402,7 @@ fun ActionsHistoryDrawer(
                         searchQuery = ""
                         focusManager.clearFocus(force = true)
                         keyboardController?.hide()
-                        onOpenConnectors()
+                        onOpenBrowserSignIn()
                     }
                     .padding(horizontal = MimoreSpacing.screenMargin + 2.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -412,18 +410,16 @@ fun ActionsHistoryDrawer(
             ) {
                 DeskGlobeIcon(tint = p.secondaryText, accentTint = p.accent, size = 16.dp)
                 Text(
-                    text = "Connectors",
+                    text = "Browser Sign-In",
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = p.primaryText,
                     modifier = Modifier.weight(1f),
                 )
-                if (connectedCount > 0) {
-                    Text(
-                        text = "$connectedCount connected",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.mutedText,
-                    )
-                }
+                Text(
+                    text = if (browserProfileConnected) "Connected" else "Not signed in",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = p.mutedText,
+                )
             }
             Row(
                 modifier = Modifier

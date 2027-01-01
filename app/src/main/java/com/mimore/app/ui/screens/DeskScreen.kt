@@ -1924,7 +1924,7 @@ private fun DeskAssistantBlock(
                 Spacer(Modifier.width(6.dp))
 
                 Text(
-                    text = "Monitor",
+                    text = "Monitor this",
                     fontSize = 12.sp,
                     color = p.mutedText,
                     modifier = Modifier

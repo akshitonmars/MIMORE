@@ -216,7 +216,7 @@ export async function fetchSteelProfile(
 }
 
 /**
- * GET /connectors/browser-profile
+ * GET /browser-profile
  * Checks saved profile status and auto-clears if Steel returns 404 (30-day inactivity expiry).
  */
 export async function handleGetBrowserProfile(
@@ -291,7 +291,7 @@ export async function handleGetBrowserProfile(
 }
 
 /**
- * POST /connectors/browser-profile/session
+ * POST /browser-profile/session
  * Opens a headful persistent Steel session aimed at `start_url` (default Google Sign-In)
  * so the user can authenticate interactively and save cookies via `/save`.
  */
@@ -419,7 +419,7 @@ export async function handleCreateBrowserProfileSession(
 }
 
 /**
- * POST /connectors/browser-profile/save
+ * POST /browser-profile/save
  * Releases the interactive session (triggering Steel profile upload), marks `uploading`,
  * and polls Steel every 2s (up to 45s) until `status === "READY"`.
  */
@@ -503,7 +503,7 @@ export async function handleSaveBrowserProfile(
 }
 
 /**
- * DELETE /connectors/browser-profile
+ * DELETE /browser-profile
  * Unlinks the user's saved profile row so the next session starts completely clean.
  */
 export async function handleDeleteBrowserProfile(
