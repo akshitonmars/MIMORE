@@ -19,6 +19,7 @@ import {
   createE2BCleanChromeSession,
   killE2BSandbox,
   saveE2BProfileArchive,
+  typeInE2BSession,
 } from './browserProvider.js';
 import { isSafePublicHttpUrl } from './cloudflareBrowser.js';
 import { getNeonConfig, getNeonSql, verifyNeonUser } from './neon.js';
@@ -465,6 +466,50 @@ export async function handleCancelBrowserProfileSession(
   });
 
   return res.status(200).json({ ok: true, cancelled: true });
+}
+
+/**
+ * POST /browser-profile/input
+ * Types text / special key into the active E2B Clean Chrome session.
+ * Strictly owner-isolated; NEVER logs or persists the typed text.
+ */
+export async function handleBrowserProfileInput(
+  req,
+  res,
+  {
+    env = process.env,
+    sql = null,
+    typeFn = typeInE2BSession,
+    verifyUserFn = verifyNeonUser,
+    verifyClientFn = verifyClientAuth,
+  } = {},
+) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (!verifyClientFn(req, res, env)) return;
+  const auth = await verifyUserFn(req, env);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+
+  const body = req.body || {};
+  const sessionId = sanitizeSessionId(body.session_id || body.sessionId);
+  if (!sessionId) {
+    return res.status(400).json({ ok: false, error: 'Missing required field: session_id' });
+  }
+
+  const persisted = await readPersistedSessionState(sessionId, { sql });
+  if (persisted && persisted.ownerUserId && persisted.ownerUserId !== auth.user.id) {
+    return res.status(403).json({ ok: false, error: 'Forbidden' });
+  }
+
+  const out = await typeFn(sessionId, {
+    text: typeof body.text === 'string' ? body.text : '',
+    pressEnter: Boolean(body.press_enter || body.pressEnter),
+    key: typeof body.key === 'string' ? body.key : '',
+    env,
+  });
+  if (!out?.ok) {
+    return res.status(out?.status || 502).json({ ok: false, error: out?.error || 'Could not send input.' });
+  }
+  return res.status(200).json({ ok: true });
 }
 
 /**

@@ -1,5 +1,6 @@
 import { verifyClientAuth } from '../_lib/auth.js';
 import {
+  handleBrowserProfileInput,
   handleCancelBrowserProfileSession,
   handleCreateBrowserProfileSession,
   handleDeleteBrowserProfile,
@@ -92,6 +93,9 @@ export default async function handler(req, res) {
   }
   if (route === 'browser-profile-cancel' || url.startsWith('/browser-profile/cancel') || url.startsWith('/v1/browser-profile/cancel')) {
     return handleCancelBrowserProfileSession(req, res);
+  }
+  if (route === 'browser-profile-input' || url.startsWith('/browser-profile/input') || url.startsWith('/v1/browser-profile/input')) {
+    return handleBrowserProfileInput(req, res);
   }
   if (route === 'browser-profile' || url.startsWith('/browser-profile') || url.startsWith('/v1/browser-profile')) {
     return req.method === 'DELETE'

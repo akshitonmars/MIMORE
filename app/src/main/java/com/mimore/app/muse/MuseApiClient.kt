@@ -251,6 +251,30 @@ class MuseApiClient @Inject constructor(
         }
     }
 
+    suspend fun sendBrowserProfileInput(
+        sessionId: String,
+        text: String = "",
+        pressEnter: Boolean = false,
+        key: String = "",
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val (baseUrl, authToken, clientToken) = resolveAuth()
+            ?: return@withContext Result.failure(IllegalStateException("Not signed in"))
+        val payload = buildJsonObject {
+            put("session_id", sessionId.trim())
+            if (text.isNotEmpty()) put("text", text)
+            if (pressEnter) put("press_enter", true)
+            if (key.isNotBlank()) put("key", key.trim())
+        }
+        runCatching {
+            val req = authedBuilder("$baseUrl/browser-profile/input", authToken, clientToken)
+                .post(payload.toString().toRequestBody(jsonType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            }
+        }
+    }
+
     suspend fun deleteBrowserProfile(): Result<Unit> = withContext(Dispatchers.IO) {
         val (baseUrl, authToken, clientToken) = resolveAuth()
             ?: return@withContext Result.failure(IllegalStateException("Not signed in"))

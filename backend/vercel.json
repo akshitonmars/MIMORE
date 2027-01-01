@@ -31,6 +31,8 @@
     { "source": "/v1/browser-profile/save", "destination": "/api/v1/agent/plan?_route=browser-profile-save" },
     { "source": "/browser-profile/cancel", "destination": "/api/v1/agent/plan?_route=browser-profile-cancel" },
     { "source": "/v1/browser-profile/cancel", "destination": "/api/v1/agent/plan?_route=browser-profile-cancel" },
+    { "source": "/browser-profile/input", "destination": "/api/v1/agent/plan?_route=browser-profile-input" },
+    { "source": "/v1/browser-profile/input", "destination": "/api/v1/agent/plan?_route=browser-profile-input" },
     { "source": "/browser-profile", "destination": "/api/v1/agent/plan?_route=browser-profile" },
     { "source": "/v1/browser-profile", "destination": "/api/v1/agent/plan?_route=browser-profile" },
     { "source": "/internal/monitors/due", "destination": "/api/v1/agent/plan?_route=internal-monitors-due" },

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   decryptProfileBuffer,
   encryptProfileBuffer,
+  handleBrowserProfileInput,
   handleCancelBrowserProfileSession,
   handleCreateBrowserProfileSession,
   handleDeleteBrowserProfile,
@@ -174,6 +175,25 @@ test('GET -> POST session -> POST save -> POST cancel -> DELETE portable encrypt
   assert.equal(resReady.body.status, 'ready');
   assert.equal(resReady.body.profile_archive_enc, undefined);
   assert.equal(resReady.body.storage_state_enc, undefined);
+
+  // Send keyboard input to active E2B session
+  let capturedInput = null;
+  const resInput = mockRes();
+  await handleBrowserProfileInput(
+    { method: 'POST', headers: {}, body: { session_id: 'sbx_clean_001', text: 'user@example.com', press_enter: true } },
+    resInput,
+    {
+      env,
+      sql,
+      verifyUserFn: verifyUserOk,
+      verifyClientFn: verifyClientOk,
+      typeFn: async (sid, opts) => { capturedInput = { sid, text: opts.text, pressEnter: opts.pressEnter }; return { ok: true }; },
+    },
+  );
+  assert.equal(resInput.statusCode, 200);
+  assert.equal(capturedInput.sid, 'sbx_clean_001');
+  assert.equal(capturedInput.text, 'user@example.com');
+  assert.equal(capturedInput.pressEnter, true);
 
   // Cancel kills sandbox without wiping saved login
   let killedId = '';

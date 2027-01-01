@@ -39,6 +39,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,12 +59,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,6 +100,7 @@ fun BrowserProfileSignInSheet(
     isAddingSites: Boolean = false,
     onStartSession: suspend (String) -> Result<BrowserProfileSession>,
     onSaveSession: suspend (String) -> Result<BrowserProfileStatus>,
+    onSendInput: suspend (String, String, Boolean, String) -> Result<Unit> = { _, _, _, _ -> Result.success(Unit) },
     onCancelSession: (String) -> Unit,
     onSaved: (BrowserProfileStatus) -> Unit,
     onDismiss: () -> Unit,
@@ -110,6 +119,10 @@ fun BrowserProfileSignInSheet(
     var isSaving by remember { mutableStateOf(false) }
     var saveCompleted by remember { mutableStateOf(false) }
     var cancelSent by remember { mutableStateOf(false) }
+    var typingExpanded by remember { mutableStateOf(false) }
+    var typedText by remember { mutableStateOf("") }
+    var maskInput by remember { mutableStateOf(false) }
+    var isSendingInput by remember { mutableStateOf(false) }
 
     fun cancelAndDismiss() {
         if (isSaving) return
@@ -434,26 +447,149 @@ fun BrowserProfileSignInSheet(
                 }
             }
 
+            // Native Gboard typing bar — sends text/keys directly into Chrome via E2B (zero VNC keyboard bugs!)
+            val activeForInput = session
+            if (typingExpanded && activeForInput != null && !isSaving) {
+                fun dispatchTyped(pressEnter: Boolean) {
+                    val value = typedText
+                    if (value.isEmpty() && !pressEnter) return
+                    isSendingInput = true
+                    scope.launch {
+                        onSendInput(activeForInput.sessionId, value, pressEnter, "")
+                        typedText = ""
+                        isSendingInput = false
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(p.secondaryBackground)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(p.elevatedSurface)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    ) {
+                        if (typedText.isEmpty()) {
+                            Text(
+                                text = "Type email, password, or code…",
+                                fontFamily = FigtreeFontFamily,
+                                fontSize = 13.5.sp,
+                                color = p.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = typedText,
+                            onValueChange = { typedText = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                fontFamily = FigtreeFontFamily,
+                                fontSize = 14.sp,
+                                color = p.primaryText,
+                            ),
+                            cursorBrush = SolidColor(p.accent),
+                            visualTransformation = if (maskInput) PasswordVisualTransformation() else VisualTransformation.None,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { dispatchTyped(pressEnter = true) }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Text(
+                        text = if (maskInput) "Show" else "Hide",
+                        fontFamily = FigtreeFontFamily,
+                        fontSize = 11.5.sp,
+                        color = p.mutedText,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { maskInput = !maskInput }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        text = "⌫",
+                        fontSize = 15.sp,
+                        color = p.secondaryText,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = !isSendingInput) {
+                                scope.launch {
+                                    onSendInput(activeForInput.sessionId, "", false, "backspace")
+                                }
+                            }
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                    )
+                    Text(
+                        text = "↵",
+                        fontSize = 15.sp,
+                        color = p.secondaryText,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = !isSendingInput) {
+                                scope.launch {
+                                    onSendInput(activeForInput.sessionId, "", false, "enter")
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                    )
+                    Surface(
+                        color = if (!isSendingInput) p.accent else p.surface,
+                        shape = CircleShape,
+                        modifier = Modifier.clickable(enabled = !isSendingInput) { dispatchTyped(pressEnter = false) },
+                    ) {
+                        Text(
+                            text = if (isSendingInput) "…" else "Send",
+                            fontFamily = FigtreeFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.onAccent,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+            }
+
             // Quiet bottom action bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val canSave = session != null && !isOpening && !isSaving && errorMessage == null
+                Surface(
+                    color = if (typingExpanded) p.elevatedSurface else p.surface,
+                    shape = CircleShape,
+                    modifier = Modifier.clickable(enabled = canSave) { typingExpanded = !typingExpanded },
+                ) {
+                    Text(
+                        text = if (typingExpanded) "Hide keys" else "Keyboard",
+                        fontFamily = FigtreeFontFamily,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p.primaryText,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                    )
+                }
+
                 Text(
-                    text = if (isSaving) "Saving encrypted login…" else "Sign in, then tap Save",
+                    text = if (isSaving) "Saving encrypted login…" else "Sign in, then Save",
                     fontFamily = FigtreeFontFamily,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = p.secondaryText,
-                    maxLines = 2,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = p.mutedText,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
 
-                val canSave = session != null && !isOpening && !isSaving && errorMessage == null
                 Surface(
                     color = if (canSave) p.accent else p.surface,
                     shape = CircleShape,

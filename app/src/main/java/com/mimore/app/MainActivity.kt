@@ -761,6 +761,9 @@ class MainActivity : ComponentActivity() {
                             isAddingSites = activeBrowserSignInMode,
                             onStartSession = { url -> viewModel.museApiClient.startBrowserProfileSession(url) },
                             onSaveSession = { sid -> viewModel.museApiClient.saveBrowserProfile(sid) },
+                            onSendInput = { sid, text, pressEnter, key ->
+                                viewModel.museApiClient.sendBrowserProfileInput(sid, text, pressEnter, key)
+                            },
                             onCancelSession = viewModel::releaseBrowserProfileSession,
                             onSaved = { status ->
                                 viewModel.updateBrowserProfile(status)

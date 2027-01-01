@@ -18,7 +18,7 @@ async function loadE2BSandbox(sandboxApiOverride = null) {
 }
 
 const DEFAULT_START_URL = 'https://accounts.google.com';
-const E2B_DEFAULT_TIMEOUT_MS = 300_000;
+const E2B_DEFAULT_TIMEOUT_MS = 600_000;
 const CHROME_PROFILE_DIR = '/home/user/mimore_profile';
 const CHROME_ARCHIVE_PATH = '/tmp/profile.tar.gz';
 
@@ -107,10 +107,10 @@ export async function createE2BCleanChromeSession({
 
     // Start FULL desktop stream (do NOT pass windowId)
     await desktop.stream.start({ requireAuth: true });
-    // Restart x11vnc with -noxdamage to avoid Xvfb + Chrome XDamage black-screen frames
+    // Restart x11vnc with -noxdamage + -threads + faster defer for responsive mobile streaming
     await desktop.commands.run(
       'if pgrep -x x11vnc >/dev/null; then pkill -x x11vnc; sleep 0.3; fi; ' +
-        'x11vnc -bg -display :0 -forever -wait 50 -noxdamage -shared -rfbport 5900 -usepw 2>/tmp/x11vnc_stderr.log; ' +
+        'x11vnc -bg -display :0 -forever -wait 80 -defer 30 -noxdamage -threads -shared -rfbport 5900 -usepw 2>/tmp/x11vnc_stderr.log; ' +
         'sleep 0.3; tail -n 5 /tmp/x11vnc_stderr.log 2>/dev/null || true',
     ).catch(() => {});
 
@@ -125,12 +125,24 @@ export async function createE2BCleanChromeSession({
     }
 
     const authKey = typeof desktop.stream.getAuthKey === 'function' ? desktop.stream.getAuthKey() : '';
-    const liveUrl = desktop.stream.getUrl({
+    const rawLiveUrl = desktop.stream.getUrl({
       ...(authKey ? { authKey } : {}),
       autoConnect: true,
       viewOnly: false,
       resize: 'scale',
     });
+    let liveUrl = rawLiveUrl;
+    if (rawLiveUrl) {
+      try {
+        const u = new URL(rawLiveUrl);
+        // Lighter Tight/JPEG settings cut initial mobile-network frame time dramatically.
+        u.searchParams.set('quality', '4');
+        u.searchParams.set('compression', '6');
+        liveUrl = u.toString();
+      } catch {
+        liveUrl = rawLiveUrl;
+      }
+    }
 
     console.log(`[browserProvider] e2b=${desktop.sandboxId} liveUrl=${liveUrl}`);
 
@@ -200,6 +212,45 @@ export async function saveE2BProfileArchive(
     } else if (api && typeof api.kill === 'function') {
       await api.kill(id, { apiKey }).catch(() => {});
     }
+  }
+}
+
+export async function typeInE2BSession(
+  sessionId,
+  { text = '', pressEnter = false, key = '', env = process.env, sandboxApi = null } = {},
+) {
+  const apiKey = String(env.E2B_API_KEY || '').trim();
+  const id = String(sessionId || '').trim();
+  if (!apiKey) return { ok: false, status: 503, error: 'E2B_API_KEY is not configured.' };
+  if (!id) return { ok: false, status: 400, error: 'Missing session_id' };
+
+  const ALLOWED_KEYS = new Map([
+    ['enter', 'enter'],
+    ['return', 'enter'],
+    ['backspace', 'backspace'],
+    ['tab', 'tab'],
+    ['escape', 'escape'],
+    ['esc', 'escape'],
+  ]);
+  const safeKey = ALLOWED_KEYS.get(String(key || '').trim().toLowerCase()) || '';
+  const safeText = String(text || '').slice(0, 512);
+
+  try {
+    const api = await loadE2BSandbox(sandboxApi);
+    const desktop = await api.connect(id, { apiKey });
+    if (safeText) {
+      // NEVER log typed text (may be email, password, or 2FA code).
+      await desktop.write(safeText, { chunkSize: 32, delayInMs: 12 });
+    }
+    if (safeKey) {
+      await desktop.press(safeKey);
+    } else if (pressEnter) {
+      await desktop.press('enter');
+    }
+    return { ok: true };
+  } catch (err) {
+    console.warn('[browserProvider] E2B input failed:', String(err?.message || err).slice(0, 100));
+    return { ok: false, status: 502, error: 'Could not send keyboard input.' };
   }
 }
 
