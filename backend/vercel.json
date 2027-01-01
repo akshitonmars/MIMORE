@@ -6,7 +6,7 @@
     }
   },
   "crons": [
-    { "path": "/cron/monitors", "schedule": "0 */6 * * *" }
+    { "path": "/cron/monitors", "schedule": "0 6 * * *" }
   ],
   "rewrites": [
     { "source": "/auth/action", "destination": "/auth/action.html" },
