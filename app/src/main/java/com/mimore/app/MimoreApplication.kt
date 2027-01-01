@@ -51,7 +51,6 @@ class MimoreApplication : Application() {
             floatingHudManager.resolveConfirmation(false)
             orchestrator.killSwitch()
             floatingHudManager.hideHud()
-            runCatching { MimoreAgentForegroundService.stopAgent(this) }
         }
         sessionManager.registerClearStateHook {
             traceRecorder.clearInMemoryBuffers()

@@ -38,6 +38,7 @@ class DeskChatEngine @Inject constructor(
     private val securePreferences: SecurePreferences,
     private val deskRepository: DeskRepository,
     private val deskApiClient: DeskApiClient,
+    private val museApiClient: com.mimore.app.muse.MuseApiClient,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val frameSeq = AtomicLong(0L)
@@ -73,6 +74,10 @@ class DeskChatEngine @Inject constructor(
     private val _activeChallenges = MutableStateFlow<Map<Long, DeskChallengeNotice>>(emptyMap())
     val activeChallenges: StateFlow<Map<Long, DeskChallengeNotice>> = _activeChallenges.asStateFlow()
 
+    // Active tool write-action approval cards keyed by assistant message ID.
+    private val _activeApprovals = MutableStateFlow<Map<Long, com.mimore.app.muse.DeskApprovalCard>>(emptyMap())
+    val activeApprovals: StateFlow<Map<Long, com.mimore.app.muse.DeskApprovalCard>> = _activeApprovals.asStateFlow()
+
     // In-memory gallery of captured live frames per assistant message (for screenshot carousel).
     private val _messageFrames = MutableStateFlow<Map<Long, List<DeskLiveFrame>>>(emptyMap())
     val messageFrames: StateFlow<Map<Long, List<DeskLiveFrame>>> = _messageFrames.asStateFlow()
@@ -101,6 +106,8 @@ class DeskChatEngine @Inject constructor(
     private var activeLatestFrameSnapshot: DeskLiveFrame? = null
     @Volatile
     private var activeLiveSessionId: String = ""
+    @Volatile
+    private var activeJobId: String = ""
 
     init {
         sessionManager.registerStopWorkHook {
@@ -113,9 +120,52 @@ class DeskChatEngine @Inject constructor(
             _liveSessions.value = emptyMap()
             _activeControlSession.value = null
             _activeChallenges.value = emptyMap()
+            _activeApprovals.value = emptyMap()
             _messageFrames.value = emptyMap()
             _tabThumbnails.value = emptyMap()
             _activeThreadTabs.value = emptyList()
+        }
+    }
+
+    fun decideApproval(messageId: Long, approvalId: String, decision: String) {
+        val norm = if (decision.equals("approve", ignoreCase = true)) "approve" else "cancel"
+        _activeApprovals.update { map ->
+            val existing = map[messageId] ?: return@update map
+            map + (messageId to existing.copy(status = if (norm == "approve") "approved" else "cancelled"))
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching { museApiClient.decideApproval(approvalId, norm) }
+        }
+    }
+
+    fun recordLocalIntentTurn(userPrompt: String, replyMarkdown: String) {
+        val uid = sessionManager.currentUid ?: return
+        scope.launch {
+            val threadId = _activeThreadId.value?.takeIf { it > 0L }
+                ?: deskRepository.createThread(title = cleanInitialTitle(userPrompt, null))?.id?.also {
+                    _activeThreadId.value = it
+                }
+                ?: return@launch
+            deskRepository.insertMessage(
+                DeskMessageEntity(
+                    ownerUid = uid,
+                    threadId = threadId,
+                    role = "user",
+                    content = userPrompt.trim(),
+                    taskMode = "quick",
+                ),
+            )
+            deskRepository.insertMessage(
+                DeskMessageEntity(
+                    ownerUid = uid,
+                    threadId = threadId,
+                    role = "assistant",
+                    content = replyMarkdown,
+                    isRunning = false,
+                    statusLine = "Done",
+                    taskMode = "quick",
+                ),
+            )
         }
     }
 
@@ -202,6 +252,7 @@ class DeskChatEngine @Inject constructor(
         val stepsSnap = activeStepsSnapshot
         val frameSnap = activeLatestFrameSnapshot
         val liveSessionToRelease = activeLiveSessionId
+        val jobIdToStop = activeJobId
 
         activeCall = null
         activeJob = null
@@ -212,6 +263,7 @@ class DeskChatEngine @Inject constructor(
         activeStepsSnapshot = emptyList()
         activeLatestFrameSnapshot = null
         activeLiveSessionId = ""
+        activeJobId = ""
 
         // Optimistically unlock composer, destroy live WebViews, and reset running state on this exact frame.
         _isTurnRunning.value = false
@@ -219,8 +271,19 @@ class DeskChatEngine @Inject constructor(
         _liveSessions.value = emptyMap()
         _activeControlSession.value = null
         _activeChallenges.value = emptyMap()
+        _activeApprovals.value = emptyMap()
 
         jobToCancel?.cancel()
+        if (jobIdToStop.isNotBlank() || threadIdSnap > 0L) {
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching {
+                    museApiClient.stopDeskJob(
+                        jobId = jobIdToStop,
+                        threadId = if (threadIdSnap > 0L) threadIdSnap.toString() else "",
+                    )
+                }
+            }
+        }
         if (liveSessionToRelease.isNotBlank()) {
             releaseActiveLiveSessionAsync(liveSessionToRelease)
         }
@@ -471,6 +534,14 @@ class DeskChatEngine @Inject constructor(
                     onEvent = { event ->
                         if (isStaleRun()) throw CancellationException("Superseded")
                         when (event) {
+                            is DeskStreamEvent.Job -> {
+                                if (event.jobId.isNotBlank()) {
+                                    activeJobId = event.jobId
+                                }
+                            }
+                            is DeskStreamEvent.ApprovalRequired -> {
+                                _activeApprovals.update { it + (assistantId to event.card) }
+                            }
                             is DeskStreamEvent.Step -> {
                                 val label = event.statusText.trim().trimEnd('…')
                                 // Clear any stale challenge banner when Desk moves on to a new page/step.

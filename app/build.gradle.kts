@@ -116,6 +116,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
+    implementation(libs.firebase.messaging)
     implementation(libs.play.app.update)
 
     implementation(platform(libs.androidx.compose.bom))

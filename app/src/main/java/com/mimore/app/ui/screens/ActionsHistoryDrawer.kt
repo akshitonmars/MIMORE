@@ -117,7 +117,11 @@ fun ActionsHistoryDrawer(
     sidebarOpen: Boolean = true,
     deskThreads: List<DeskThreadEntity> = emptyList(),
     deskRunning: Boolean = false,
+    connectedCount: Int = 0,
+    activeMonitorsCount: Int = 0,
     onOpenDesk: () -> Unit = {},
+    onOpenConnectors: () -> Unit = {},
+    onOpenMonitors: () -> Unit = {},
     onOpenDeskThread: (Long) -> Unit = {},
     onNewCommand: (String?) -> Unit,
     onClose: () -> Unit,
@@ -365,7 +369,7 @@ fun ActionsHistoryDrawer(
 
             Spacer(Modifier.height(14.dp))
 
-            // Full-width flat Desk bar with only a globe icon and no extra details
+            // Unified Muse Sidebar (Desk IS Mimore — no redundant Desk row)
             HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
             Row(
                 modifier = Modifier
@@ -377,27 +381,78 @@ fun ActionsHistoryDrawer(
                         keyboardController?.hide()
                         onOpenDesk()
                     }
-                    .padding(horizontal = MimoreSpacing.screenMargin + 2.dp, vertical = 14.dp),
+                    .padding(horizontal = MimoreSpacing.screenMargin + 2.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                DeskGlobeIcon(
-                    tint = p.secondaryText,
-                    accentTint = p.accent,
-                    size = 19.dp,
-                )
+                com.mimore.app.ui.components.MimorePlusIcon(tint = p.accent, size = 16.dp)
                 Text(
-                    text = "Desk",
-                    fontFamily = NewsreaderFontFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 20.sp,
-                    letterSpacing = (-0.3).sp,
+                    text = "New chat",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                    ),
                     color = p.primaryText,
                     modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
-                NorthEastArrowIcon(tint = p.mutedText, size = 13.dp)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        searchExpanded = false
+                        searchQuery = ""
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        onOpenConnectors()
+                    }
+                    .padding(horizontal = MimoreSpacing.screenMargin + 2.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DeskGlobeIcon(tint = p.secondaryText, accentTint = p.accent, size = 16.dp)
+                Text(
+                    text = "Connectors",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = p.primaryText,
+                    modifier = Modifier.weight(1f),
+                )
+                if (connectedCount > 0) {
+                    Text(
+                        text = "$connectedCount connected",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.mutedText,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        searchExpanded = false
+                        searchQuery = ""
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        onOpenMonitors()
+                    }
+                    .padding(horizontal = MimoreSpacing.screenMargin + 2.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                MimoreSlidersIcon(tint = p.secondaryText, size = 16.dp)
+                Text(
+                    text = "Monitors",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = p.primaryText,
+                    modifier = Modifier.weight(1f),
+                )
+                if (activeMonitorsCount > 0) {
+                    Text(
+                        text = activeMonitorsCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.mutedText,
+                    )
+                }
             }
             HorizontalDivider(thickness = 0.6.dp, color = p.hairline)
 

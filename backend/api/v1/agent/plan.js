@@ -1,5 +1,12 @@
 import { verifyClientAuth } from '../_lib/auth.js';
 import {
+  executeConnectorTool,
+  handleConnectorAuth,
+  handleConnectorCallback,
+  handleDisconnectConnector,
+  handleListConnectors,
+} from '../_lib/connectors.js';
+import {
   handleContextCalibrate,
   handleContextConfirmSent,
   handleContextSandboxTurn,
@@ -13,6 +20,20 @@ import {
   handleDeskEvaluateWatch,
   handleDeskSessionControl,
 } from '../_lib/deskEngine.js';
+import {
+  handleDeskApprovalDecision,
+  handleFeedbackReport,
+  handleGetDeskJob,
+  handleStopDeskJob,
+} from '../_lib/deskJobs.js';
+import { handleRegisterFcmToken } from '../_lib/fcmPush.js';
+import {
+  handleCreateMonitor,
+  handleCronMonitors,
+  handleDeleteMonitor,
+  handleListMonitors,
+  handleUpdateMonitor,
+} from '../_lib/monitors.js';
 import { planIntentAndTier, warmSelfHostedGuiEndpoint } from '../_lib/providerRouter.js';
 import { buildUpdateManifest, fetchLatestAppVersion } from '../_lib/updateManifest.js';
 import { handleIntentRoute, handleWebAnswer, handleWebStep } from '../_lib/webEngine.js';
@@ -45,6 +66,48 @@ export default async function handler(req, res) {
   }
   if (route === 'desk-session-control' || url.startsWith('/desk/session/control') || url.startsWith('/v1/desk/session/control')) {
     return handleDeskSessionControl(req, res);
+  }
+  if (route === 'desk-job-stop' || url.startsWith('/desk/job/stop') || url.startsWith('/v1/desk/job/stop')) {
+    return handleStopDeskJob(req, res);
+  }
+  if (route === 'desk-job-get') {
+    return handleGetDeskJob(req, res);
+  }
+  if (route === 'desk-approval') {
+    return handleDeskApprovalDecision(req, res, {
+      executeApprovedTool: (uid, apr) => executeConnectorTool(uid, {
+        provider: apr.provider,
+        toolName: apr.tool_name,
+        args: apr.payload_json || {},
+      }),
+    });
+  }
+  if (route === 'feedback-report' || url.startsWith('/feedback/report') || url.startsWith('/v1/feedback/report')) {
+    return handleFeedbackReport(req, res);
+  }
+  if (route === 'fcm-token' || url.startsWith('/users/fcm-token') || url.startsWith('/v1/users/fcm-token')) {
+    return handleRegisterFcmToken(req, res);
+  }
+  if (route === 'connectors-list') {
+    return handleListConnectors(req, res);
+  }
+  if (route === 'connectors-auth') {
+    return handleConnectorAuth(req, res);
+  }
+  if (route === 'connectors-callback') {
+    return handleConnectorCallback(req, res);
+  }
+  if (route === 'connectors-disconnect') {
+    return handleDisconnectConnector(req, res);
+  }
+  if (route === 'monitors') {
+    return req.method === 'POST' ? handleCreateMonitor(req, res) : handleListMonitors(req, res);
+  }
+  if (route === 'monitors-item') {
+    return req.method === 'DELETE' ? handleDeleteMonitor(req, res) : handleUpdateMonitor(req, res);
+  }
+  if (route === 'cron-monitors' || url.startsWith('/cron/monitors')) {
+    return handleCronMonitors(req, res);
   }
   if (route === 'desk-chat' || url.startsWith('/desk/chat') || url.startsWith('/v1/desk/chat')) {
     return handleDeskChat(req, res);

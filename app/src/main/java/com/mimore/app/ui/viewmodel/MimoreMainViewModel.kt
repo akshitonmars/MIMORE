@@ -170,6 +170,7 @@ class MimoreMainViewModel @Inject constructor(
     private val deskRepository: DeskRepository,
     val deskBrowserController: DeskBrowserController,
     val deskChatEngine: DeskChatEngine,
+    val museApiClient: com.mimore.app.muse.MuseApiClient,
 ) : ViewModel() {
 
     val sessionState: StateFlow<AuthState> = sessionManager.authState
@@ -288,6 +289,16 @@ class MimoreMainViewModel @Inject constructor(
     val deskLiveSessions: StateFlow<Map<Long, com.mimore.app.desk.DeskLiveSession>> = deskChatEngine.liveSessions
     val deskActiveControlSession: StateFlow<Pair<Long, com.mimore.app.desk.DeskLiveSession>?> = deskChatEngine.activeControlSession
     val deskActiveChallenges: StateFlow<Map<Long, com.mimore.app.desk.DeskChallengeNotice>> = deskChatEngine.activeChallenges
+    val deskActiveApprovals: StateFlow<Map<Long, com.mimore.app.muse.DeskApprovalCard>> = deskChatEngine.activeApprovals
+
+    private val _connectors = MutableStateFlow<List<com.mimore.app.muse.ConnectorInfo>>(emptyList())
+    val connectors: StateFlow<List<com.mimore.app.muse.ConnectorInfo>> = _connectors.asStateFlow()
+
+    private val _connectorsLoading = MutableStateFlow(false)
+    val connectorsLoading: StateFlow<Boolean> = _connectorsLoading.asStateFlow()
+
+    private val _monitors = MutableStateFlow<List<com.mimore.app.muse.MonitorItem>>(emptyList())
+    val monitors: StateFlow<List<com.mimore.app.muse.MonitorItem>> = _monitors.asStateFlow()
     val deskMessageFrames: StateFlow<Map<Long, List<DeskLiveFrame>>> = deskChatEngine.messageFrames
     val deskTabThumbnails: StateFlow<Map<String, String>> = deskChatEngine.tabThumbnails
     val deskVisitedTabs: StateFlow<List<DeskVisitedTab>> = deskChatEngine.activeThreadTabs
@@ -1241,6 +1252,73 @@ class MimoreMainViewModel @Inject constructor(
 
     fun onDeskScreenDisposed() {
         deskChatEngine.onDeskScreenDisposed()
+    }
+
+    fun decideDeskApproval(messageId: Long, approvalId: String, decision: String) {
+        deskChatEngine.decideApproval(messageId, approvalId, decision)
+    }
+
+    fun submitDeskReport(threadId: String, messageId: String, reason: String, note: String, excerpt: String) {
+        viewModelScope.launch {
+            museApiClient.submitReport(threadId, messageId, reason, note, excerpt)
+        }
+    }
+
+    fun sendDeskLocalOrCloudPrompt(
+        prompt: String,
+        seedUrl: String?,
+        images: List<com.mimore.app.desk.DeskAttachedImageWire>,
+    ) {
+        if (images.isEmpty() && seedUrl.isNullOrBlank()) {
+            val local = com.mimore.app.desk.LocalIntentRouter.tryHandle(context, prompt)
+            if (local != null) {
+                deskChatEngine.recordLocalIntentTurn(prompt, local.replyText)
+                return
+            }
+        }
+        sendDeskPrompt(prompt, seedUrl, images)
+    }
+
+    fun syncFcmToken() {
+        com.mimore.app.fcm.MimoreMessagingService.syncCurrentToken(museApiClient)
+    }
+
+    fun refreshConnectors() {
+        viewModelScope.launch {
+            _connectorsLoading.value = true
+            museApiClient.listConnectors().onSuccess { _connectors.value = it }
+            _connectorsLoading.value = false
+        }
+    }
+
+    fun disconnectConnector(provider: String) {
+        viewModelScope.launch {
+            museApiClient.disconnectConnector(provider).onSuccess { refreshConnectors() }
+        }
+    }
+
+    fun refreshMonitors() {
+        viewModelScope.launch {
+            museApiClient.listMonitors().onSuccess { _monitors.value = it }
+        }
+    }
+
+    fun createMonitor(title: String, prompt: String, frequency: String = "daily") {
+        viewModelScope.launch {
+            museApiClient.createMonitor(title, prompt, frequency).onSuccess { refreshMonitors() }
+        }
+    }
+
+    fun toggleMonitor(monitorId: String, isActive: Boolean) {
+        viewModelScope.launch {
+            museApiClient.toggleMonitor(monitorId, isActive).onSuccess { refreshMonitors() }
+        }
+    }
+
+    fun deleteMonitor(monitorId: String) {
+        viewModelScope.launch {
+            museApiClient.deleteMonitor(monitorId).onSuccess { refreshMonitors() }
+        }
     }
 
     fun openDeskTabById(tabId: Long) {

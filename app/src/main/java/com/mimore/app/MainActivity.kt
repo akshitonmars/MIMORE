@@ -71,10 +71,12 @@ import com.mimore.app.ui.screens.ActionsHistoryDrawer
 import com.mimore.app.ui.screens.AppOnboardingScreen
 import com.mimore.app.ui.screens.AuthScreen
 import com.mimore.app.ui.screens.CommandScreen
+import com.mimore.app.ui.screens.ConnectorsScreen
 import com.mimore.app.ui.screens.DeskBrowserScreen
 import com.mimore.app.ui.screens.DeskScreen
 import com.mimore.app.ui.screens.LibraryScreen
 import com.mimore.app.ui.screens.LibrarySection
+import com.mimore.app.ui.screens.MonitorsScreen
 import com.mimore.app.ui.screens.PrivacyScreen
 import com.mimore.app.ui.screens.ProWaitlistScreen
 import com.mimore.app.ui.screens.ProfileScreen
@@ -101,6 +103,8 @@ private enum class MimoreSubpage {
     VOICE_ONBOARDING,
     DESK,
     DESK_BROWSER,
+    CONNECTORS,
+    MONITORS,
 }
 
 @AndroidEntryPoint
@@ -108,6 +112,8 @@ class MainActivity : ComponentActivity() {
 
     private val pendingOAuthCallback = MutableStateFlow<Uri?>(null)
     private val pendingDeskNotification = MutableStateFlow<Pair<Long, Boolean>?>(null)
+    private val pendingThreadDeepLink = MutableStateFlow<Long?>(null)
+    private val pendingConnectorCallback = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -152,6 +158,10 @@ class MainActivity : ComponentActivity() {
                 val deskLiveSessions by viewModel.deskLiveSessions.collectAsStateWithLifecycle()
                 val deskActiveControlSession by viewModel.deskActiveControlSession.collectAsStateWithLifecycle()
                 val deskActiveChallenges by viewModel.deskActiveChallenges.collectAsStateWithLifecycle()
+                val deskActiveApprovals by viewModel.deskActiveApprovals.collectAsStateWithLifecycle()
+                val connectors by viewModel.connectors.collectAsStateWithLifecycle()
+                val connectorsLoading by viewModel.connectorsLoading.collectAsStateWithLifecycle()
+                val monitors by viewModel.monitors.collectAsStateWithLifecycle()
                 val deskMessageFrames by viewModel.deskMessageFrames.collectAsStateWithLifecycle()
                 val deskTabThumbnails by viewModel.deskTabThumbnails.collectAsStateWithLifecycle()
                 val deskTurnRunning by viewModel.deskTurnRunning.collectAsStateWithLifecycle()
@@ -171,6 +181,54 @@ class MainActivity : ComponentActivity() {
                 val wakeGuardStatus by viewModel.wakeGuardStatus.collectAsStateWithLifecycle()
                 val previewingVoiceProfile by viewModel.previewingVoiceProfile.collectAsStateWithLifecycle()
                 val oauthUri by pendingOAuthCallback.collectAsStateWithLifecycle()
+                val threadDeepLink by pendingThreadDeepLink.collectAsStateWithLifecycle()
+                val connectorCallback by pendingConnectorCallback.collectAsStateWithLifecycle()
+                val activeDeskThreadId by viewModel.activeDeskThreadId.collectAsStateWithLifecycle()
+
+                val notifPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission(),
+                ) { /* User choice honored quietly */ }
+
+                fun requestNotificationsIfNeeded() {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            android.Manifest.permission.POST_NOTIFICATIONS,
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        if (!granted) {
+                            runCatching {
+                                notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    }
+                }
+
+                // Sync FCM token & initial Connectors/Monitors counts when signed in
+                LaunchedEffect(isSessionSignedIn) {
+                    if (isSessionSignedIn) {
+                        viewModel.syncFcmToken()
+                        viewModel.refreshConnectors()
+                        viewModel.refreshMonitors()
+                    }
+                }
+
+                LaunchedEffect(threadDeepLink, isSessionSignedIn) {
+                    val tid = threadDeepLink ?: return@LaunchedEffect
+                    if (!isSessionSignedIn) return@LaunchedEffect
+                    pendingThreadDeepLink.value = null
+                    sidebarOpen = false
+                    subpageStack.clear()
+                    viewModel.openDeskThread(tid)
+                }
+
+                LaunchedEffect(connectorCallback) {
+                    val status = connectorCallback ?: return@LaunchedEffect
+                    pendingConnectorCallback.value = null
+                    viewModel.refreshConnectors()
+                    if (status == "ok") {
+                        pushSubpage(MimoreSubpage.CONNECTORS)
+                    }
+                }
 
                 val reducedMotion = rememberReducedMotion()
                 val scope = rememberCoroutineScope()
@@ -323,31 +381,48 @@ class MainActivity : ComponentActivity() {
                 Box(modifier = Modifier.fillMaxSize()) {
                     MimorePaperBackdrop(animated = !reducedMotion)
 
-                    // Qwen / DeepSeek-style push-reveal sidebar (~80% width, shifts main pane right)
+                    // Unified Muse Push-Reveal Sidebar wrapping Desk (now the root Mimore home screen)
                     PushRevealSidebarLayout(
                         isOpen = sidebarOpen,
                         onOpenChange = { sidebarOpen = it },
-                        gesturesEnabled = preferences.appOnboardingCompleted && topSubpage == null && activeTab == MimoreTab.COMMANDS,
+                        gesturesEnabled = preferences.appOnboardingCompleted && topSubpage == null,
                         sidebarContent = {
                             ActionsHistoryDrawer(
-                                sessions = taskSessions,
+                                sessions = emptyList(),
                                 preferences = preferences,
                                 sidebarOpen = sidebarOpen,
                                 deskThreads = deskThreads,
                                 deskRunning = deskTurnRunning,
+                                connectedCount = connectors.count { it.status == "connected" },
+                                activeMonitorsCount = monitors.count { it.isActive },
                                 onOpenDesk = {
                                     sidebarOpen = false
-                                    pushSubpage(MimoreSubpage.DESK)
+                                    subpageStack.clear()
+                                    viewModel.startNewDeskChat()
+                                },
+                                onOpenConnectors = {
+                                    sidebarOpen = false
+                                    viewModel.refreshConnectors()
+                                    pushSubpage(MimoreSubpage.CONNECTORS)
+                                },
+                                onOpenMonitors = {
+                                    sidebarOpen = false
+                                    viewModel.refreshMonitors()
+                                    pushSubpage(MimoreSubpage.MONITORS)
                                 },
                                 onOpenDeskThread = { threadId ->
                                     sidebarOpen = false
+                                    subpageStack.clear()
                                     viewModel.openDeskThread(threadId)
-                                    pushSubpage(MimoreSubpage.DESK)
                                 },
                                 onNewCommand = { prompt ->
                                     sidebarOpen = false
-                                    activeTab = MimoreTab.COMMANDS
-                                    viewModel.updateGoalInput(prompt.orEmpty())
+                                    subpageStack.clear()
+                                    if (!prompt.isNullOrBlank()) {
+                                        viewModel.sendDeskLocalOrCloudPrompt(prompt, null, emptyList())
+                                    } else {
+                                        viewModel.startNewDeskChat()
+                                    }
                                 },
                                 onClose = { sidebarOpen = false },
                                 onOpenTask = { session ->
@@ -371,157 +446,64 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                     ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .statusBarsPadding(),
-                            ) {
-                                AnimatedContent(
-                                    targetState = activeTab,
-                                    transitionSpec = {
-                                        if (reducedMotion) {
-                                            fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                                        } else {
-                                            val forward = targetState.ordinal >= initialState.ordinal
-                                            (fadeIn(tween(190)) + slideInHorizontally(tween(210)) {
-                                                if (forward) it / 20 else -it / 20
-                                            }).togetherWith(
-                                                fadeOut(tween(140)) + slideOutHorizontally(tween(170)) {
-                                                    if (forward) -it / 28 else it / 28
-                                                },
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    label = "main_tab_content",
-                                ) { tab ->
-                                    when (tab) {
-                                        MimoreTab.COMMANDS -> CommandScreen(
-                                            goalInput = goalInput,
-                                            agentState = agentState,
-                                            preferences = preferences,
-                                            currentUser = currentUser,
-                                            recentSessions = recentUniqueSessions,
-                                            usageSnapshot = usageSnapshot,
-                                            usageLoading = usageLoading,
-                                            usageLimitNotice = usageLimitNotice,
-                                            liveWebAnswer = liveWebAnswer,
-                                            liveWebLoading = liveWebLoading,
-                                            onOpenUrlInBrowser = { url -> viewModel.requestOpenDeskTab(url) },
-                                            onDismissLiveWebAnswer = viewModel::dismissLiveWebAnswer,
-                                            onGoalChange = viewModel::updateGoalInput,
-                                            onToggleMemory = viewModel::toggleLibraryCapture,
-                                            onRunGoal = viewModel::runGoal,
-                                            onKillSwitch = viewModel::triggerKillSwitch,
-                                            onConfirmLevel3 = viewModel::confirmLevel3,
-                                            onDismissResult = viewModel::dismissAgentResult,
-                                            onOpenSummaryTarget = viewModel::openSummaryTarget,
-                                            onSaveToLibrary = viewModel::saveSummaryToLibrary,
-                                            onOpenHistoryDrawer = { sidebarOpen = true },
-                                            onOpenTaskDetail = { selectedTaskDetail = it },
-                                            onOpenProfile = { pushSubpage(MimoreSubpage.PROFILE) },
-                                            onOpenUsage = {
-                                                viewModel.refreshUsage()
-                                                pushSubpage(MimoreSubpage.USAGE)
-                                            },
-                                            onOpenPro = {
-                                                viewModel.refreshProWaitlistStatus()
-                                                pushSubpage(MimoreSubpage.PRO)
-                                            },
-                                            onDismissProBanner = viewModel::dismissProBanner,
-                                            onDismissUsageLimit = viewModel::dismissUsageLimitNotice,
-                                            onOpenVoiceAssist = viewModel::openAssistSheet,
-                                            bottomOverlayDp = effectiveBottomDp,
-                                            isSidebarOpen = sidebarOpen,
-                                        )
-                                        MimoreTab.LIBRARY -> LibraryScreen(
-                                            items = libraryItems,
-                                            preferences = preferences,
-                                            onToggleLibraryCapture = viewModel::toggleLibraryCapture,
-                                            onAddManualNote = viewModel::addManualLibraryNote,
-                                            onDeleteItem = viewModel::deleteLibraryItem,
-                                            onClearAll = viewModel::clearLibrary,
-                                            memories = memories,
-                                            memoryStorage = memoryStorage,
-                                            initialSection = librarySection,
-                                            onSectionChanged = { librarySection = it },
-                                            onApproveMemory = viewModel::approveMemory,
-                                            onRejectMemory = viewModel::rejectMemory,
-                                            onUpdateMemory = viewModel::updateMemory,
-                                            onDeleteMemory = viewModel::deleteMemory,
-                                            onOpenPro = {
-                                                viewModel.refreshProWaitlistStatus()
-                                                pushSubpage(MimoreSubpage.PRO)
-                                            },
-                                            bottomOverlayDp = effectiveBottomDp,
-                                        )
-                                        MimoreTab.PRIVACY -> PrivacyScreen(
-                                            permissions = permissions,
-                                            preferences = preferences,
-                                            oemHint = viewModel.oemRestrictedHint,
-                                            onRequestAccessibility = viewModel::requestAccessibilitySetup,
-                                            onOpenAppInfo = viewModel::openAppInfoSettings,
-                                            onOpenOverlay = viewModel::openOverlaySettings,
-                                            onOpenNotificationListener = viewModel::openNotificationListenerSettings,
-                                            onPickSafFolder = { safLauncher.launch(null) },
-                                            onRequestDefaultAssistant = {
-                                                runCatching { assistantRoleLauncher.launch(viewModel.buildDefaultAssistantIntent()) }
-                                            },
-                                            onRefreshPermissions = viewModel::refreshPermissions,
-                                            onUpdatePreferences = viewModel::updatePreferences,
-                                            onClearHistory = viewModel::clearLogs,
-                                            onClearLibrary = viewModel::clearLibrary,
-                                            onDeleteVoiceprint = viewModel::deleteVoiceprint,
-                                            onOpenAccount = {
-                                                if (isSessionSignedIn) {
-                                                    pushSubpage(MimoreSubpage.PROFILE)
-                                                } else {
-                                                    viewModel.clearAuthMessages()
-                                                    pushSubpage(MimoreSubpage.AUTH)
-                                                }
-                                            },
-                                            memoryStorage = memoryStorage,
-                                            onOpenMemory = {
-                                                librarySection = LibrarySection.MEMORY
-                                                activeTab = MimoreTab.LIBRARY
-                                            },
-                                            bottomOverlayDp = effectiveBottomDp,
-                                        )
-                                    }
+                        // Desk IS now the root home screen of Mimore
+                        DeskScreen(
+                            messages = deskMessages,
+                            visitedTabs = deskVisitedTabs,
+                            liveFrames = deskLiveFrames,
+                            liveSessions = deskLiveSessions,
+                            activeControlSession = deskActiveControlSession,
+                            activeChallenges = deskActiveChallenges,
+                            activeApprovals = deskActiveApprovals,
+                            messageFrames = deskMessageFrames,
+                            tabThumbnails = deskTabThumbnails,
+                            isTurnRunning = deskTurnRunning,
+                            activeTurnStartedAtMs = deskActiveTurnStartedAtMs,
+                            selectedTaskMode = deskTaskMode,
+                            isHomeRoot = true,
+                            onOpenSidebar = { sidebarOpen = true },
+                            onSelectTaskMode = { mode ->
+                                viewModel.setDeskTaskMode(mode)
+                                if (mode == com.mimore.app.desk.DeskTaskMode.DEEP) {
+                                    requestNotificationsIfNeeded()
                                 }
-                            }
-
-                            // Linear vignette fading page content smoothly behind the floating pill dock
-                            if (dockFade > 0.01f) {
-                                val bg = MimoreTheme.palette.background
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .height(vignetteHeightDp)
-                                        .graphicsLayer { alpha = dockFade }
-                                        .background(
-                                            Brush.verticalGradient(
-                                                0.0f to Color.Transparent,
-                                                0.40f to bg.copy(alpha = 0.50f),
-                                                0.78f to bg.copy(alpha = 0.88f),
-                                                1.0f to bg,
-                                            ),
-                                        ),
+                            },
+                            decodeSteps = viewModel::decodeDeskSteps,
+                            decodeSources = viewModel::decodeDeskSources,
+                            decodeFollowUps = viewModel::decodeDeskFollowUps,
+                            decodeAttachedImages = viewModel::decodeDeskAttachedImages,
+                            onBack = { sidebarOpen = true },
+                            onNewChat = viewModel::startNewDeskChat,
+                            onSendPrompt = { prompt, seedUrl, images ->
+                                if (deskTaskMode == com.mimore.app.desk.DeskTaskMode.DEEP) {
+                                    requestNotificationsIfNeeded()
+                                }
+                                viewModel.sendDeskLocalOrCloudPrompt(prompt, seedUrl, images)
+                            },
+                            onRegenerateMessage = viewModel::regenerateDeskMessage,
+                            onEditAndResend = { id, text, images -> viewModel.editAndResendDeskMessage(id, text, images) },
+                            onStopTurn = viewModel::stopDeskTurn,
+                            onTakeControl = viewModel::takeControlDeskSession,
+                            onResumeFromControl = viewModel::resumeDeskSessionFromControl,
+                            onDecideApproval = viewModel::decideDeskApproval,
+                            onMonitorPrompt = { prompt ->
+                                requestNotificationsIfNeeded()
+                                viewModel.createMonitor(prompt.take(56), prompt, "daily")
+                                pushSubpage(MimoreSubpage.MONITORS)
+                            },
+                            onReportMessage = { msgId, reason, note, excerpt ->
+                                viewModel.submitDeskReport(
+                                    threadId = (activeDeskThreadId ?: 0L).toString(),
+                                    messageId = msgId.toString(),
+                                    reason = reason,
+                                    note = note,
+                                    excerpt = excerpt,
                                 )
-                                MimoreIconBottomNav(
-                                    activeTab = activeTab,
-                                    onSelectTab = { activeTab = it },
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .graphicsLayer {
-                                            alpha = dockFade
-                                            translationY = effectiveImeBottomPx * 0.35f
-                                        },
-                                )
-                            }
-                        }
+                            },
+                            onScreenDisposed = viewModel::onDeskScreenDisposed,
+                            onOpenExternalUrl = { url -> DeskExternalBrowser.openUrl(this@MainActivity, url) },
+                            onOpenVoiceAssist = viewModel::openAssistSheet,
+                        )
                     }
 
                     // Dedicated subpage overlay stack with subtle native slide-fade transitions
@@ -731,6 +713,28 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onBackToHub = ::popSubpage,
                             )
+                            MimoreSubpage.CONNECTORS -> ConnectorsScreen(
+                                connectors = connectors,
+                                isLoading = connectorsLoading,
+                                onBack = ::popSubpage,
+                                onConnect = { provider ->
+                                    scope.launch {
+                                        val authUrl = viewModel.museApiClient.connectorAuthUrl(provider)
+                                        DeskExternalBrowser.openUrl(this@MainActivity, authUrl)
+                                    }
+                                },
+                                onDisconnect = viewModel::disconnectConnector,
+                            )
+                            MimoreSubpage.MONITORS -> MonitorsScreen(
+                                monitors = monitors,
+                                onBack = ::popSubpage,
+                                onCreate = { title, prompt, freq ->
+                                    requestNotificationsIfNeeded()
+                                    viewModel.createMonitor(title, prompt, freq)
+                                },
+                                onToggle = viewModel::toggleMonitor,
+                                onDelete = viewModel::deleteMonitor,
+                            )
                             null -> Unit
                         }
                     }
@@ -821,6 +825,11 @@ class MainActivity : ComponentActivity() {
         val data = intent?.data ?: return
         if (data.scheme == "mimore" && data.host == "auth" && data.path?.startsWith("/callback") == true) {
             pendingOAuthCallback.value = data
+        } else if (data.scheme == "mimore" && data.host == "oauth" && data.path?.startsWith("/callback") == true) {
+            pendingConnectorCallback.value = data.getQueryParameter("status") ?: "ok"
+        } else if (data.scheme == "mimore" && data.host == "thread") {
+            val seg = data.pathSegments.firstOrNull() ?: data.lastPathSegment
+            seg?.toLongOrNull()?.takeIf { it > 0L }?.let { pendingThreadDeepLink.value = it }
         }
     }
 

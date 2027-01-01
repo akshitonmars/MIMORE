@@ -174,6 +174,8 @@ data class DeskChallengeNotice(
 )
 
 sealed class DeskStreamEvent {
+    data class Job(val jobId: String, val threadId: String, val status: String) : DeskStreamEvent()
+    data class ApprovalRequired(val card: com.mimore.app.muse.DeskApprovalCard) : DeskStreamEvent()
     data class Step(val stepId: Int, val statusText: String, val url: String = "") : DeskStreamEvent()
     data class LiveSession(
         val sessionId: String,

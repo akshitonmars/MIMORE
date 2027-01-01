@@ -11,6 +11,18 @@
 
 import { verifyClientAuth } from './auth.js';
 import {
+  executeConnectorTool,
+  getConnectedProvidersForUser,
+  WRITE_TOOLS_SET,
+} from './connectors.js';
+import {
+  createApprovalRequest,
+  createOrUpdateDeskJob,
+  isDeskJobStopped,
+  waitForApprovalDecision,
+} from './deskJobs.js';
+import { sendPushToUser } from './fcmPush.js';
+import {
   extractDomain,
   extractSearchQueryFromUrl,
   fetchHttpPageMarkdown,
@@ -2636,34 +2648,52 @@ export async function handleDeskChatStream(req, res) {
     });
   }
 
+  const jobId = `job_${String(turnId || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}`;
+  const threadIdStr = String(threadId || '').trim();
   const abortController = new AbortController();
-  let aborted = false;
+  let clientDisconnected = false;
+  let explicitlyStopped = false;
   let activeSessionId = '';
-  const triggerAbort = () => {
-    if (!aborted) {
-      aborted = true;
-      try {
-        abortController.abort();
-      } catch {
-        // ignore double abort
-      }
+  let lastLiveUrls = {};
+  let latestStepText = 'Thinking';
+  let latestThreadTitle = sanitizeThreadTitle('', lastUserMsg);
+
+  const checkExplicitStop = async () => {
+    if (explicitlyStopped) return true;
+    const stopped = await isDeskJobStopped(jobId);
+    if (stopped) {
+      explicitlyStopped = true;
+      try { abortController.abort(); } catch {}
       if (activeSessionId) {
         const sid = activeSessionId;
         activeSessionId = '';
         releaseLiveSession(sid, { ownerUserId: auth.user.id }).catch(() => {});
       }
+      return true;
     }
+    return false;
   };
-  req.on('aborted', triggerAbort);
+
+  // Phase 2.1: Client disconnect does NOT abort the background job!
+  // It lets the server finish and notify via FCM. Only explicit POST /desk/job/stop aborts.
+  const markDisconnected = () => {
+    clientDisconnected = true;
+  };
+  req.on('aborted', markDisconnected);
   req.on('close', () => {
-    if (!res.writableEnded) {
-      triggerAbort();
-    }
+    if (!res.writableEnded) markDisconnected();
   });
   res.on('close', () => {
-    if (!res.writableEnded) {
-      triggerAbort();
-    }
+    if (!res.writableEnded) markDisconnected();
+  });
+
+  await createOrUpdateDeskJob({
+    job_id: jobId,
+    thread_id: threadIdStr,
+    owner_user_id: auth.user.id,
+    status: 'running',
+    current_step: latestStepText,
+    thread_title: latestThreadTitle,
   });
 
   res.statusCode = 200;
@@ -2673,18 +2703,213 @@ export async function handleDeskChatStream(req, res) {
   res.setHeader('X-Accel-Buffering', 'no');
   if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
-  const emit = (eventName, payload) => {
-    if (aborted || res.writableEnded) return;
+  const writeSse = (eventName, payload) => {
+    if (clientDisconnected || res.writableEnded) return;
     try {
       res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
     } catch {
-      triggerAbort();
+      clientDisconnected = true;
     }
   };
 
+  const emit = (eventName, payload) => {
+    writeSse(eventName, payload);
+
+    // Mirror key events into `desk_jobs` + trigger FCM pushes when appropriate
+    if (eventName === 'step' && payload?.status_text) {
+      latestStepText = String(payload.status_text).slice(0, 120);
+      createOrUpdateDeskJob({
+        job_id: jobId,
+        thread_id: threadIdStr,
+        owner_user_id: auth.user.id,
+        status: 'running',
+        current_step: latestStepText,
+        steel_session_id: activeSessionId,
+        live_urls: lastLiveUrls,
+        thread_title: latestThreadTitle,
+      }).catch(() => {});
+      checkExplicitStop().catch(() => {});
+    } else if (eventName === 'live_session' && payload?.session_id) {
+      activeSessionId = payload.session_id;
+      lastLiveUrls = {
+        session_id: payload.session_id,
+        view_only_url: payload.view_only_url || '',
+        interactive_url: payload.interactive_url || '',
+      };
+      createOrUpdateDeskJob({
+        job_id: jobId,
+        thread_id: threadIdStr,
+        owner_user_id: auth.user.id,
+        status: 'running',
+        current_step: latestStepText,
+        steel_session_id: activeSessionId,
+        live_urls: lastLiveUrls,
+        thread_title: latestThreadTitle,
+      }).catch(() => {});
+    } else if (eventName === 'challenge_detected' || eventName === 'handoff') {
+      const dom = payload?.domain || (payload?.url ? extractDomain(payload.url) : 'website');
+      createOrUpdateDeskJob({
+        job_id: jobId,
+        thread_id: threadIdStr,
+        owner_user_id: auth.user.id,
+        status: 'waiting_for_user',
+        current_step: `Action needed on ${dom}`,
+        steel_session_id: activeSessionId,
+        live_urls: lastLiveUrls,
+        thread_title: latestThreadTitle,
+      }).catch(() => {});
+      sendPushToUser(auth.user.id, {
+        title: `Action needed on ${dom}`,
+        body: 'Tap to take control and continue.',
+        threadId: threadIdStr,
+        kind: 'take_control',
+      }).catch(() => {});
+    } else if (eventName === 'done') {
+      const finalMd = String(payload?.reply_markdown || '');
+      const titleOut = String(payload?.thread_title || latestThreadTitle || 'Desk chat');
+      latestThreadTitle = titleOut;
+      createOrUpdateDeskJob({
+        job_id: jobId,
+        thread_id: threadIdStr,
+        owner_user_id: auth.user.id,
+        status: payload?.error ? 'failed' : (explicitlyStopped ? 'stopped' : 'completed'),
+        current_step: payload?.error ? 'Failed' : 'Done',
+        steel_session_id: '',
+        live_urls: {},
+        final_markdown: finalMd,
+        sources: Array.isArray(payload?.sources) ? payload.sources : [],
+        follow_ups: Array.isArray(payload?.follow_ups) ? payload.follow_ups : [],
+        thread_title: titleOut,
+      }).catch(() => {});
+
+      if (clientDisconnected && !payload?.error && !explicitlyStopped) {
+        sendPushToUser(auth.user.id, {
+          title: 'Research ready',
+          body: titleOut,
+          threadId: threadIdStr,
+          kind: 'run_completed',
+        }).catch(() => {});
+      }
+    }
+  };
+
+  // Emit job metadata immediately so Android can track or explicitly stop it
+  writeSse('job', { job_id: jobId, thread_id: threadIdStr, status: 'running' });
+
+  // Phase 3.2: Check user's connected tools for automatic read-only lookup
+  // or write-action approval card pause (NEVER executes write tools silently!).
+  let connectedToolContext = '';
+  try {
+    const connected = await getConnectedProvidersForUser(auth.user.id);
+    if (connected.length > 0 && !explicitlyStopped) {
+      const lowerMsg = String(lastUserMsg || '').toLowerCase();
+      const connectedSet = new Set(connected.map((c) => c.provider));
+      const readChecks = [];
+      if (connectedSet.has('gmail') && /\b(email|gmail|inbox|mail)\b/.test(lowerMsg)) {
+        emit('step', { step_id: 901, status_text: 'Checking Gmail' });
+        readChecks.push(executeConnectorTool(auth.user.id, { provider: 'gmail', toolName: 'gmail_search', args: { query: lastUserMsg } }));
+      }
+      if (connectedSet.has('calendar') && /\b(calendar|schedule|meeting|event|free|tomorrow|today)\b/.test(lowerMsg)) {
+        emit('step', { step_id: 902, status_text: 'Reading Calendar' });
+        readChecks.push(executeConnectorTool(auth.user.id, { provider: 'calendar', toolName: 'calendar_list' }));
+      }
+      if (connectedSet.has('drive') && /\b(drive|doc|docs|sheet|pdf|file)\b/.test(lowerMsg)) {
+        emit('step', { step_id: 903, status_text: 'Searching Drive' });
+        readChecks.push(executeConnectorTool(auth.user.id, { provider: 'drive', toolName: 'drive_search' }));
+      }
+      if (connectedSet.has('github') && /\b(github|repo|issue|pr|pull request)\b/.test(lowerMsg)) {
+        emit('step', { step_id: 904, status_text: 'Checking GitHub' });
+        readChecks.push(executeConnectorTool(auth.user.id, { provider: 'github', toolName: 'github_read' }));
+      }
+      if (connectedSet.has('notion') && /\b(notion|notes?|workspace|wiki)\b/.test(lowerMsg)) {
+        emit('step', { step_id: 905, status_text: 'Searching Notion' });
+        readChecks.push(executeConnectorTool(auth.user.id, { provider: 'notion', toolName: 'notion_search', args: { query: lastUserMsg } }));
+      }
+      if (connectedSet.has('todoist') && /\b(todoist|tasks?|to[- ]?do|reminders?)\b/.test(lowerMsg)) {
+        emit('step', { step_id: 906, status_text: 'Reading Todoist' });
+        readChecks.push(executeConnectorTool(auth.user.id, { provider: 'todoist', toolName: 'todoist_list' }));
+      }
+      if (readChecks.length > 0) {
+        const results = await Promise.allSettled(readChecks);
+        const notes = results
+          .filter((r) => r.status === 'fulfilled' && r.value?.ok)
+          .map((r) => `[${r.value.provider.toUpperCase()}]: ${r.value.summary}`);
+        if (notes.length > 0) connectedToolContext = notes.join('\n');
+      }
+
+      // Check for explicit write-action intent -> emit approval_required card & wait cleanly
+      const wantsSendEmail = connectedSet.has('gmail') && /\b(send|draft)\s+(an?\s+)?email\b/i.test(lowerMsg);
+      if (wantsSendEmail && !explicitlyStopped) {
+        const isDraft = /\bdraft\b/i.test(lowerMsg);
+        const toolName = isDraft ? 'gmail_draft' : 'gmail_send';
+        const emailMatch = lastUserMsg.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+        const recipient = emailMatch ? emailMatch[0] : 'Recipient';
+        const summaryFields = [
+          { label: 'To', value: recipient },
+          { label: 'Subject', value: latestThreadTitle || 'Follow-up' },
+          { label: 'Message', value: lastUserMsg.slice(0, 200) },
+        ];
+        const apr = await createApprovalRequest({
+          jobId,
+          threadId: threadIdStr,
+          ownerUserId: auth.user.id,
+          provider: 'gmail',
+          toolName,
+          actionTitle: isDraft ? 'Create draft via Gmail' : 'Send email via Gmail',
+          summaryFields,
+          payload: { to: recipient, subject: latestThreadTitle || 'Follow-up', body: lastUserMsg },
+        });
+        await createOrUpdateDeskJob({
+          job_id: jobId,
+          thread_id: threadIdStr,
+          owner_user_id: auth.user.id,
+          status: 'waiting_for_approval',
+          current_step: isDraft ? 'Waiting for approval to draft email' : 'Waiting for approval to send email',
+        });
+        emit('approval_required', {
+          approval_id: apr.approval_id,
+          provider: 'gmail',
+          action_title: apr.action_title,
+          summary_fields: summaryFields,
+        });
+        sendPushToUser(auth.user.id, {
+          title: isDraft ? 'Mimore wants to draft an email' : 'Mimore wants to send an email',
+          body: 'Tap to approve or cancel.',
+          threadId: threadIdStr,
+          kind: 'approval_required',
+          data: { approval_id: apr.approval_id },
+        }).catch(() => {});
+
+        const decision = await waitForApprovalDecision(apr.approval_id, { signal: abortController.signal });
+        if (decision.decision === 'approve' && WRITE_TOOLS_SET.has(toolName)) {
+          const execRes = await executeConnectorTool(auth.user.id, {
+            provider: 'gmail',
+            toolName,
+            args: apr.payload_json,
+          });
+          connectedToolContext += `\n[GMAIL_ACTION]: ${execRes.ok ? execRes.summary : execRes.error}`;
+        } else {
+          connectedToolContext += '\n[GMAIL_ACTION]: User cancelled the email action.';
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[deskEngine] connector check skipped:', String(err?.message || err).slice(0, 100));
+  }
+
+  const enrichedMessages = connectedToolContext
+    ? [
+        ...messages.slice(0, -1),
+        {
+          ...messages[messages.length - 1],
+          content: `${messages[messages.length - 1].content}\n\nCONNECTED_TOOL_CONTEXT:\n${connectedToolContext}`,
+        },
+      ]
+    : messages;
+
   try {
     await runDeskChatStreamLoop({
-      messages,
+      messages: enrichedMessages,
       existingTabs,
       seedUrl,
       images: attachedImages,
@@ -2692,17 +2917,17 @@ export async function handleDeskChatStream(req, res) {
       isContinuation: groupedContinuation,
       emit,
       signal: abortController.signal,
-      isAborted: () => aborted || abortController.signal.aborted || res.writableEnded,
+      isAborted: () => explicitlyStopped || abortController.signal.aborted,
       ownerUserId: auth.user.id,
       onLiveSessionCreated: (sid) => {
         activeSessionId = sid;
-        if (aborted) {
+        if (explicitlyStopped) {
           activeSessionId = '';
           releaseLiveSession(sid, { ownerUserId: auth.user.id }).catch(() => {});
         }
       },
       onChargeQuota: async (stepsCount = 1) => {
-        if (!runKey || aborted || abortController.signal.aborted || res.writableEnded) return false;
+        if (!runKey || explicitlyStopped || abortController.signal.aborted) return false;
         return Boolean(
           await chargeCompletedDeskRunOnce(
             sql,

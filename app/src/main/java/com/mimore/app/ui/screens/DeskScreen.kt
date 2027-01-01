@@ -191,11 +191,14 @@ fun DeskScreen(
     liveSessions: Map<Long, DeskLiveSession> = emptyMap(),
     activeControlSession: Pair<Long, DeskLiveSession>? = null,
     activeChallenges: Map<Long, DeskChallengeNotice> = emptyMap(),
+    activeApprovals: Map<Long, com.mimore.app.muse.DeskApprovalCard> = emptyMap(),
     messageFrames: Map<Long, List<DeskLiveFrame>> = emptyMap(),
     tabThumbnails: Map<String, String> = emptyMap(),
     isTurnRunning: Boolean,
     activeTurnStartedAtMs: Long = 0L,
     selectedTaskMode: DeskTaskMode = DeskTaskMode.QUICK,
+    isHomeRoot: Boolean = false,
+    onOpenSidebar: () -> Unit = {},
     onSelectTaskMode: (DeskTaskMode) -> Unit = {},
     decodeSteps: (String) -> List<DeskStepRecord>,
     decodeSources: (String) -> List<DeskSourceLink>,
@@ -209,6 +212,9 @@ fun DeskScreen(
     onStopTurn: () -> Unit,
     onTakeControl: (Long) -> Unit = {},
     onResumeFromControl: (Long) -> Unit = {},
+    onDecideApproval: (Long, String, String) -> Unit = { _, _, _ -> },
+    onMonitorPrompt: (String) -> Unit = {},
+    onReportMessage: (Long, String, String, String) -> Unit = { _, _, _, _ -> },
     onScreenDisposed: () -> Unit = {},
     onOpenExternalUrl: (String) -> Unit,
     onOpenVoiceAssist: () -> Unit,
@@ -232,6 +238,8 @@ fun DeskScreen(
     var lastModeMenuDismissMs by remember { mutableLongStateOf(0L) }
     var activeSourcesSheet by remember { mutableStateOf<List<DeskSourceLink>?>(null) }
     var fullscreenFrame by remember { mutableStateOf<DeskLiveFrame?>(null) }
+    var reportingMessage by remember { mutableStateOf<DeskMessageEntity?>(null) }
+    var reportReason by remember { mutableStateOf("Inaccurate") }
 
     // Same-frame optimistic stop tracking + fresh-response tracking for word-by-word fade-in.
     var locallyStoppedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -446,6 +454,64 @@ fun DeskScreen(
         )
     }
 
+    reportingMessage?.let { rMsg ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { reportingMessage = null },
+            containerColor = p.elevatedSurface,
+            title = {
+                Text(
+                    text = "Report response",
+                    color = p.primaryText,
+                    fontFamily = NewsreaderFontFamily,
+                    fontSize = 21.sp,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Help improve Mimore by flagging an issue with this reply.",
+                        color = p.secondaryText,
+                        fontSize = 13.5.sp,
+                    )
+                    listOf("Inaccurate", "Inappropriate", "Harmful or unsafe", "Outdated info").forEach { option ->
+                        val sel = reportReason == option
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (sel) p.accentSubtle else Color.Transparent)
+                                .clickable { reportReason = option }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = option,
+                                color = if (sel) p.accent else p.primaryText,
+                                fontSize = 13.5.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        onReportMessage(rMsg.id, reportReason, "", rMsg.content.take(360))
+                        reportingMessage = null
+                    },
+                ) {
+                    Text("Submit", color = p.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { reportingMessage = null }) {
+                    Text("Cancel", color = p.mutedText)
+                }
+            },
+        )
+    }
+
     // Interactive "Take control" overlay reusing the exact same retained WebView (zero reload splash!)
     activeControlSession?.let { (controlMsgId, controlSession) ->
         val controlMsg = messages.firstOrNull { it.id == controlMsgId }
@@ -622,6 +688,11 @@ fun DeskScreen(
                                 msg
                             }
                             val msgLiveSession = liveSessions[msg.id]
+                            val precedingUserPrompt = messages
+                                .subList(0, idx)
+                                .lastOrNull { it.role == "user" }
+                                ?.content
+                                .orEmpty()
                             DeskAssistantBlock(
                                 message = displayMsg,
                                 animateWords = !displayMsg.isRunning && displayMsg.id in seenRunningMsgIds && displayMsg.content.isNotBlank(),
@@ -629,6 +700,7 @@ fun DeskScreen(
                                 liveSession = msgLiveSession,
                                 liveWebViewHandle = msgLiveSession?.let { webViewHandles[it.sessionId] },
                                 challengeNotice = activeChallenges[msg.id],
+                                approvalCard = activeApprovals[msg.id],
                                 isControlExpanded = activeControlSession?.first == msg.id,
                                 capturedFrames = messageFrames[msg.id].orEmpty(),
                                 steps = remember(msg.stepsJson) { decodeSteps(msg.stepsJson) },
@@ -640,6 +712,9 @@ fun DeskScreen(
                                 onToggleSpeak = { toggleSpeak(msg.id, displayMsg.content) },
                                 onRegenerate = { forceMode -> onRegenerateMessage(msg.id, forceMode) },
                                 onTakeControl = { onTakeControl(msg.id) },
+                                onDecideApproval = { aid, decision -> onDecideApproval(msg.id, aid, decision) },
+                                onMonitorThis = { if (precedingUserPrompt.isNotBlank()) onMonitorPrompt(precedingUserPrompt) },
+                                onReportThis = { reportingMessage = displayMsg },
                                 onOpenExternalUrl = onOpenExternalUrl,
                                 onOpenSourcesSheet = { list -> activeSourcesSheet = list },
                                 onExpandImage = { fr -> fullscreenFrame = fr },
@@ -718,16 +793,26 @@ fun DeskScreen(
                         .clickable(
                             interactionSource = backInteraction,
                             indication = ripple(bounded = true),
-                            onClick = onBack,
+                            onClick = { if (isHomeRoot) onOpenSidebar() else onBack() },
                         )
-                        .semantics { contentDescription = "Back" },
+                        .semantics { contentDescription = if (isHomeRoot) "Menu" else "Back" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    MimoreBackIcon(tint = p.primaryText, size = 18.dp)
+                    if (isHomeRoot) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(Modifier.width(15.dp).height(1.7.dp).background(p.primaryText, CircleShape))
+                            Box(Modifier.width(15.dp).height(1.7.dp).background(p.primaryText, CircleShape))
+                        }
+                    } else {
+                        MimoreBackIcon(tint = p.primaryText, size = 18.dp)
+                    }
                 }
 
                 Text(
-                    text = "Desk",
+                    text = if (isHomeRoot) "Mimore" else "Desk",
                     fontFamily = NewsreaderFontFamily,
                     fontWeight = FontWeight.Medium,
                     fontSize = 26.sp,
@@ -1471,6 +1556,7 @@ private fun DeskAssistantBlock(
     liveSession: DeskLiveSession? = null,
     liveWebViewHandle: DeskLiveWebViewHandle? = null,
     challengeNotice: DeskChallengeNotice? = null,
+    approvalCard: com.mimore.app.muse.DeskApprovalCard? = null,
     isControlExpanded: Boolean = false,
     capturedFrames: List<DeskLiveFrame>,
     steps: List<DeskStepRecord>,
@@ -1482,6 +1568,9 @@ private fun DeskAssistantBlock(
     onToggleSpeak: () -> Unit,
     onRegenerate: (DeskTaskMode?) -> Unit,
     onTakeControl: () -> Unit = {},
+    onDecideApproval: (String, String) -> Unit = { _, _ -> },
+    onMonitorThis: () -> Unit = {},
+    onReportThis: () -> Unit = {},
     onOpenExternalUrl: (String) -> Unit,
     onOpenSourcesSheet: (List<DeskSourceLink>) -> Unit,
     onExpandImage: (DeskLiveFrame) -> Unit,
@@ -1490,7 +1579,7 @@ private fun DeskAssistantBlock(
     val p = MimoreTheme.palette
     val context = LocalContext.current
     val hasFrame = !latestFrame?.screenshotBase64.isNullOrBlank() || !message.lastFrameBase64.isNullOrBlank()
-    val hasActivity = message.isRunning || steps.isNotEmpty() || hasFrame || liveSession != null
+    val hasActivity = message.isRunning || steps.isNotEmpty() || hasFrame || liveSession != null || approvalCard != null
     var copied by remember { mutableStateOf(false) }
     var regenMenuOpen by remember { mutableStateOf(false) }
 
@@ -1539,6 +1628,84 @@ private fun DeskAssistantBlock(
                 highlightColor = if (p.isDark) Color(0xFFF2EFE9) else Color(0xFF1A1916),
                 modifier = Modifier.padding(vertical = 3.dp),
             )
+        }
+
+        // Clean editorial inline approval card for write/external connector actions
+        if (approvalCard != null) {
+            Surface(
+                color = p.elevatedSurface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(0.8.dp, p.border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = approvalCard.actionTitle,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = p.primaryText,
+                    )
+                    approvalCard.summaryFields.forEach { field ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "${field.label}:",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = p.mutedText,
+                            )
+                            Text(
+                                text = field.value,
+                                fontSize = 12.5.sp,
+                                color = p.primaryText,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    when (approvalCard.status) {
+                        "approved" -> Text("Approved — executing…", fontSize = 12.5.sp, color = p.success, fontWeight = FontWeight.Medium)
+                        "cancelled" -> Text("Cancelled", fontSize = 12.5.sp, color = p.mutedText)
+                        else -> Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(top = 4.dp),
+                        ) {
+                            Surface(
+                                color = p.accent,
+                                shape = CircleShape,
+                                modifier = Modifier.clickable { onDecideApproval(approvalCard.approvalId, "approve") },
+                            ) {
+                                Text(
+                                    text = "Approve",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = p.onAccent,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                            }
+                            Surface(
+                                color = p.secondaryBackground,
+                                shape = CircleShape,
+                                modifier = Modifier.clickable { onDecideApproval(approvalCard.approvalId, "cancel") },
+                            ) {
+                                Text(
+                                    text = "Cancel",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = p.secondaryText,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         val handoffUrl = message.handoffUrl
@@ -1753,6 +1920,28 @@ private fun DeskAssistantBlock(
                 ) {
                     DeskSpeakerIcon(tint = if (isSpeaking) p.accent else p.mutedText, active = isSpeaking, size = 14.dp)
                 }
+
+                Spacer(Modifier.width(6.dp))
+
+                Text(
+                    text = "Monitor",
+                    fontSize = 12.sp,
+                    color = p.mutedText,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onMonitorThis)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+
+                Text(
+                    text = "Report",
+                    fontSize = 12.sp,
+                    color = p.mutedText,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onReportThis)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
             }
         }
 

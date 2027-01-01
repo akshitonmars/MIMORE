@@ -194,6 +194,35 @@ class DeskApiClient @Inject constructor(
     private fun parseStreamEvent(eventName: String, rawJson: String): DeskStreamEvent? = runCatching {
         val obj = json.parseToJsonElement(rawJson).jsonObject
         when (eventName) {
+            "job" -> DeskStreamEvent.Job(
+                jobId = obj["job_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                threadId = obj["thread_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                status = obj["status"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "approval_required" -> {
+                val aid = obj["approval_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val provider = obj["provider"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val title = obj["action_title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val fields = obj["summary_fields"]?.takeIf { it is JsonArray }?.jsonArray?.mapNotNull { el ->
+                    runCatching {
+                        val fObj = el.jsonObject
+                        com.mimore.app.muse.ApprovalSummaryField(
+                            label = fObj["label"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            value = fObj["value"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        )
+                    }.getOrNull()
+                }.orEmpty()
+                if (aid.isNotEmpty()) {
+                    DeskStreamEvent.ApprovalRequired(
+                        com.mimore.app.muse.DeskApprovalCard(
+                            approvalId = aid,
+                            provider = provider,
+                            actionTitle = title.ifBlank { "Approve action" },
+                            summaryFields = fields,
+                        ),
+                    )
+                } else null
+            }
             "step" -> DeskStreamEvent.Step(
                 stepId = obj["step_id"]?.jsonPrimitive?.intOrNull ?: 0,
                 statusText = obj["status_text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
