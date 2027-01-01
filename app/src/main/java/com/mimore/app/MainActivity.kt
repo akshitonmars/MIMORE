@@ -212,24 +212,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(threadDeepLink, isSessionSignedIn) {
-                    val tid = threadDeepLink ?: return@LaunchedEffect
-                    if (!isSessionSignedIn) return@LaunchedEffect
-                    pendingThreadDeepLink.value = null
-                    sidebarOpen = false
-                    subpageStack.clear()
-                    viewModel.openDeskThread(tid)
-                }
-
-                LaunchedEffect(connectorCallback) {
-                    val status = connectorCallback ?: return@LaunchedEffect
-                    pendingConnectorCallback.value = null
-                    viewModel.refreshConnectors()
-                    if (status == "ok") {
-                        pushSubpage(MimoreSubpage.CONNECTORS)
-                    }
-                }
-
                 val reducedMotion = rememberReducedMotion()
                 val scope = rememberCoroutineScope()
                 var sidebarOpen by remember { mutableStateOf(false) }
@@ -248,6 +230,24 @@ class MainActivity : ComponentActivity() {
                 fun popSubpage() {
                     if (subpageStack.isNotEmpty()) {
                         subpageStack.removeAt(subpageStack.lastIndex)
+                    }
+                }
+
+                LaunchedEffect(threadDeepLink, isSessionSignedIn) {
+                    val tid = threadDeepLink ?: return@LaunchedEffect
+                    if (!isSessionSignedIn) return@LaunchedEffect
+                    pendingThreadDeepLink.value = null
+                    sidebarOpen = false
+                    subpageStack.clear()
+                    viewModel.openDeskThread(tid)
+                }
+
+                LaunchedEffect(connectorCallback) {
+                    val status = connectorCallback ?: return@LaunchedEffect
+                    pendingConnectorCallback.value = null
+                    viewModel.refreshConnectors()
+                    if (status == "ok") {
+                        pushSubpage(MimoreSubpage.CONNECTORS)
                     }
                 }
 
