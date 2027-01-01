@@ -1,6 +1,7 @@
 package com.mimore.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,10 +35,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mimore.app.R
 import com.mimore.app.muse.BrowserProfileStatus
 import com.mimore.app.muse.ConnectorInfo
 import com.mimore.app.ui.components.MimoreBackIcon
@@ -180,21 +186,14 @@ fun ConnectorsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(p.surface),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "G",
-                                    fontFamily = NewsreaderFontFamily,
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isConnected) p.accent else p.primaryText,
-                                )
-                            }
+                            ConnectorBrandIcon(
+                                id = "google",
+                                fallbackLabel = "G",
+                                contentDescription = "Google",
+                                isConnected = isConnected,
+                                containerSize = 40.dp,
+                                iconSize = 24.dp,
+                            )
 
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -300,21 +299,14 @@ fun ConnectorsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(p.surface),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = item.name.take(1).uppercase(),
-                                    fontFamily = FigtreeFontFamily,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (item.status == "connected") p.accent else p.secondaryText,
-                                )
-                            }
+                            ConnectorBrandIcon(
+                                id = item.id,
+                                fallbackLabel = item.name.take(1).uppercase(),
+                                contentDescription = item.name,
+                                isConnected = item.status == "connected",
+                                containerSize = 38.dp,
+                                iconSize = 24.dp,
+                            )
 
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -387,6 +379,58 @@ fun ConnectorsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ConnectorBrandIcon(
+    id: String,
+    fallbackLabel: String,
+    contentDescription: String,
+    isConnected: Boolean,
+    containerSize: Dp,
+    iconSize: Dp,
+) {
+    val p = MimoreTheme.palette
+    val key = id.trim().lowercase()
+    val resId = when (key) {
+        "google", "browser_profile" -> R.drawable.ic_connector_google
+        "gmail" -> R.drawable.ic_connector_gmail
+        "calendar", "google_calendar" -> R.drawable.ic_connector_calendar
+        "drive", "google_drive" -> R.drawable.ic_connector_drive
+        "github" -> R.drawable.ic_connector_github
+        "notion" -> R.drawable.ic_connector_notion
+        "spotify" -> R.drawable.ic_connector_spotify
+        "slack" -> R.drawable.ic_connector_slack
+        "todoist" -> R.drawable.ic_connector_todoist
+        else -> 0
+    }
+    val tint = if (key == "github") ColorFilter.tint(p.primaryText) else null
+
+    Box(
+        modifier = Modifier
+            .size(containerSize)
+            .clip(RoundedCornerShape(11.dp))
+            .background(p.surface),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (resId != 0) {
+            Image(
+                painter = painterResource(id = resId),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                colorFilter = tint,
+                modifier = Modifier.size(iconSize),
+            )
+        } else {
+            Text(
+                text = fallbackLabel,
+                fontFamily = FigtreeFontFamily,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isConnected) p.accent else p.secondaryText,
+            )
         }
     }
 }
