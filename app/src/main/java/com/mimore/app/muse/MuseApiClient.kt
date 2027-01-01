@@ -238,7 +238,7 @@ class MuseApiClient @Inject constructor(
                 }
                 BrowserProfileStatus(
                     connected = obj?.get("connected")?.jsonPrimitive?.booleanOrNull ?: (obj?.get("status")?.jsonPrimitive?.contentOrNull == "ready"),
-                    status = obj?.get("status"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "uploading",
+                    status = obj?.get("status")?.jsonPrimitive?.contentOrNull?.lowercase() ?: "uploading",
                     accountHint = "Google & saved sites",
                     lastUsedAt = obj?.get("last_used_at")?.jsonPrimitive?.contentOrNull,
                 )
