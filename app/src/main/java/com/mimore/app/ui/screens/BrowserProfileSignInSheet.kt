@@ -1,7 +1,9 @@
 package com.mimore.app.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.util.Log
 import android.view.View
 import android.webkit.ConsoleMessage
@@ -56,6 +58,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -94,6 +97,7 @@ fun BrowserProfileSignInSheet(
     onDismiss: () -> Unit,
 ) {
     val p = MimoreTheme.palette
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val saveInteraction = remember { MutableInteractionSource() }
 
@@ -204,6 +208,26 @@ fun BrowserProfileSignInSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                val openExternalUrl = session?.liveUrl
+                if (!openExternalUrl.isNullOrBlank()) {
+                    Text(
+                        text = "Open in Chrome",
+                        fontFamily = FigtreeFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p.secondaryText,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(openExternalUrl)),
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -216,13 +240,11 @@ fun BrowserProfileSignInSheet(
                 }
             }
 
-            // Full-height hardware-accelerated pinch-to-zoom + panning WebView viewport
+            // Full-bleed WebView viewport (no Compose clip layer over noVNC <canvas> to avoid black frames)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp)
-                    .clip(RoundedCornerShape(14.dp))
                     .background(SIGN_IN_DARK_BG),
             ) {
                 val activeSession = session
@@ -231,25 +253,26 @@ fun BrowserProfileSignInSheet(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             WebView(ctx).apply {
-                                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                                // Use WebView's default compositor — forcing LAYER_TYPE_HARDWARE inside Compose
+                                // can render noVNC's rapidly updated 2D <canvas> black on some Android GPUs.
                                 setBackgroundColor(AndroidColor.parseColor("#121210"))
                                 isFocusable = true
                                 isFocusableInTouchMode = true
                                 isVerticalScrollBarEnabled = false
                                 isHorizontalScrollBarEnabled = false
-                                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                                overScrollMode = View.OVER_SCROLL_NEVER
 
                                 settings.apply {
                                     javaScriptEnabled = true
                                     domStorageEnabled = true
                                     databaseEnabled = true
                                     mediaPlaybackRequiresUserGesture = false
-                                    // Pinch-to-zoom & smooth panning for desktop login pages
+                                    // Match noVNC's own mobile viewport meta so resize=scale fits 720x1280 cleanly
                                     setSupportZoom(true)
                                     builtInZoomControls = true
                                     displayZoomControls = false
-                                    useWideViewPort = true
-                                    loadWithOverviewMode = true
+                                    useWideViewPort = false
+                                    loadWithOverviewMode = false
                                     mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                     cacheMode = WebSettings.LOAD_DEFAULT
                                 }
@@ -270,6 +293,21 @@ fun BrowserProfileSignInSheet(
                                         super.onPageFinished(view, url)
                                         Log.d("BrowserSignInWV", "onPageFinished: $url")
                                         pageReady = true
+                                        // Force noVNC to recalculate canvas scale after Compose finishes laying out WebView
+                                        val nudgeJs = """
+                                            (function(){
+                                              try {
+                                                window.dispatchEvent(new Event('resize'));
+                                                var c = document.querySelector('canvas');
+                                                var st = document.getElementById('noVNC_status');
+                                                console.log('mimore_diag canvas=' + (c ? c.width+'x'+c.height : 'none') +
+                                                  ' rect=' + (c ? Math.round(c.getBoundingClientRect().width)+'x'+Math.round(c.getBoundingClientRect().height) : 'none') +
+                                                  ' status=' + (st ? st.textContent : 'none'));
+                                              } catch(e) {}
+                                            })();
+                                        """.trimIndent()
+                                        view?.postDelayed({ view.evaluateJavascript(nudgeJs, null) }, 600)
+                                        view?.postDelayed({ view.evaluateJavascript(nudgeJs, null) }, 2000)
                                     }
 
                                     override fun onReceivedError(
