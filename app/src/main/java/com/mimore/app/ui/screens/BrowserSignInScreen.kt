@@ -186,7 +186,7 @@ fun BrowserSignInScreen(
             Spacer(Modifier.height(8.dp))
 
             Text(
-                text = "Sign into Google once so Desk stays logged in and can use 'Continue with Google' across websites.",
+                text = "Sign into Google and your favorite sites once in a clean browser. Your login stays encrypted and works across Desk runs.",
                 fontFamily = FigtreeFontFamily,
                 fontSize = 14.5.sp,
                 lineHeight = 21.sp,
@@ -218,7 +218,7 @@ fun BrowserSignInScreen(
                 }
                 isConnected -> {
                     Text(
-                        text = "Connected",
+                        text = "Saved",
                         fontFamily = FigtreeFontFamily,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -235,7 +235,7 @@ fun BrowserSignInScreen(
                             .clickable { onOpenSignIn(true) },
                     ) {
                         Text(
-                            text = "Open browser to add sites",
+                            text = "Add / update sites",
                             fontFamily = FigtreeFontFamily,
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.SemiBold,

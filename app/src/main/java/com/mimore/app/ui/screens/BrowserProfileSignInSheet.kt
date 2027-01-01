@@ -1,5 +1,12 @@
 package com.mimore.app.ui.screens
 
+import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
+import android.view.View
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -44,7 +51,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -55,95 +61,102 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.mimore.app.muse.BrowserProfileSession
 import com.mimore.app.muse.BrowserProfileStatus
-import com.mimore.app.ui.components.DeskLiveWebViewHandle
 import com.mimore.app.ui.components.MimoreCloseIcon
 import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.FigtreeFontFamily
 import com.mimore.app.ui.theme.MimoreTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val SIGN_IN_DARK_BG = Color(0xFF121210)
 
 /**
- * Full-screen frameless interactive browser sheet for signing into Google & saved sites once.
- * Reuses [DeskLiveWebViewHandle] (`hideOverlay=true&hideInteractionDialog=true`, hardware accel,
- * zero Steel splash) and immediately releases the session on Cancel / Back before saving.
+ * Full-screen frameless interactive browser sheet for E2B Desktop "Clean Chrome" Google Sign-In.
+ * - Hardware-accelerated WebView with pinch-to-zoom + smooth panning so desktop login pages
+ *   are comfortable to tap and type in above the keyboard.
+ * - Calls `POST /browser-profile/save` on Save (`Saving encrypted login…`) and
+ *   `POST /browser-profile/cancel` immediately on Cancel / Back / dispose to kill the sandbox.
  */
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun BrowserProfileSignInSheet(
     startUrl: String = "https://accounts.google.com",
     isAddingSites: Boolean = false,
     onStartSession: suspend (String) -> Result<BrowserProfileSession>,
-    onSaveSession: suspend (String, String) -> Result<BrowserProfileStatus>,
-    onReleaseSession: (String) -> Unit,
+    onSaveSession: suspend (String) -> Result<BrowserProfileStatus>,
+    onCancelSession: (String) -> Unit,
     onSaved: (BrowserProfileStatus) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = MimoreTheme.palette
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val saveInteraction = remember { MutableInteractionSource() }
 
     var session by remember { mutableStateOf<BrowserProfileSession?>(null) }
-    var webViewHandle by remember { mutableStateOf<DeskLiveWebViewHandle?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var pageReady by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isOpening by remember { mutableStateOf(true) }
     var isSaving by remember { mutableStateOf(false) }
     var saveCompleted by remember { mutableStateOf(false) }
-    var releaseSent by remember { mutableStateOf(false) }
+    var cancelSent by remember { mutableStateOf(false) }
 
-    fun releaseAndDismiss() {
+    fun cancelAndDismiss() {
         if (isSaving) return
         val sid = session?.sessionId
-        if (!sid.isNullOrBlank() && !saveCompleted && !releaseSent) {
-            releaseSent = true
-            onReleaseSession(sid)
+        if (!sid.isNullOrBlank() && !saveCompleted && !cancelSent) {
+            cancelSent = true
+            onCancelSession(sid)
         }
         onDismiss()
     }
 
     LaunchedEffect(startUrl) {
         isOpening = true
+        pageReady = false
         errorMessage = null
-        val res = onStartSession(startUrl)
-        res.onSuccess { created ->
-            session = created
-            val handle = DeskLiveWebViewHandle(
-                context = context,
-                sessionId = created.sessionId,
-                interactiveUrl = created.interactiveUrl,
-            )
-            handle.setUserInControl(true)
-            webViewHandle = handle
-            isOpening = false
-        }.onFailure { err ->
-            errorMessage = err.message?.takeIf { it.isNotBlank() } ?: "Could not open secure browser."
-            isOpening = false
+        onStartSession(startUrl)
+            .onSuccess { created ->
+                session = created
+                isOpening = false
+            }
+            .onFailure { err ->
+                errorMessage = err.message?.takeIf { it.isNotBlank() } ?: "Could not open clean browser."
+                isOpening = false
+            }
+    }
+
+    // Safety timer so dark shimmer never traps the user if a VNC page keeps background sockets open.
+    LaunchedEffect(session?.sessionId) {
+        if (session != null && !pageReady) {
+            delay(4500)
+            pageReady = true
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
             val sid = session?.sessionId
-            if (!sid.isNullOrBlank() && !saveCompleted && !releaseSent) {
-                releaseSent = true
-                onReleaseSession(sid)
+            if (!sid.isNullOrBlank() && !saveCompleted && !cancelSent) {
+                cancelSent = true
+                onCancelSession(sid)
             }
-            webViewHandle?.destroy()
-            webViewHandle = null
+            webViewRef?.apply {
+                stopLoading()
+                destroy()
+            }
+            webViewRef = null
         }
     }
 
     BackHandler(enabled = true) {
-        releaseAndDismiss()
+        cancelAndDismiss()
     }
 
-    val handle = webViewHandle
-    val streamReady = handle?.isStreamReady?.value ?: false
     val coverAlpha by animateFloatAsState(
-        targetValue = if (handle != null && streamReady) 0f else 1f,
-        animationSpec = tween(durationMillis = 300),
-        label = "browser_signin_cover_alpha",
+        targetValue = if (session != null && pageReady) 0f else 1f,
+        animationSpec = tween(durationMillis = 280),
+        label = "clean_browser_cover_alpha",
     )
 
     Box(
@@ -175,7 +188,7 @@ fun BrowserProfileSignInSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = if (isAddingSites) "Add saved sites" else "Browser Sign-In",
+                    text = if (isAddingSites) "Add / update sites" else "Browser Sign-In",
                     fontFamily = FigtreeFontFamily,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
@@ -188,7 +201,7 @@ fun BrowserProfileSignInSheet(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = !isSaving) { releaseAndDismiss() }
+                        .clickable(enabled = !isSaving) { cancelAndDismiss() }
                         .semantics { contentDescription = "Close browser sign-in" },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -196,19 +209,62 @@ fun BrowserProfileSignInSheet(
                 }
             }
 
-            // Full-height interactive hardware-accelerated WebView viewport
+            // Full-height hardware-accelerated pinch-to-zoom + panning WebView viewport
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp)
+                    .padding(horizontal = 6.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(SIGN_IN_DARK_BG),
             ) {
-                if (handle != null) {
+                val activeSession = session
+                if (activeSession != null && errorMessage == null) {
                     AndroidView(
-                        factory = { handle.detachFromParent() },
                         modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                                setBackgroundColor(AndroidColor.parseColor("#121210"))
+                                isFocusable = true
+                                isFocusableInTouchMode = true
+                                isVerticalScrollBarEnabled = false
+                                isHorizontalScrollBarEnabled = false
+                                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = true
+                                    databaseEnabled = true
+                                    mediaPlaybackRequiresUserGesture = false
+                                    // Pinch-to-zoom & smooth panning for desktop login pages
+                                    setSupportZoom(true)
+                                    builtInZoomControls = true
+                                    displayZoomControls = false
+                                    useWideViewPort = true
+                                    loadWithOverviewMode = true
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    cacheMode = WebSettings.LOAD_DEFAULT
+                                }
+
+                                webChromeClient = WebChromeClient()
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        // Give VNC canvas a short moment to paint first frame before lifting cover
+                                        view?.postDelayed({ pageReady = true }, 700)
+                                    }
+                                }
+
+                                webViewRef = this
+                                loadUrl(activeSession.liveUrl)
+                            }
+                        },
+                        update = { view ->
+                            if (view.url.isNullOrBlank()) {
+                                view.loadUrl(activeSession.liveUrl)
+                            }
+                        },
                     )
                 }
 
@@ -238,13 +294,13 @@ fun BrowserProfileSignInSheet(
                             modifier = Modifier
                                 .padding(top = 14.dp)
                                 .clip(CircleShape)
-                                .clickable { releaseAndDismiss() }
+                                .clickable { cancelAndDismiss() }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         )
                     }
                 } else if (coverAlpha > 0.01f || isOpening) {
-                    SecureBrowserShimmerCover(
-                        label = "Opening secure browser…",
+                    CleanBrowserShimmerCover(
+                        label = "Opening clean browser…",
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = if (isOpening) 1f else coverAlpha },
@@ -255,7 +311,7 @@ fun BrowserProfileSignInSheet(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(SIGN_IN_DARK_BG.copy(alpha = 0.72f)),
+                            .background(SIGN_IN_DARK_BG.copy(alpha = 0.78f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(
@@ -268,7 +324,7 @@ fun BrowserProfileSignInSheet(
                                 modifier = Modifier.size(26.dp),
                             )
                             Text(
-                                text = "Saving session…",
+                                text = "Saving encrypted login…",
                                 fontFamily = FigtreeFontFamily,
                                 fontSize = 13.5.sp,
                                 color = Color(0xFFEAE5DC),
@@ -287,10 +343,7 @@ fun BrowserProfileSignInSheet(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = when {
-                        isSaving -> "Saving session…"
-                        else -> "Sign in, then tap Save"
-                    },
+                    text = if (isSaving) "Saving encrypted login…" else "Sign in, then tap Save",
                     fontFamily = FigtreeFontFamily,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
@@ -315,7 +368,7 @@ fun BrowserProfileSignInSheet(
                             isSaving = true
                             errorMessage = null
                             scope.launch {
-                                val res = onSaveSession(active.sessionId, active.profileId)
+                                val res = onSaveSession(active.sessionId)
                                 res.onSuccess { status ->
                                     saveCompleted = true
                                     isSaving = false
@@ -344,11 +397,11 @@ fun BrowserProfileSignInSheet(
 }
 
 @Composable
-private fun SecureBrowserShimmerCover(
+private fun CleanBrowserShimmerCover(
     label: String,
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "secure_browser_cover")
+    val transition = rememberInfiniteTransition(label = "clean_browser_cover")
     val shift by transition.animateFloat(
         initialValue = -260f,
         targetValue = 980f,
@@ -356,7 +409,7 @@ private fun SecureBrowserShimmerCover(
             animation = tween(durationMillis = 1550, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "secure_shimmer_x",
+        label = "clean_shimmer_x",
     )
     val breathe by transition.animateFloat(
         initialValue = 0.55f,
@@ -365,7 +418,7 @@ private fun SecureBrowserShimmerCover(
             animation = tween(durationMillis = 1100, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "secure_text_breathe",
+        label = "clean_text_breathe",
     )
 
     Box(

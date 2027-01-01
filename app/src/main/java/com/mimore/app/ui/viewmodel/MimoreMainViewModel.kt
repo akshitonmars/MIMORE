@@ -1299,7 +1299,9 @@ class MimoreMainViewModel @Inject constructor(
     }
 
     fun releaseBrowserProfileSession(sessionId: String) {
-        deskChatEngine.releaseActiveLiveSessionAsync(sessionId)
+        viewModelScope.launch {
+            museApiClient.cancelBrowserProfileSession(sessionId)
+        }
     }
 
     fun refreshMonitors() {

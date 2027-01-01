@@ -40,6 +40,8 @@ async function ensureJobsTable(sql) {
         status text NOT NULL DEFAULT 'running',
         current_step text NOT NULL DEFAULT 'Thinking',
         steel_session_id text NOT NULL DEFAULT '',
+        session_id text NOT NULL DEFAULT '',
+        provider text NOT NULL DEFAULT 'steel',
         live_urls jsonb NOT NULL DEFAULT '{}'::jsonb,
         partial_markdown text NOT NULL DEFAULT '',
         final_markdown text NOT NULL DEFAULT '',
@@ -48,7 +50,12 @@ async function ensureJobsTable(sql) {
         thread_title text NOT NULL DEFAULT '',
         updated_at timestamptz NOT NULL DEFAULT now()
       )
-    `;
+    `
+    await sql`
+      ALTER TABLE public.desk_jobs
+        ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'steel',
+        ADD COLUMN IF NOT EXISTS session_id text NOT NULL DEFAULT ''
+    `.catch(() => {})
     jobsTableReady = true;
   } catch (err) {
     console.warn('[deskJobs] ensure jobs table skipped:', String(err?.message || err).slice(0, 100));
@@ -104,13 +111,17 @@ async function ensureReportsTable(sql) {
 
 export async function createOrUpdateDeskJob(job, { sql = null } = {}) {
   if (!job?.job_id || !job?.owner_user_id) return null;
+  const resolvedSessionId = String(job.session_id || job.steel_session_id || '');
+  const resolvedProvider = job.provider === 'e2b' ? 'e2b' : 'steel';
   const record = {
     job_id: String(job.job_id),
     thread_id: String(job.thread_id || ''),
     owner_user_id: String(job.owner_user_id),
     status: String(job.status || 'running'),
     current_step: String(job.current_step || 'Thinking').slice(0, 140),
-    steel_session_id: String(job.steel_session_id || ''),
+    provider: resolvedProvider,
+    session_id: resolvedSessionId,
+    steel_session_id: resolvedSessionId,
     live_urls: job.live_urls || {},
     partial_markdown: String(job.partial_markdown || '').slice(0, 20000),
     final_markdown: String(job.final_markdown || '').slice(0, 30000),
@@ -128,12 +139,12 @@ export async function createOrUpdateDeskJob(job, { sql = null } = {}) {
     await client`
       INSERT INTO public.desk_jobs (
         job_id, thread_id, owner_user_id, status, current_step,
-        steel_session_id, live_urls, partial_markdown, final_markdown,
+        provider, session_id, steel_session_id, live_urls, partial_markdown, final_markdown,
         sources, follow_ups, thread_title, updated_at
       )
       VALUES (
         ${record.job_id}, ${record.thread_id}, ${record.owner_user_id}::uuid,
-        ${record.status}, ${record.current_step}, ${record.steel_session_id},
+        ${record.status}, ${record.current_step}, ${record.provider}, ${record.session_id}, ${record.steel_session_id},
         ${JSON.stringify(record.live_urls)}::jsonb,
         ${record.partial_markdown}, ${record.final_markdown},
         ${JSON.stringify(record.sources)}::jsonb,
@@ -143,6 +154,8 @@ export async function createOrUpdateDeskJob(job, { sql = null } = {}) {
       ON CONFLICT (job_id) DO UPDATE
       SET status = CASE WHEN public.desk_jobs.status = 'stopped' THEN 'stopped' ELSE EXCLUDED.status END,
           current_step = EXCLUDED.current_step,
+          provider = EXCLUDED.provider,
+          session_id = CASE WHEN EXCLUDED.session_id <> '' THEN EXCLUDED.session_id ELSE public.desk_jobs.session_id END,
           steel_session_id = CASE WHEN EXCLUDED.steel_session_id <> '' THEN EXCLUDED.steel_session_id ELSE public.desk_jobs.steel_session_id END,
           live_urls = CASE WHEN EXCLUDED.live_urls <> '{}'::jsonb THEN EXCLUDED.live_urls ELSE public.desk_jobs.live_urls END,
           partial_markdown = EXCLUDED.partial_markdown,
@@ -187,7 +200,9 @@ export async function getLatestDeskJobForThread(ownerUserId, threadId, { sql = n
     try {
       await ensureJobsTable(client);
       const [row] = await client`
-        SELECT job_id, thread_id, status, current_step, steel_session_id,
+        SELECT job_id, thread_id, status, current_step, provider,
+               COALESCE(NULLIF(session_id, ''), steel_session_id) AS session_id,
+               steel_session_id,
                live_urls, partial_markdown, final_markdown, sources, follow_ups,
                thread_title, updated_at
         FROM public.desk_jobs

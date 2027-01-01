@@ -416,7 +416,7 @@ fun ActionsHistoryDrawer(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = if (browserProfileConnected) "Connected" else "Not signed in",
+                    text = if (browserProfileConnected) "Saved" else "Not signed in",
                     style = MaterialTheme.typography.labelSmall,
                     color = p.mutedText,
                 )

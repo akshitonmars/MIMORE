@@ -13,6 +13,7 @@ import { verifyClientAuth } from './auth.js';
 import {
   clearUserBrowserProfile,
   getUserBrowserProfile,
+  loadDecryptedProfileData,
   touchUserBrowserProfileLastUsed,
   upsertUserBrowserProfile,
 } from './browserProfiles.js';
@@ -2724,6 +2725,7 @@ export async function handleDeskChatStream(req, res) {
   let clientDisconnected = false;
   let explicitlyStopped = false;
   let activeSessionId = '';
+  let activeSessionProvider = 'steel';
   let lastLiveUrls = {};
   let latestStepText = 'Thinking';
   let latestThreadTitle = sanitizeThreadTitle('', lastUserMsg);
@@ -2801,8 +2803,10 @@ export async function handleDeskChatStream(req, res) {
       checkExplicitStop().catch(() => {});
     } else if (eventName === 'live_session' && payload?.session_id) {
       activeSessionId = payload.session_id;
+      activeSessionProvider = payload.provider === 'e2b' ? 'e2b' : 'steel';
       lastLiveUrls = {
         session_id: payload.session_id,
+        provider: activeSessionProvider,
         view_only_url: payload.view_only_url || '',
         interactive_url: payload.interactive_url || '',
       };
@@ -2812,6 +2816,8 @@ export async function handleDeskChatStream(req, res) {
         owner_user_id: auth.user.id,
         status: 'running',
         current_step: latestStepText,
+        provider: activeSessionProvider,
+        session_id: activeSessionId,
         steel_session_id: activeSessionId,
         live_urls: lastLiveUrls,
         thread_title: latestThreadTitle,
@@ -2866,14 +2872,20 @@ export async function handleDeskChatStream(req, res) {
   // Emit job metadata immediately so Android can track or explicitly stop it
   writeSse('job', { job_id: jobId, thread_id: threadIdStr, status: 'running' });
 
-  // Universal Steel.dev profile lookup (no separate OAuth connectors; one isolated profile per owner_uid).
+  // Universal portable encrypted profile lookup (one isolated profile per owner_uid).
   let savedBrowserProfileId = '';
   let persistProfileForRun = false;
+  let hasPortableProfile = false;
   try {
     const profileRow = await getUserBrowserProfile(auth.user.id, { sql });
-    if (profileRow?.status === 'ready' && profileRow.steel_profile_id) {
-      savedBrowserProfileId = profileRow.steel_profile_id;
+    if (profileRow?.status === 'ready') {
+      savedBrowserProfileId = profileRow.steel_profile_id || '';
+      hasPortableProfile = Boolean(profileRow.has_snapshot || profileRow.steel_profile_id);
       persistProfileForRun = shouldPersistBrowserProfile(lastUserMsg);
+      // Warm-decrypt sanity check without crashing if key is missing/rotated.
+      if (profileRow.has_snapshot) {
+        await loadDecryptedProfileData(auth.user.id, { sql }).catch(() => null);
+      }
     }
   } catch (err) {
     console.warn('[deskEngine] browser profile lookup skipped:', String(err?.message || err).slice(0, 100));

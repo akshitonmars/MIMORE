@@ -760,8 +760,8 @@ class MainActivity : ComponentActivity() {
                             startUrl = "https://accounts.google.com",
                             isAddingSites = activeBrowserSignInMode,
                             onStartSession = { url -> viewModel.museApiClient.startBrowserProfileSession(url) },
-                            onSaveSession = { sid, pid -> viewModel.museApiClient.saveBrowserProfile(sid, pid) },
-                            onReleaseSession = viewModel::releaseBrowserProfileSession,
+                            onSaveSession = { sid -> viewModel.museApiClient.saveBrowserProfile(sid) },
+                            onCancelSession = viewModel::releaseBrowserProfileSession,
                             onSaved = { status ->
                                 viewModel.updateBrowserProfile(status)
                                 browserSignInMode = null

@@ -7,8 +7,12 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
+    "@e2b/desktop": "^2.5.1",
     "@neondatabase/serverless": "^1.2.2",
     "firebase-admin": "^13.0.0",
     "jose": "^6.3.1"
+  },
+  "overrides": {
+    "chalk": "4.1.2"
   }
 }

@@ -219,3 +219,106 @@ export async function handleCronMonitors(req, res) {
     return res.status(500).json({ ok: false, error: 'Cron run failed' });
   }
 }
+
+function verifyMonitorSecret(req) {
+  const expected = String(process.env.MONITOR_SECRET || '').trim();
+  if (!expected) return false;
+  const authHeader = String(req.headers?.authorization || '').trim();
+  const headerSecret = String(req.headers?.['x-monitor-secret'] || '').trim();
+  const provided = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : headerSecret;
+  return Boolean(provided && provided === expected);
+}
+
+/**
+ * Internal endpoint for Modal worker (`GET /internal/monitors/due`), secured strictly by `MONITOR_SECRET`.
+ */
+export async function handleInternalDueMonitors(req, res) {
+  if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
+  if (!verifyMonitorSecret(req)) {
+    return res.status(401).json({ ok: false, error: 'Unauthorized monitor worker request' });
+  }
+
+  try {
+    const sql = getNeonSql();
+    await ensureMonitorsTable(sql);
+    const active = await sql`
+      SELECT monitor_id, owner_user_id::text AS owner_uid, title, prompt, frequency, last_run_at, last_summary
+      FROM public.desk_monitors
+      WHERE is_active = true
+      ORDER BY COALESCE(last_run_at, '1970-01-01'::timestamptz) ASC
+      LIMIT 40
+    `;
+    const nowMs = Date.now();
+    const due = active.filter((mon) => {
+      const interval = FREQUENCY_INTERVAL_MS[mon.frequency] || FREQUENCY_INTERVAL_MS.daily;
+      const lastMs = mon.last_run_at ? Date.parse(mon.last_run_at) : 0;
+      return lastMs === 0 || (nowMs - lastMs) >= interval;
+    });
+    return res.status(200).json({ ok: true, monitors: due });
+  } catch (err) {
+    console.warn('[monitors] internal due error:', String(err?.message || err).slice(0, 120));
+    return res.status(500).json({ ok: false, error: 'Could not load due monitors' });
+  }
+}
+
+/**
+ * Internal endpoint for Modal worker (`POST /internal/monitors/report`), secured strictly by `MONITOR_SECRET`.
+ * Updates `desk_monitors.last_summary`, saves a Desk update thread row if changed, and sends FCM push.
+ */
+export async function handleInternalReportMonitor(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (!verifyMonitorSecret(req)) {
+    return res.status(401).json({ ok: false, error: 'Unauthorized monitor worker request' });
+  }
+
+  const body = req.body || {};
+  const monitorId = String(body.monitor_id || '').trim();
+  const summary = String(body.summary || '').trim().slice(0, 400);
+  const changed = Boolean(body.changed);
+  if (!monitorId) return res.status(400).json({ ok: false, error: 'monitor_id is required' });
+
+  try {
+    const sql = getNeonSql();
+    await ensureMonitorsTable(sql);
+    const [mon] = await sql`
+      SELECT monitor_id, owner_user_id::text AS owner_uid, title, last_summary
+      FROM public.desk_monitors
+      WHERE monitor_id = ${monitorId}
+      LIMIT 1
+    `;
+    if (!mon) return res.status(404).json({ ok: false, error: 'Monitor not found' });
+
+    const nextSummary = summary || String(mon.last_summary || '');
+    const meaningfullyChanged = changed || (
+      summary && summary.toLowerCase() !== String(mon.last_summary || '').trim().toLowerCase()
+    );
+
+    await sql`
+      UPDATE public.desk_monitors
+      SET last_run_at = now(), last_summary = ${nextSummary}
+      WHERE monitor_id = ${monitorId}
+    `;
+
+    let notified = false;
+    if (meaningfullyChanged && summary) {
+      notified = true;
+      await sendPushToUser(
+        mon.owner_uid,
+        {
+          title: `Monitor update: ${mon.title}`,
+          body: summary.slice(0, 140),
+          kind: 'monitor_alert',
+          data: { monitor_id: monitorId },
+        },
+        { sql },
+      );
+    }
+
+    return res.status(200).json({ ok: true, notified, changed: Boolean(meaningfullyChanged) });
+  } catch (err) {
+    console.warn('[monitors] internal report error:', String(err?.message || err).slice(0, 120));
+    return res.status(500).json({ ok: false, error: 'Could not report monitor result' });
+  }
+}

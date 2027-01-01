@@ -1,5 +1,6 @@
 import { verifyClientAuth } from '../_lib/auth.js';
 import {
+  handleCancelBrowserProfileSession,
   handleCreateBrowserProfileSession,
   handleDeleteBrowserProfile,
   handleGetBrowserProfile,
@@ -30,6 +31,8 @@ import {
   handleCreateMonitor,
   handleCronMonitors,
   handleDeleteMonitor,
+  handleInternalDueMonitors,
+  handleInternalReportMonitor,
   handleListMonitors,
   handleUpdateMonitor,
 } from '../_lib/monitors.js';
@@ -87,10 +90,19 @@ export default async function handler(req, res) {
   if (route === 'browser-profile-save' || url.startsWith('/browser-profile/save') || url.startsWith('/v1/browser-profile/save')) {
     return handleSaveBrowserProfile(req, res);
   }
+  if (route === 'browser-profile-cancel' || url.startsWith('/browser-profile/cancel') || url.startsWith('/v1/browser-profile/cancel')) {
+    return handleCancelBrowserProfileSession(req, res);
+  }
   if (route === 'browser-profile' || url.startsWith('/browser-profile') || url.startsWith('/v1/browser-profile')) {
     return req.method === 'DELETE'
       ? handleDeleteBrowserProfile(req, res)
       : handleGetBrowserProfile(req, res);
+  }
+  if (route === 'internal-monitors-due' || url.startsWith('/internal/monitors/due')) {
+    return handleInternalDueMonitors(req, res);
+  }
+  if (route === 'internal-monitors-report' || url.startsWith('/internal/monitors/report')) {
+    return handleInternalReportMonitor(req, res);
   }
   if (route === 'monitors') {
     return req.method === 'POST' ? handleCreateMonitor(req, res) : handleListMonitors(req, res);

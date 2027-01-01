@@ -32,8 +32,8 @@ data class BrowserProfileStatus(
 
 data class BrowserProfileSession(
     val sessionId: String,
-    val profileId: String,
-    val interactiveUrl: String,
+    val liveUrl: String,
+    val provider: String = "e2b",
 )
 
 @Serializable
@@ -195,25 +195,24 @@ class MuseApiClient @Inject constructor(
                     throw IllegalStateException(err)
                 }
                 val sessionId = obj?.get("session_id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val profileId = obj?.get("profile_id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val interactiveUrl = obj?.get("interactive_url")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                if (sessionId.isEmpty() || profileId.isEmpty() || !interactiveUrl.startsWith("http")) {
+                val liveUrl = obj?.get("live_url")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    .ifBlank { obj?.get("interactive_url")?.jsonPrimitive?.contentOrNull?.trim().orEmpty() }
+                val provider = obj?.get("provider")?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "e2b" }
+                if (sessionId.isEmpty() || !liveUrl.startsWith("http")) {
                     throw IllegalStateException("Incomplete browser session response")
                 }
-                BrowserProfileSession(sessionId, profileId, interactiveUrl)
+                BrowserProfileSession(sessionId, liveUrl, provider)
             }
         }
     }
 
     suspend fun saveBrowserProfile(
         sessionId: String,
-        profileId: String,
     ): Result<BrowserProfileStatus> = withContext(Dispatchers.IO) {
         val (baseUrl, authToken, clientToken) = resolveAuth()
             ?: return@withContext Result.failure(IllegalStateException("Not signed in"))
         val payload = buildJsonObject {
             put("session_id", sessionId.trim())
-            put("profile_id", profileId.trim())
         }
         runCatching {
             val req = authedBuilder("$baseUrl/browser-profile/save", authToken, clientToken)
@@ -228,10 +227,26 @@ class MuseApiClient @Inject constructor(
                 }
                 BrowserProfileStatus(
                     connected = obj?.get("connected")?.jsonPrimitive?.booleanOrNull ?: (obj?.get("status")?.jsonPrimitive?.contentOrNull == "ready"),
-                    status = obj?.get("status")?.jsonPrimitive?.contentOrNull?.lowercase() ?: "uploading",
+                    status = obj?.get("status")?.jsonPrimitive?.contentOrNull?.lowercase() ?: "ready",
                     accountHint = "Google & saved sites",
                     lastUsedAt = obj?.get("last_used_at")?.jsonPrimitive?.contentOrNull,
                 )
+            }
+        }
+    }
+
+    suspend fun cancelBrowserProfileSession(sessionId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val (baseUrl, authToken, clientToken) = resolveAuth()
+            ?: return@withContext Result.failure(IllegalStateException("Not signed in"))
+        val payload = buildJsonObject {
+            put("session_id", sessionId.trim())
+        }
+        runCatching {
+            val req = authedBuilder("$baseUrl/browser-profile/cancel", authToken, clientToken)
+                .post(payload.toString().toRequestBody(jsonType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             }
         }
     }
