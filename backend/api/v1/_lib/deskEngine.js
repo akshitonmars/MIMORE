@@ -1182,6 +1182,30 @@ export function shouldUseSavedE2BProfile(text, url = '') {
   return shouldPersistBrowserProfile(msg);
 }
 
+export function inferAuthenticatedSeedUrl(text) {
+  const msg = String(text || '').trim();
+  if (!msg) return '';
+  if (/\b(gmail|e-?mails?|inbox|unread|mail)\b/i.test(msg)) {
+    return 'https://mail.google.com/mail/u/0/#inbox';
+  }
+  if (/\b(google\s+calendar|calendar)\b/i.test(msg)) {
+    return 'https://calendar.google.com';
+  }
+  if (/\b(google\s+docs?|my\s+docs?)\b/i.test(msg)) {
+    return 'https://docs.google.com';
+  }
+  if (/\b(google\s+drive|my\s+drive)\b/i.test(msg)) {
+    return 'https://drive.google.com';
+  }
+  if (/\b(google\s+sheets?|my\s+sheets?)\b/i.test(msg)) {
+    return 'https://sheets.google.com';
+  }
+  if (/\b(github|pull\s+requests?|my\s+prs?|my\s+repos?|my\s+issues?)\b/i.test(msg)) {
+    return 'https://github.com';
+  }
+  return '';
+}
+
 const EXPLICIT_FULL_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/i;
 const EXPLICIT_BARE_DOMAIN_RE = /\b((?:[a-z0-9-]+\.)+(?:app|dev|com|org|net|io|ai|in|co\.in|me|co|xyz|info|tech|site|online|gov|edu|uk|us|ca|au|de|fr|jp|sg|store|shop|cloud|pages\.dev|vercel\.app|netlify\.app)(?:\/[^\s<>"'`)\]]*)?)\b/i;
 
@@ -1664,6 +1688,7 @@ export async function runDeskChatStreamLoop({
   ownerUserId = '',
   browserProfileId = '',
   persistBrowserProfile = false,
+  signedInE2BActive = false,
   onBrowserProfileUsed = null,
   onBrowserProfileExpired = null,
   requestWebActionApproval = null,
@@ -2230,8 +2255,9 @@ export async function runDeskChatStreamLoop({
   // Direct URL fast-path + clean login handoff (BEFORE LLM planning — never triggers blunt refusals!).
   const effectiveSeedUrl = (seedUrl && isSafePublicHttpUrl(seedUrl))
     ? seedUrl
-    : extractExplicitUrlFromMessage(lastUserMsg);
+    : (extractExplicitUrlFromMessage(lastUserMsg) || (signedInE2BActive ? inferAuthenticatedSeedUrl(lastUserMsg) : ''));
   const wantsLogin = isLoginOrCredentialRequest(lastUserMsg);
+  let directAuthenticatedPageRead = false;
 
   if (effectiveSeedUrl) {
     if (shouldGenerateTitle) {
@@ -2257,6 +2283,10 @@ export async function runDeskChatStreamLoop({
       return;
     }
 
+    if (seeded.ok && readPages.length > 0 && signedInE2BActive) {
+      directAuthenticatedPageRead = true;
+    }
+
     if (seeded.ok && Array.isArray(seeded.page?.links)) {
       for (const l of seeded.page.links.slice(0, 12)) {
         if (l?.url) candidatePool.push({ url: l.url, title: l.title, snippet: '' });
@@ -2275,11 +2305,51 @@ export async function runDeskChatStreamLoop({
     return;
   }
 
+  // Direct answer from the user's already signed-in E2B browser tab (never let Router LLM refuse Gmail/Docs/etc.!).
+  if (directAuthenticatedPageRead && readPages.length > 0 && safeImages.length === 0) {
+    const page = readPages[0];
+    emitStep(`Reading ${extractDomain(page.url)}`, page.url);
+    const authUserPrompt = [
+      `USER_REQUEST: ${lastUserMsg}`,
+      `AUTHENTICATED_TAB_URL: ${page.url}`,
+      `AUTHENTICATED_TAB_TITLE: ${page.title}`,
+      'NOTE: The user already connected and signed in to their own private browser session. The text below was read directly from their authenticated tab. Answer their request accurately and concisely using ONLY what is visible in the page text below. Do NOT refuse or say you cannot access their account.',
+      '',
+      'PAGE_CONTENT:',
+      String(page.markdown || '').slice(0, 14000),
+    ].join('\n');
+    try {
+      const synthRes = await callSynthesis({
+        systemPrompt: DESK_SYNTHESIS_SYSTEM_PROMPT,
+        userPrompt: authUserPrompt,
+        maxTokens: 1600,
+        temperature: 0.2,
+        signal,
+      });
+      const reply = stripTrailingSourcesSection(String(synthRes?.text || '').trim());
+      if (checkAborted()) return;
+      if (reply) {
+        const charged = !checkAborted() && Boolean(await onChargeQuota(Math.max(1, stepsSummary.length)));
+        emit('done', {
+          reply_markdown: reply,
+          sources: [{ title: page.title || extractDomain(page.url), url: page.url }],
+          steps_summary: stepsSummary,
+          error: false,
+          quota_charged: charged,
+          ...buildDoneMeta(1, []),
+        });
+        return;
+      }
+    } catch (err) {
+      console.warn('[deskEngine] authenticated page synthesis failed:', err?.message || err);
+    }
+  }
+
   // Dedicated multimodal vision inspection FIRST when images are attached.
   // Never blindly search unrelated text like "see this" if vision fails or if the prompt is purely visual.
   let visionContext = null;
   let plan = null;
-  const hasSavedProfileConfigured = Boolean(browserProfileId);
+  const hasSavedProfileConfigured = Boolean(browserProfileId || signedInE2BActive);
   const profilePlannerNote = (activeProfileIdLoaded || hasSavedProfileConfigured)
     ? `\n\n${PERSISTENT_PROFILE_ACTIVE_NOTE}\n${IRREVERSIBLE_ACTION_GUARDRAIL_NOTE}`
     : `\n\n${IRREVERSIBLE_ACTION_GUARDRAIL_NOTE}`;
@@ -3036,6 +3106,7 @@ export async function handleDeskChatStream(req, res) {
       ownerUserId: auth.user.id,
       browserProfileId: useE2BProfileForRun ? '' : savedBrowserProfileId,
       persistBrowserProfile: persistProfileForRun,
+      signedInE2BActive: useE2BProfileForRun,
       ...(useE2BProfileForRun
         ? {
             createLiveSession: async () => {
@@ -3045,7 +3116,7 @@ export async function handleDeskChatStream(req, res) {
                   const decrypted = await loadDecryptedProfileData(auth.user.id, { sql }).catch(() => null);
                   return decrypted?.archiveBuffer || null;
                 },
-                startUrl: effectiveIntentUrl || 'about:blank',
+                startUrl: effectiveIntentUrl || inferAuthenticatedSeedUrl(lastUserMsg) || 'about:blank',
                 onNewSandboxId: async (newSid) => {
                   pausedUserVmId = newSid;
                   await upsertUserVm(auth.user.id, { sandboxId: newSid, status: 'running' }, { sql });

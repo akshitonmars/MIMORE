@@ -267,7 +267,20 @@ def main():
             url = payload.get('url', 'about:blank')
             ws.call('Page.enable')
             ws.call('Page.navigate', {'url': url})
-            time.sleep(2.2)
+            is_spa = any(h in url for h in ('mail.google.com', 'docs.google.com', 'drive.google.com', 'calendar.google.com', 'sheets.google.com'))
+            if is_spa:
+                deadline = time.time() + 7.5
+                time.sleep(2.0)
+                while time.time() < deadline:
+                    try:
+                        probe = ws.call('Runtime.evaluate', {'expression': 'document.body ? (document.body.innerText || "").length : 0', 'returnByValue': True})
+                        if int(probe.get('result', {}).get('value') or 0) > 250:
+                            break
+                    except Exception:
+                        pass
+                    time.sleep(0.5)
+            else:
+                time.sleep(2.2)
             print(json.dumps({'ok': True, 'url': url}))
         elif action == 'snapshot':
             res = ws.call('Runtime.evaluate', {'expression': EXTRACT_JS, 'returnByValue': True})

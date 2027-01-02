@@ -24,6 +24,7 @@ import {
 } from '../api/v1/_lib/browserProvider.js';
 import {
   classifyIrreversibleWebAction,
+  inferAuthenticatedSeedUrl,
   IRREVERSIBLE_ACTION_GUARDRAIL_NOTE,
   PERSISTENT_PROFILE_ACTIVE_NOTE,
   shouldPersistBrowserProfile,
@@ -456,6 +457,10 @@ test('shouldUseSavedE2BProfile routes authenticated domains and account tasks to
   assert.equal(shouldUseSavedE2BProfile('Open repo', 'https://github.com/akshitonmars/MIMORE'), true);
   assert.equal(shouldUseSavedE2BProfile('Read my latest unread Gmail emails'), true);
   assert.equal(shouldUseSavedE2BProfile('Check my GitHub pull requests'), true);
+  assert.equal(inferAuthenticatedSeedUrl('Read my latest unread Gmail emails'), 'https://mail.google.com/mail/u/0/#inbox');
+  assert.equal(inferAuthenticatedSeedUrl('What is on my Google Calendar today?'), 'https://calendar.google.com');
+  assert.equal(inferAuthenticatedSeedUrl('Check my GitHub pull requests'), 'https://github.com');
+  assert.equal(inferAuthenticatedSeedUrl('Best phones under 20k'), '');
 });
 
 test('createE2BDeskSession resumes paused VM with --password-store=basic, CDP 9222, lock cleanup, and pauses without killing', async () => {
