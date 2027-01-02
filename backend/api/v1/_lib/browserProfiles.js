@@ -486,7 +486,11 @@ export async function handleSaveBrowserProfile(
 
   const saved = await saveArchiveFn(sessionId, { env });
   if (!saved?.ok || !saved.archiveBuffer) {
-    return res.status(502).json({ ok: false, error: saved?.error || 'Could not save browser login.' });
+    return res.status(saved?.status || 502).json({
+      ok: false,
+      ...(saved?.code ? { code: saved.code } : {}),
+      error: saved?.error || 'Could not save browser login.',
+    });
   }
 
   const MAX_ARCHIVE_ENC_BYTES = 18_000_000;

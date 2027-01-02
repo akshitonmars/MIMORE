@@ -580,30 +580,25 @@ export async function saveE2BProfileArchive(
   let api = null;
   let paused = false;
   let storageState = null;
+  let hasGoogleAuth = false;
+  let returningNotSignedIn = false;
   try {
     api = await loadE2BSandbox(sandboxApi);
     desktop = await api.connect(id, { apiKey });
     if (typeof desktop.setTimeout === 'function') {
       await desktop.setTimeout(E2B_SAVE_TIMEOUT_MS).catch(() => {});
     }
-    await desktop.commands.run('pkill -TERM chrome || true');
+    // Gracefully stop Chrome and wait up to 5s for all processes to exit so SQLite flushes Cookies completely.
+    await desktop.commands.run(
+      'pkill -TERM chrome || true; for i in $(seq 1 15); do pgrep -x chrome >/dev/null || break; sleep 0.3; done',
+    );
     if (waitFlushMs > 0) {
-      await new Promise((r) => setTimeout(r, waitFlushMs));
+      await new Promise((r) => setTimeout(r, Math.min(800, waitFlushMs)));
     }
     await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
-    await desktop.commands.run(
-      `rm -f ${CHROME_ARCHIVE_PATH} && tar ${SLIM_TAR_EXCLUDES} -czf ${CHROME_ARCHIVE_PATH} -C ${CHROME_PROFILE_DIR} .`,
-    );
 
-    const bytes = await desktop.files.read(CHROME_ARCHIVE_PATH, { format: 'bytes' });
-    const archiveBuffer = Buffer.from(bytes || []);
-    await desktop.commands.run(`rm -f ${CHROME_ARCHIVE_PATH}`).catch(() => {});
-    if (archiveBuffer.length === 0) {
-      return { ok: false, status: 502, error: 'Captured browser profile archive was empty.' };
-    }
-    console.log(`[browserProvider] e2b=${id} archive_bytes=${archiveBuffer.length}`);
-
-    // Optional Playwright storageState export AFTER clean sign-in finishes (for Steel fallback).
+    let cookieCount = 0;
+    // Optional Playwright storageState export + Google auth cookie verification AFTER clean sign-in finishes.
     if (extractStorageState) {
       try {
         await writeCdpHelperFile(desktop);
@@ -617,59 +612,104 @@ export async function saveE2BProfileArchive(
         if (cdpProc && typeof cdpProc.disconnect === 'function') {
           cdpProc.disconnect().catch(() => {});
         }
-        const ready = await waitForCdpReady(desktop, { timeoutMs: 5000 });
+        const ready = await waitForCdpReady(desktop, { timeoutMs: 6000 });
         if (ready) {
           const out = await runE2BCdpAction(desktop, { action: 'cookies' });
           if (out?.ok && Array.isArray(out?.storageState?.cookies)) {
             storageState = out.storageState;
+            cookieCount = storageState.cookies.length;
             const cNames = new Set(storageState.cookies.map((c) => c?.name).filter(Boolean));
-            const hasGoogleAuth = ['SID', '__Secure-1PSID', 'SAPISID', 'SSID'].some((n) => cNames.has(n));
+            hasGoogleAuth = ['SID', '__Secure-1PSID', 'SAPISID', 'SSID'].some((n) => cNames.has(n));
             console.log(
-              `[DeskBrowser] save_cookie_check count=${storageState.cookies.length} hasGoogleAuth=${hasGoogleAuth} hasSID=${cNames.has('SID')} has1PSID=${cNames.has('__Secure-1PSID')}`,
+              `[DeskBrowser] save_cookie_check count=${cookieCount} hasGoogleAuth=${hasGoogleAuth} hasSID=${cNames.has('SID')} has1PSID=${cNames.has('__Secure-1PSID')}`,
             );
           }
         }
       } catch (err) {
         console.warn('[browserProvider] storageState export skipped:', String(err?.message || err).slice(0, 100));
       } finally {
-        await desktop.commands.run('pkill -TERM chrome || true').catch(() => {});
-        if (waitFlushMs > 0) {
-          await new Promise((r) => setTimeout(r, Math.min(1000, waitFlushMs)));
-        }
+        await desktop.commands.run(
+          'pkill -TERM chrome || true; for i in $(seq 1 12); do pgrep -x chrome >/dev/null || break; sleep 0.3; done',
+        ).catch(() => {});
         await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
       }
     }
 
-    return { ok: true, archiveBuffer, storageState, sandboxId: id, get paused() { return paused; } };
+    // If cookies were verified via CDP and Google auth cookies are missing, do NOT overwrite saved profile or close the VM.
+    // Re-open clean Chrome on accounts.google.com so the user can finish signing in right away.
+    if (extractStorageState && storageState !== null && !hasGoogleAuth) {
+      returningNotSignedIn = true;
+      await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
+      const relaunch = await desktop.commands.run(
+        `DISPLAY=:0 nohup google-chrome ${CHROME_COMMON_FLAGS} ` +
+          `--window-size=540,960 --window-position=0,0 ${shellEscapeSingle(DEFAULT_START_URL)} >/dev/null 2>&1 &`,
+        { background: true, timeoutMs: 0 },
+      ).catch(() => null);
+      if (relaunch && typeof relaunch.disconnect === 'function') {
+        relaunch.disconnect().catch(() => {});
+      }
+      return {
+        ok: false,
+        status: 409,
+        code: 'NOT_SIGNED_IN',
+        cookieCount,
+        hasGoogleAuth: false,
+        error: "Google sign-in isn't finished yet. Complete sign-in (and 2FA) until you see your Google Account, then tap Save again.",
+      };
+    }
+
+    await desktop.commands.run(
+      `rm -f ${CHROME_ARCHIVE_PATH} && tar ${SLIM_TAR_EXCLUDES} -czf ${CHROME_ARCHIVE_PATH} -C ${CHROME_PROFILE_DIR} .`,
+    );
+
+    const bytes = await desktop.files.read(CHROME_ARCHIVE_PATH, { format: 'bytes' });
+    const archiveBuffer = Buffer.from(bytes || []);
+    await desktop.commands.run(`rm -f ${CHROME_ARCHIVE_PATH}`).catch(() => {});
+    if (archiveBuffer.length === 0) {
+      return { ok: false, status: 502, error: 'Captured browser profile archive was empty.' };
+    }
+    console.log(`[browserProvider] e2b=${id} archive_bytes=${archiveBuffer.length}`);
+
+    return {
+      ok: true,
+      archiveBuffer,
+      storageState,
+      cookieCount,
+      hasGoogleAuth,
+      sandboxId: id,
+      get paused() { return paused; },
+    };
   } catch (err) {
     console.warn('[browserProvider] E2B save archive failed:', String(err?.message || err).slice(0, 140));
     return { ok: false, status: 502, error: 'Could not save browser login snapshot.' };
   } finally {
-    activeE2BDeskHandles.delete(id);
-    if (desktop) {
-      if (typeof desktop.pause === 'function') {
-        try {
-          await desktop.pause();
-          paused = true;
-        } catch {
+    if (!returningNotSignedIn) {
+      activeE2BDeskHandles.delete(id);
+      if (desktop) {
+        if (typeof desktop.pause === 'function') {
+          try {
+            await desktop.pause();
+            paused = true;
+          } catch {
+            await desktop.kill().catch(() => {});
+            paused = false;
+          }
+        } else {
           await desktop.kill().catch(() => {});
           paused = false;
         }
-      } else {
-        await desktop.kill().catch(() => {});
+      } else if (api && typeof api.pause === 'function') {
+        try {
+          await api.pause(id, { apiKey });
+          paused = true;
+        } catch {
+          await api.kill?.(id, { apiKey }).catch(() => {});
+          paused = false;
+        }
+      } else if (api && typeof api.kill === 'function') {
+        await api.kill(id, { apiKey }).catch(() => {});
         paused = false;
       }
-    } else if (api && typeof api.pause === 'function') {
-      try {
-        await api.pause(id, { apiKey });
-        paused = true;
-      } catch {
-        await api.kill?.(id, { apiKey }).catch(() => {});
-        paused = false;
-      }
-    } else if (api && typeof api.kill === 'function') {
-      await api.kill(id, { apiKey }).catch(() => {});
-      paused = false;
     }
   }
 }

@@ -2317,6 +2317,24 @@ export async function runDeskChatStreamLoop({
   // Direct answer from the user's already signed-in E2B browser tab (never let Router LLM refuse Gmail/Docs/etc.!).
   if (directAuthenticatedPageRead && readPages.length > 0 && safeImages.length === 0) {
     const page = readPages[0];
+    const pageHost = extractDomain(page.url).toLowerCase();
+    const looksLoggedOutGoogle =
+      /(?:^|\.)(?:workspace\.google\.com|accounts\.google\.com)$/i.test(pageHost) ||
+      /\/intl\/.*\/gmail/i.test(String(page.url || ''));
+    if (looksLoggedOutGoogle) {
+      const msg = 'Your saved browser session isn’t signed in to Google yet. Open Profile → Browser Sign-In, finish signing in until you see your Google Account, and tap Done · Save login.';
+      emit('handoff', { reason: msg, url: 'https://accounts.google.com' });
+      emit('done', {
+        reply_markdown: msg,
+        sources: [],
+        steps_summary: stepsSummary,
+        handoff: { reason: msg, url: 'https://accounts.google.com' },
+        error: false,
+        quota_charged: false,
+        ...buildDoneMeta(0, []),
+      });
+      return;
+    }
     emitStep(`Reading ${extractDomain(page.url)}`, page.url);
     const authUserPrompt = [
       `USER_REQUEST: ${lastUserMsg}`,
