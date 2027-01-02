@@ -5,8 +5,17 @@
  *   and optional fallback when `BROWSER_PROVIDER=e2b` or Steel returns quota/credit errors.
  */
 
-import { isSafePublicHttpUrl } from './cloudflareBrowser.js';
-import { createSteelLiveSession, releaseSteelSession, sendSteelCommands } from './steelBrowser.js';
+import {
+  detectBlockedOrLoginPage,
+  filterRelevantLinks,
+  isSafePublicHttpUrl,
+  truncateMarkdown,
+} from './cloudflareBrowser.js';
+import {
+  createSteelLiveSession,
+  releaseSteelSession,
+  sendSteelCommands,
+} from './steelBrowser.js';
 
 let cachedSandboxApi = null;
 async function loadE2BSandbox(sandboxApiOverride = null) {
@@ -22,6 +31,319 @@ const E2B_DEFAULT_TIMEOUT_MS = 900_000;
 const E2B_SAVE_TIMEOUT_MS = 300_000;
 const CHROME_PROFILE_DIR = '/home/user/mimore_profile';
 const CHROME_ARCHIVE_PATH = '/tmp/profile.tar.gz';
+const CHROME_CDP_PORT = 9222;
+const CHROME_CDP_HELPER_PATH = '/tmp/mimore_cdp.py';
+const CLEAN_CHROME_LOCKS_CMD =
+  `rm -f ${CHROME_PROFILE_DIR}/SingletonLock ${CHROME_PROFILE_DIR}/SingletonSocket ${CHROME_PROFILE_DIR}/SingletonCookie`;
+const CHROME_COMMON_FLAGS =
+  `--user-data-dir=${CHROME_PROFILE_DIR} --password-store=basic ` +
+  `--no-first-run --no-default-browser-check --disable-gpu --disable-dev-shm-usage`;
+
+// In-memory cache of live E2B Desk sandbox handles for low-latency commands on the warm worker.
+const activeE2BDeskHandles = new Map();
+
+/**
+ * Zero-dependency Python 3 CDP client written inside the E2B sandbox.
+ * Talks exclusively to http://127.0.0.1:9222 (never exposes port 9222 publicly).
+ * Supports: navigate, eval, snapshot, screenshot, cookies, click, scroll, type, press.
+ */
+const MIMORE_CDP_PY = `
+import base64, hashlib, json, os, socket, struct, sys, time, urllib.request
+
+CDP_HOST = '127.0.0.1'
+CDP_PORT = ${CHROME_CDP_PORT}
+
+def http_json(path, timeout=4.0):
+    req = urllib.request.Request(f'http://{CDP_HOST}:{CDP_PORT}{path}')
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode('utf-8'))
+
+def pick_target():
+    targets = http_json('/json/list')
+    for t in targets:
+        if t.get('type') == 'page' and t.get('webSocketDebuggerUrl'):
+            return t
+    ver = http_json('/json/version')
+    return {'webSocketDebuggerUrl': ver['webSocketDebuggerUrl']}
+
+class SimpleWS:
+    def __init__(self, ws_url, timeout=15.0):
+        without_scheme = ws_url.split('://', 1)[1]
+        host_port, path = without_scheme.split('/', 1)
+        path = '/' + path
+        if ':' in host_port:
+            host, port = host_port.split(':', 1)
+            port = int(port)
+        else:
+            host, port = host_port, 80
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        key = base64.b64encode(os.urandom(16)).decode('ascii')
+        req = (
+            f'GET {path} HTTP/1.1\\r\\n'
+            f'Host: {host}:{port}\\r\\n'
+            f'Upgrade: websocket\\r\\n'
+            f'Connection: Upgrade\\r\\n'
+            f'Sec-WebSocket-Key: {key}\\r\\n'
+            f'Sec-WebSocket-Version: 13\\r\\n\\r\\n'
+        )
+        self.sock.sendall(req.encode('ascii'))
+        buf = b''
+        while b'\\r\\n\\r\\n' not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise RuntimeError('WS handshake failed')
+            buf += chunk
+        self.extra = buf.split(b'\\r\\n\\r\\n', 1)[1]
+        self.seq = 0
+
+    def _recv_exact(self, n):
+        out = bytearray()
+        if self.extra:
+            take = min(n, len(self.extra))
+            out.extend(self.extra[:take])
+            self.extra = self.extra[take:]
+        while len(out) < n:
+            chunk = self.sock.recv(n - len(out))
+            if not chunk:
+                raise RuntimeError('WS closed')
+            out.extend(chunk)
+        return bytes(out)
+
+    def send_text(self, text):
+        payload = text.encode('utf-8')
+        header = bytearray([0x81])
+        length = len(payload)
+        mask = os.urandom(4)
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack('!H', length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack('!Q', length))
+        header.extend(mask)
+        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+        self.sock.sendall(bytes(header) + masked)
+
+    def recv_text(self):
+        while True:
+            b0, b1 = self._recv_exact(2)
+            opcode = b0 & 0x0F
+            length = b1 & 0x7F
+            if length == 126:
+                length = struct.unpack('!H', self._recv_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack('!Q', self._recv_exact(8))[0]
+            masked = bool(b1 & 0x80)
+            mask = self._recv_exact(4) if masked else None
+            data = self._recv_exact(length)
+            if mask:
+                data = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+            if opcode == 9:
+                # pong
+                hdr = bytearray([0x8A, 0x80])
+                m = os.urandom(4)
+                hdr.extend(m)
+                self.sock.sendall(bytes(hdr))
+                continue
+            if opcode == 8:
+                raise RuntimeError('WS closed by peer')
+            if opcode == 1:
+                return data.decode('utf-8', errors='replace')
+
+    def call(self, method, params=None):
+        self.seq += 1
+        cid = self.seq
+        msg = {'id': cid, 'method': method}
+        if params:
+            msg['params'] = params
+        self.send_text(json.dumps(msg))
+        while True:
+            raw = self.recv_text()
+            obj = json.loads(raw)
+            if obj.get('id') == cid:
+                if 'error' in obj:
+                    raise RuntimeError(str(obj['error']))
+                return obj.get('result', {})
+
+    def close(self):
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+EXTRACT_JS = r"""(() => {
+  const url = location.href || '';
+  const title = document.title || '';
+  const body = document.body;
+  const text = body ? (body.innerText || body.textContent || '').replace(/\\n{3,}/g, '\\n\\n').trim() : '';
+  const links = [];
+  const seen = new Set();
+  for (const a of document.querySelectorAll('a[href]')) {
+    const href = a.href || '';
+    if (!href.startsWith('http') || seen.has(href)) continue;
+    seen.add(href);
+    const label = (a.innerText || a.getAttribute('aria-label') || '').trim().slice(0, 120);
+    links.push({ url: href, text: label });
+    if (links.length >= 40) break;
+  }
+  const maxScroll = Math.max(0, (document.documentElement.scrollHeight || 0) - window.innerHeight);
+  return { url, title, text: text.slice(0, 18000), links, maxScroll };
+})()"""
+
+def main():
+    payload = json.loads(sys.stdin.read() or '{}')
+    action = payload.get('action', '')
+    if action == 'cookies':
+        ver = http_json('/json/version')
+        ws = SimpleWS(ver['webSocketDebuggerUrl'], timeout=10.0)
+        try:
+            res = ws.call('Storage.getCookies')
+            cookies = []
+            for c in res.get('cookies', []):
+                same_site = c.get('sameSite')
+                if same_site not in ('Strict', 'Lax', 'None'):
+                    same_site = 'Lax'
+                cookies.append({
+                    'name': c.get('name', ''),
+                    'value': c.get('value', ''),
+                    'domain': c.get('domain', ''),
+                    'path': c.get('path', '/'),
+                    'expires': float(c.get('expires', -1)),
+                    'httpOnly': bool(c.get('httpOnly', False)),
+                    'secure': bool(c.get('secure', False)),
+                    'sameSite': same_site,
+                })
+            print(json.dumps({'ok': True, 'storageState': {'cookies': cookies, 'origins': []}}))
+        finally:
+            ws.close()
+        return
+
+    target = pick_target()
+    ws = SimpleWS(target['webSocketDebuggerUrl'], timeout=20.0)
+    try:
+        if action == 'navigate':
+            url = payload.get('url', 'about:blank')
+            ws.call('Page.enable')
+            ws.call('Page.navigate', {'url': url})
+            time.sleep(2.2)
+            print(json.dumps({'ok': True, 'url': url}))
+        elif action == 'snapshot':
+            res = ws.call('Runtime.evaluate', {'expression': EXTRACT_JS, 'returnByValue': True})
+            val = res.get('result', {}).get('value') or {}
+            print(json.dumps({'ok': True, 'result': val}))
+        elif action == 'screenshot':
+            res = ws.call('Page.captureScreenshot', {'format': 'png'})
+            print(json.dumps({'ok': True, 'data': res.get('data', '')}))
+        elif action == 'evaluate':
+            expr = payload.get('script', 'null')
+            res = ws.call('Runtime.evaluate', {'expression': expr, 'returnByValue': True, 'awaitPromise': True})
+            print(json.dumps({'ok': True, 'result': res.get('result', {}).get('value')}))
+        elif action == 'scroll':
+            dy = int(payload.get('amount', 500))
+            ws.call('Runtime.evaluate', {'expression': f'window.scrollBy(0, {dy}); true;'})
+            time.sleep(0.4)
+            print(json.dumps({'ok': True}))
+        elif action == 'click':
+            x = float(payload.get('x', 0))
+            y = float(payload.get('y', 0))
+            ws.call('Input.dispatchMouseEvent', {'type': 'mousePressed', 'x': x, 'y': y, 'button': 'left', 'clickCount': 1})
+            ws.call('Input.dispatchMouseEvent', {'type': 'mouseReleased', 'x': x, 'y': y, 'button': 'left', 'clickCount': 1})
+            time.sleep(0.5)
+            print(json.dumps({'ok': True}))
+        elif action == 'type':
+            text = str(payload.get('text', ''))
+            if text:
+                ws.call('Input.insertText', {'text': text})
+            print(json.dumps({'ok': True}))
+        elif action == 'press':
+            key = str(payload.get('key', 'Enter'))
+            if key.lower() == 'return':
+                key = 'Enter'
+            ws.call('Input.dispatchKeyEvent', {'type': 'keyDown', 'key': key})
+            ws.call('Input.dispatchKeyEvent', {'type': 'keyUp', 'key': key})
+            print(json.dumps({'ok': True}))
+        else:
+            print(json.dumps({'ok': False, 'error': 'unknown_action'}))
+    finally:
+        ws.close()
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as e:
+        print(json.dumps({'ok': False, 'error': str(e)[:180]}))
+        sys.exit(1)
+`.trim();
+
+function extractDomainSafe(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+async function runE2BCdpAction(desktop, payload) {
+  const b64 = Buffer.from(JSON.stringify(payload || {})).toString('base64');
+  const res = await desktop.commands.run(
+    `printf %s ${shellEscapeSingle(b64)} | base64 -d | python3 ${CHROME_CDP_HELPER_PATH}`,
+  );
+  const raw = String(res?.stdout || '').trim();
+  const lines = raw.split('\n').filter(Boolean);
+  const last = lines[lines.length - 1] || '{}';
+  try {
+    return JSON.parse(last);
+  } catch {
+    return { ok: false, error: 'Invalid CDP helper response' };
+  }
+}
+
+async function waitForCdpReady(desktop, { timeoutMs = 10_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const check = await desktop.commands.run(
+        `curl -fsS --max-time 2 http://127.0.0.1:${CHROME_CDP_PORT}/json/version >/dev/null && echo READY || true`,
+      );
+      if (String(check?.stdout || '').includes('READY')) return true;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return false;
+}
+
+async function createE2BSandboxWithFallback(api, { apiKey, resolution, timeoutMs }) {
+  try {
+    return await api.create({
+      apiKey,
+      resolution,
+      timeoutMs,
+      lifecycle: { onTimeout: 'pause' },
+      network: { allowPublicTraffic: true },
+    });
+  } catch (createErr) {
+    const msg = String(createErr?.message || createErr);
+    if (/lifecycle|onTimeout|pause/i.test(msg)) {
+      console.warn('[browserProvider] lifecycle.onTimeout unsupported; falling back to timeoutMs + setTimeout');
+      const sbx = await api.create({
+        apiKey,
+        resolution,
+        timeoutMs,
+        network: { allowPublicTraffic: true },
+      });
+      if (typeof sbx.setTimeout === 'function') {
+        await sbx.setTimeout(timeoutMs).catch(() => {});
+      }
+      return sbx;
+    }
+    throw createErr;
+  }
+}
 
 export function resolveBrowserProvider(env = process.env, preferred = '') {
   const explicit = String(preferred || env.BROWSER_PROVIDER || '').trim().toLowerCase();
@@ -57,31 +379,11 @@ export async function createE2BCleanChromeSession({
 
   try {
     const api = await loadE2BSandbox(sandboxApi);
-    try {
-      desktop = await api.create({
-        apiKey,
-        resolution: [540, 960],
-        timeoutMs,
-        lifecycle: { onTimeout: 'pause' },
-        network: { allowPublicTraffic: true },
-      });
-    } catch (createErr) {
-      const msg = String(createErr?.message || createErr);
-      if (/lifecycle|onTimeout|pause/i.test(msg)) {
-        console.warn('[browserProvider] lifecycle.onTimeout unsupported; falling back to timeoutMs + setTimeout');
-        desktop = await api.create({
-          apiKey,
-          resolution: [540, 960],
-          timeoutMs,
-          network: { allowPublicTraffic: true },
-        });
-        if (typeof desktop.setTimeout === 'function') {
-          await desktop.setTimeout(timeoutMs).catch(() => {});
-        }
-      } else {
-        throw createErr;
-      }
-    }
+    desktop = await createE2BSandboxWithFallback(api, {
+      apiKey,
+      resolution: [540, 960],
+      timeoutMs,
+    });
 
     if (archiveBuffer && archiveBuffer.length > 0) {
       await desktop.commands.run(`mkdir -p ${CHROME_PROFILE_DIR}`);
@@ -97,12 +399,15 @@ export async function createE2BCleanChromeSession({
       await desktop.commands.run(`mkdir -p ${CHROME_PROFILE_DIR}`);
     }
 
+    // Always clean stale Chrome lock files before launching.
+    await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
+
     // Launch clean headed Chrome strictly non-blocking (NEVER await the Chrome process).
-    // google-chrome is pre-installed on E2B Desktop; zero CDP/automation flags so Google Sign-In succeeds.
+    // --password-store=basic ensures cookies decrypt reliably even if restored on a fresh VM.
+    // Zero CDP/automation flags so Google Sign-In succeeds without v3/signin/rejected.
     const urlArg = shellEscapeSingle(safeUrl);
     const chromeHandle = await desktop.commands.run(
-      `DISPLAY=:0 nohup google-chrome --user-data-dir=${CHROME_PROFILE_DIR} ` +
-        `--no-first-run --no-default-browser-check --disable-gpu --disable-dev-shm-usage ` +
+      `DISPLAY=:0 nohup google-chrome ${CHROME_COMMON_FLAGS} ` +
         `--window-size=540,960 --window-position=0,0 ${urlArg} >/dev/null 2>&1 &`,
       { background: true, timeoutMs: 0 },
     );
@@ -193,7 +498,7 @@ export async function keepAliveE2BSandbox(
  */
 export async function saveE2BProfileArchive(
   sessionId,
-  { env = process.env, sandboxApi = null, waitFlushMs = 2000 } = {},
+  { env = process.env, sandboxApi = null, waitFlushMs = 2000, extractStorageState = true } = {},
 ) {
   const apiKey = String(env.E2B_API_KEY || '').trim();
   if (!apiKey) return { ok: false, status: 503, error: 'E2B_API_KEY is not configured.' };
@@ -202,6 +507,8 @@ export async function saveE2BProfileArchive(
 
   let desktop = null;
   let api = null;
+  let paused = false;
+  let storageState = null;
   try {
     api = await loadE2BSandbox(sandboxApi);
     desktop = await api.connect(id, { apiKey });
@@ -212,6 +519,7 @@ export async function saveE2BProfileArchive(
     if (waitFlushMs > 0) {
       await new Promise((r) => setTimeout(r, waitFlushMs));
     }
+    await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
     await desktop.commands.run(
       `tar --exclude='*/Cache/*' --exclude='*/Code Cache/*' --exclude='*/GPUCache/*' ` +
         `--exclude='*/GrShaderCache/*' --exclude='*/ShaderCache/*' --exclude='*/Service Worker/CacheStorage/*' ` +
@@ -224,23 +532,384 @@ export async function saveE2BProfileArchive(
     if (archiveBuffer.length === 0) {
       return { ok: false, status: 502, error: 'Captured browser profile archive was empty.' };
     }
-    return { ok: true, archiveBuffer };
+
+    // Optional Playwright storageState export AFTER clean sign-in finishes (for Steel fallback).
+    if (extractStorageState && desktop.files?.write) {
+      try {
+        await desktop.files.write(CHROME_CDP_HELPER_PATH, MIMORE_CDP_PY);
+        await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
+        const cdpProc = await desktop.commands.run(
+          `DISPLAY=:0 nohup google-chrome ${CHROME_COMMON_FLAGS} --headless=new ` +
+            `--remote-debugging-port=${CHROME_CDP_PORT} "about:blank" >/dev/null 2>&1 &`,
+          { background: true, timeoutMs: 0 },
+        );
+        if (cdpProc && typeof cdpProc.disconnect === 'function') {
+          cdpProc.disconnect().catch(() => {});
+        }
+        const ready = await waitForCdpReady(desktop, { timeoutMs: 5000 });
+        if (ready) {
+          const out = await runE2BCdpAction(desktop, { action: 'cookies' });
+          if (out?.ok && Array.isArray(out?.storageState?.cookies)) {
+            storageState = out.storageState;
+          }
+        }
+      } catch (err) {
+        console.warn('[browserProvider] storageState export skipped:', String(err?.message || err).slice(0, 100));
+      } finally {
+        await desktop.commands.run('pkill -TERM chrome || true').catch(() => {});
+        if (waitFlushMs > 0) {
+          await new Promise((r) => setTimeout(r, Math.min(1000, waitFlushMs)));
+        }
+        await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
+      }
+    }
+
+    return { ok: true, archiveBuffer, storageState, sandboxId: id, get paused() { return paused; } };
   } catch (err) {
     console.warn('[browserProvider] E2B save archive failed:', String(err?.message || err).slice(0, 140));
     return { ok: false, status: 502, error: 'Could not save browser login snapshot.' };
   } finally {
+    activeE2BDeskHandles.delete(id);
     if (desktop) {
       if (typeof desktop.pause === 'function') {
-        await desktop.pause().catch(() => desktop.kill().catch(() => {}));
+        try {
+          await desktop.pause();
+          paused = true;
+        } catch {
+          await desktop.kill().catch(() => {});
+          paused = false;
+        }
       } else {
         await desktop.kill().catch(() => {});
+        paused = false;
       }
     } else if (api && typeof api.pause === 'function') {
-      await api.pause(id, { apiKey }).catch(() => api.kill?.(id, { apiKey }).catch(() => {}));
+      try {
+        await api.pause(id, { apiKey });
+        paused = true;
+      } catch {
+        await api.kill?.(id, { apiKey }).catch(() => {});
+        paused = false;
+      }
     } else if (api && typeof api.kill === 'function') {
       await api.kill(id, { apiKey }).catch(() => {});
+      paused = false;
     }
   }
+}
+
+/**
+ * Pauses an E2B sandbox (NEVER kills it unless pause is unsupported/fails).
+ */
+export async function pauseE2BSandbox(sessionId, { env = process.env, sandboxApi = null } = {}) {
+  const apiKey = String(env.E2B_API_KEY || '').trim();
+  const id = String(sessionId || '').trim();
+  if (!id || !apiKey) return { ok: false, paused: false };
+  const cached = activeE2BDeskHandles.get(id) || null;
+  activeE2BDeskHandles.delete(id);
+  try {
+    const api = cached ? null : await loadE2BSandbox(sandboxApi);
+    const desktop = cached || await api.connect(id, { apiKey });
+    if (typeof desktop.pause === 'function') {
+      await desktop.pause();
+      return { ok: true, paused: true };
+    }
+    if (api && typeof api.pause === 'function') {
+      await api.pause(id, { apiKey });
+      return { ok: true, paused: true };
+    }
+    await desktop.kill?.().catch(() => {});
+    return { ok: true, paused: false };
+  } catch (err) {
+    console.warn('[browserProvider] E2B pause failed:', String(err?.message || err).slice(0, 120));
+    return { ok: false, paused: false };
+  }
+}
+
+async function resolveE2BDeskHandle(sessionId, { env = process.env, sandboxApi = null } = {}) {
+  const id = String(sessionId || '').trim();
+  if (!id) return null;
+  const cached = activeE2BDeskHandles.get(id);
+  if (cached) return cached;
+  const apiKey = String(env.E2B_API_KEY || '').trim();
+  if (!apiKey) return null;
+  const api = await loadE2BSandbox(sandboxApi);
+  const desktop = await api.connect(id, { apiKey });
+  activeE2BDeskHandles.set(id, desktop);
+  return desktop;
+}
+
+/**
+ * Resumes the user's paused E2B sandbox (or boots a fresh one and unpacks the decrypted
+ * `mimore_profile.tar.gz`), launches Chrome on `--user-data-dir=/home/user/mimore_profile`
+ * with `--password-store=basic --remote-debugging-port=9222`, and exposes the live stream URL.
+ *
+ * Inside the sandbox, CDP lives at `http://127.0.0.1:9222` (so in-sandbox Playwright can call
+ * `chromium.connectOverCDP("http://127.0.0.1:9222")`; from Vercel serverless we drive CDP over
+ * the zero-dependency `/tmp/mimore_cdp.py` helper inside the VM so port 9222 stays private).
+ */
+export async function createE2BDeskSession({
+  pausedSandboxId = '',
+  archiveBuffer = null,
+  startUrl = 'about:blank',
+  timeoutMs = E2B_DEFAULT_TIMEOUT_MS,
+  env = process.env,
+  sandboxApi = null,
+  onNewSandboxId = null,
+} = {}) {
+  const apiKey = String(env.E2B_API_KEY || '').trim();
+  if (!apiKey) {
+    return { ok: false, status: 503, error: 'E2B_API_KEY is not configured.' };
+  }
+  const safeUrl = isSafePublicHttpUrl(startUrl) ? startUrl : 'about:blank';
+  const api = await loadE2BSandbox(sandboxApi);
+
+  let desktop = null;
+  let profileRestored = false;
+  let resumedFromPaused = false;
+
+  // 1. Prefer resuming the user's paused E2B VM directly (instant warm cookies + state).
+  const candidateId = String(pausedSandboxId || '').trim();
+  if (candidateId) {
+    try {
+      desktop = await api.connect(candidateId, { apiKey });
+      if (typeof desktop.setTimeout === 'function') {
+        await desktop.setTimeout(timeoutMs).catch(() => {});
+      }
+      profileRestored = true;
+      resumedFromPaused = true;
+    } catch (resumeErr) {
+      console.warn('[DeskBrowser] paused VM resume failed; recreating:', String(resumeErr?.message || resumeErr).slice(0, 120));
+      desktop = null;
+    }
+  }
+
+  // 2. Fallback: create a fresh E2B VM with public traffic and unpack decrypted profile archive.
+  try {
+    if (!desktop) {
+      desktop = await createE2BSandboxWithFallback(api, {
+        apiKey,
+        resolution: [1280, 800],
+        timeoutMs,
+      });
+      await desktop.commands.run(`mkdir -p ${CHROME_PROFILE_DIR}`);
+      if (archiveBuffer && archiveBuffer.length > 0) {
+        const arrayBuf = archiveBuffer.buffer.slice(
+          archiveBuffer.byteOffset,
+          archiveBuffer.byteOffset + archiveBuffer.byteLength,
+        );
+        await desktop.files.write('/tmp/mimore_profile.tar.gz', arrayBuf);
+        await desktop.commands.run(
+          `tar -xzf /tmp/mimore_profile.tar.gz -C ${CHROME_PROFILE_DIR} 2>/dev/null || true`,
+        );
+        profileRestored = true;
+      }
+    }
+
+    // 3. Stop any previous non-CDP Chrome cleanly, remove lock files, launch Chrome with CDP.
+    await desktop.commands.run('if pgrep -x chrome >/dev/null; then pkill -TERM chrome || true; sleep 1.2; fi').catch(() => {});
+    await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
+
+    const urlArg = shellEscapeSingle(safeUrl);
+    const chromeHandle = await desktop.commands.run(
+      `DISPLAY=:0 nohup google-chrome ${CHROME_COMMON_FLAGS} ` +
+        `--remote-debugging-port=${CHROME_CDP_PORT} ` +
+        `--window-size=1280,800 --window-position=0,0 ${urlArg} >/dev/null 2>&1 &`,
+      { background: true, timeoutMs: 0 },
+    );
+    if (chromeHandle && typeof chromeHandle.disconnect === 'function') {
+      chromeHandle.disconnect().catch(() => {});
+    }
+
+    // Write zero-dependency CDP helper and wait for localhost:9222 inside the sandbox.
+    if (desktop.files?.write) {
+      await desktop.files.write(CHROME_CDP_HELPER_PATH, MIMORE_CDP_PY);
+    }
+    const cdpReady = await waitForCdpReady(desktop, { timeoutMs: 10_000 });
+    if (!cdpReady) {
+      console.warn(`[DeskBrowser] CDP port ${CHROME_CDP_PORT} did not become ready on ${desktop.sandboxId}`);
+    }
+
+    // 4. Start live desktop stream (ignore if already running on a resumed VM).
+    try {
+      await desktop.stream.start({ requireAuth: true });
+    } catch (streamErr) {
+      const msg = String(streamErr?.message || streamErr);
+      if (!/already running/i.test(msg)) {
+        console.warn('[DeskBrowser] stream.start warning:', msg.slice(0, 100));
+      }
+    }
+
+    const authKey = typeof desktop.stream.getAuthKey === 'function' ? desktop.stream.getAuthKey() : '';
+    const appendReconnect = (urlStr) => {
+      if (!urlStr) return '';
+      try {
+        const u = new URL(urlStr);
+        u.searchParams.set('reconnect', 'true');
+        u.searchParams.set('reconnect_delay', '1000');
+        return u.toString();
+      } catch {
+        const sep = urlStr.includes('?') ? '&' : '?';
+        return `${urlStr}${sep}reconnect=true&reconnect_delay=1000`;
+      }
+    };
+
+    const viewOnlyUrl = appendReconnect(desktop.stream.getUrl({
+      ...(authKey ? { authKey } : {}),
+      autoConnect: true,
+      viewOnly: true,
+      resize: 'scale',
+    }));
+    const interactiveUrl = appendReconnect(desktop.stream.getUrl({
+      ...(authKey ? { authKey } : {}),
+      autoConnect: true,
+      viewOnly: false,
+      resize: 'scale',
+    }));
+
+    activeE2BDeskHandles.set(desktop.sandboxId, desktop);
+    if (typeof onNewSandboxId === 'function' && (!resumedFromPaused || desktop.sandboxId !== candidateId)) {
+      await Promise.resolve(onNewSandboxId(desktop.sandboxId)).catch(() => {});
+    }
+
+    console.log(`[DeskBrowser] provider=e2b profileRestored=${profileRestored} sandboxId=${desktop.sandboxId}`);
+
+    return {
+      ok: true,
+      provider: 'e2b',
+      profile_restored: profileRestored,
+      resumed_from_paused: resumedFromPaused,
+      cdp_endpoint: `http://127.0.0.1:${CHROME_CDP_PORT}`,
+      session_id: desktop.sandboxId,
+      live_url: interactiveUrl,
+      view_only_url: viewOnlyUrl,
+      interactive_url: interactiveUrl,
+    };
+  } catch (err) {
+    if (desktop) {
+      if (typeof desktop.pause === 'function') {
+        await desktop.pause().catch(() => desktop.kill?.().catch(() => {}));
+      } else {
+        await desktop.kill?.().catch(() => {});
+      }
+      activeE2BDeskHandles.delete(desktop.sandboxId);
+    }
+    console.warn('[DeskBrowser] E2B desk session failed:', String(err?.message || err).slice(0, 140));
+    return { ok: false, status: 502, error: 'Could not resume saved browser session.' };
+  }
+}
+
+export async function sendE2BCommands(sessionId, commands = [], { env = process.env, sandboxApi = null } = {}) {
+  try {
+    const desktop = await resolveE2BDeskHandle(sessionId, { env, sandboxApi });
+    if (!desktop) return { ok: false, status: 404, results: [], error: 'E2B session not found' };
+    const results = [];
+    for (const cmd of commands || []) {
+      const name = String(cmd?.command || '').toLowerCase();
+      if (name === 'navigate' && cmd.url) {
+        results.push(await runE2BCdpAction(desktop, { action: 'navigate', url: String(cmd.url) }));
+      } else if (name === 'scroll') {
+        results.push(await runE2BCdpAction(desktop, { action: 'scroll', amount: Number(cmd.amount || 500) }));
+      } else if (name === 'evaluate' && cmd.script) {
+        results.push(await runE2BCdpAction(desktop, { action: 'evaluate', script: String(cmd.script) }));
+      } else if (name === 'click') {
+        results.push(await runE2BCdpAction(desktop, { action: 'click', x: cmd.x || 0, y: cmd.y || 0 }));
+      } else if (name === 'type' && cmd.text) {
+        results.push(await runE2BCdpAction(desktop, { action: 'type', text: String(cmd.text) }));
+      } else if (name === 'press' && cmd.key) {
+        results.push(await runE2BCdpAction(desktop, { action: 'press', key: String(cmd.key) }));
+      } else if (name === 'getcookies') {
+        results.push(await runE2BCdpAction(desktop, { action: 'cookies' }));
+      } else if (name === 'wait') {
+        await new Promise((r) => setTimeout(r, Math.min(5000, Math.max(100, Number(cmd.ms || 800)))));
+        results.push({ ok: true });
+      } else {
+        results.push({ ok: true });
+      }
+    }
+    return { ok: true, results };
+  } catch (err) {
+    return { ok: false, status: 502, results: [], error: String(err?.message || err).slice(0, 100) };
+  }
+}
+
+export async function captureE2BSnapshot(sessionId, { fallbackUrl = '', env = process.env, sandboxApi = null } = {}) {
+  try {
+    const desktop = await resolveE2BDeskHandle(sessionId, { env, sandboxApi });
+    if (!desktop) {
+      return { ok: false, status: 404, url: fallbackUrl, title: '', markdown: '', links: [], snapshotText: '', maxScroll: 0 };
+    }
+    const res = await runE2BCdpAction(desktop, { action: 'snapshot' });
+    const evalObj = res?.result || {};
+    const pageUrl = String(evalObj?.url || fallbackUrl || '').trim();
+    const safeUrl = isSafePublicHttpUrl(pageUrl) ? pageUrl : fallbackUrl;
+    const title = String(evalObj?.title || extractDomainSafe(safeUrl)).trim().slice(0, 120);
+    const rawBody = String(evalObj?.text || '').trim();
+    const markdown = truncateMarkdown(rawBody, 16000);
+    const links = filterRelevantLinks(evalObj?.links || [], safeUrl, 25);
+    const maxScroll = Math.max(0, Number(evalObj?.maxScroll) || 0);
+    const blockCheck = detectBlockedOrLoginPage({ url: safeUrl, title, markdown, httpStatus: 200 });
+    return {
+      ok: !blockCheck.needs_user_browser && markdown.length > 0,
+      needs_user_browser: blockCheck.needs_user_browser,
+      reason: blockCheck.reason || null,
+      url: safeUrl,
+      fallback_url: safeUrl,
+      title,
+      markdown,
+      links,
+      snapshotText: markdown.slice(0, 4000),
+      maxScroll,
+      source: 'e2b',
+    };
+  } catch (err) {
+    return { ok: false, status: 502, error: String(err?.message || err).slice(0, 100), url: fallbackUrl, title: '', markdown: '', links: [], snapshotText: '', maxScroll: 0 };
+  }
+}
+
+export async function captureE2BScreenshot(sessionId, { env = process.env, sandboxApi = null } = {}) {
+  try {
+    const desktop = await resolveE2BDeskHandle(sessionId, { env, sandboxApi });
+    if (!desktop) return '';
+    const cdpShot = await runE2BCdpAction(desktop, { action: 'screenshot' });
+    if (cdpShot?.ok && typeof cdpShot.data === 'string' && cdpShot.data.length > 100) {
+      return cdpShot.data;
+    }
+    if (typeof desktop.screenshot === 'function') {
+      const bytes = await desktop.screenshot();
+      if (bytes && bytes.length > 0) {
+        return Buffer.from(bytes).toString('base64');
+      }
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+export async function highlightAndActE2B(sessionId, act, { env = process.env, sandboxApi = null } = {}) {
+  const target = act?.target || act || {};
+  const label = String(target.label || target.name || target.text || '').trim();
+  const desktop = await resolveE2BDeskHandle(sessionId, { env, sandboxApi });
+  if (!desktop) return { ok: false };
+  if (label) {
+    const safeLabel = JSON.stringify(label.toLowerCase());
+    await runE2BCdpAction(desktop, {
+      action: 'evaluate',
+      script: `(() => {
+        const want = ${safeLabel};
+        const els = [...document.querySelectorAll('a, button, [role="button"], input[type="submit"], [tabindex]')];
+        const hit = els.find(el => ((el.innerText || el.getAttribute('aria-label') || el.value || '').toLowerCase()).includes(want));
+        if (hit) { hit.scrollIntoView({block:'center'}); hit.click(); return true; }
+        return false;
+      })()`,
+    });
+    return { ok: true };
+  }
+  if (Number.isFinite(act?.x) && Number.isFinite(act?.y)) {
+    return runE2BCdpAction(desktop, { action: 'click', x: act.x, y: act.y });
+  }
+  return { ok: false };
 }
 
 export async function typeInE2BSession(

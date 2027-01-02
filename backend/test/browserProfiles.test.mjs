@@ -14,8 +14,10 @@ import {
 } from '../api/v1/_lib/browserProfiles.js';
 import {
   createE2BCleanChromeSession,
+  createE2BDeskSession,
   createSession,
   keepAliveE2BSandbox,
+  pauseE2BSandbox,
   resolveBrowserProvider,
   saveE2BProfileArchive,
   typeInE2BSession,
@@ -25,14 +27,34 @@ import {
   IRREVERSIBLE_ACTION_GUARDRAIL_NOTE,
   PERSISTENT_PROFILE_ACTIVE_NOTE,
   shouldPersistBrowserProfile,
+  shouldUseSavedE2BProfile,
 } from '../api/v1/_lib/deskEngine.js';
 import { createSteelLiveSession } from '../api/v1/_lib/steelBrowser.js';
 
 function createMockSql() {
   const rows = new Map();
+  const vms = new Map();
   const sql = async (strings, ...values) => {
     const q = strings.join(' ').replace(/\s+/g, ' ').trim();
     if (/CREATE TABLE|ALTER TABLE/i.test(q)) return [];
+    if (/FROM public\.user_vms/i.test(q) && /SELECT/i.test(q)) {
+      const r = vms.get(String(values[0]));
+      return r ? [r] : [];
+    }
+    if (/INSERT INTO public\.user_vms/i.test(q)) {
+      const uid = String(values[0]);
+      vms.set(uid, {
+        owner_uid: uid,
+        sandbox_id: String(values[1] || ''),
+        status: String(values[2] || 'paused'),
+        updated_at: new Date().toISOString(),
+      });
+      return [];
+    }
+    if (/DELETE FROM public\.user_vms/i.test(q)) {
+      vms.delete(String(values[0]));
+      return [];
+    }
     if (/SELECT owner_uid/i.test(q)) {
       const uid = String(values[0]);
       const r = rows.get(uid);
@@ -80,6 +102,7 @@ function createMockSql() {
     return [];
   };
   sql._rows = rows;
+  sql._vms = vms;
   return sql;
 }
 
@@ -168,13 +191,23 @@ test('GET -> POST session -> POST save -> POST cancel -> DELETE portable encrypt
       sql,
       verifyUserFn: verifyUserOk,
       verifyClientFn: verifyClientOk,
-      saveArchiveFn: async () => ({ ok: true, archiveBuffer: Buffer.from('tar-gz-cookies') }),
+      saveArchiveFn: async () => ({
+        ok: true,
+        archiveBuffer: Buffer.from('tar-gz-cookies'),
+        storageState: { cookies: [{ name: 'SID', value: 'abc', domain: '.google.com' }], origins: [] },
+        paused: true,
+      }),
     },
   );
   assert.equal(resSave.statusCode, 200);
   assert.equal(resSave.body.connected, true);
   assert.equal(resSave.body.status, 'ready');
+  assert.equal(resSave.body.vm_paused, true);
+  assert.equal(resSave.body.has_storage_state, true);
   assert.ok(sql._rows.get(UID).profile_archive_enc.includes('.'));
+  assert.ok(sql._rows.get(UID).storage_state_enc.includes('.'));
+  assert.equal(sql._vms.get(UID).sandbox_id, 'sbx_clean_001');
+  assert.equal(sql._vms.get(UID).status, 'paused');
 
   // GET confirms ready without ever leaking encrypted payload
   const resReady = mockRes();
@@ -246,6 +279,7 @@ test('GET -> POST session -> POST save -> POST cancel -> DELETE portable encrypt
   assert.equal(resDel.statusCode, 200);
   assert.equal(resDel.body.connected, false);
   assert.equal(sql._rows.has(UID), false);
+  assert.equal(sql._vms.has(UID), false);
 });
 
 test('BrowserProvider resolves steel by default and falls back to E2B on Steel 402/429', async () => {
@@ -374,9 +408,14 @@ test('E2B clean chrome session uses 540x960, 15m auto-pause timeout, non-blockin
   assert.equal(chromeCmd.opts?.background, true);
   assert.ok(chromeCmd.cmd.includes('nohup google-chrome'));
   assert.ok(chromeCmd.cmd.includes('--user-data-dir=/home/user/mimore_profile'));
+  assert.ok(chromeCmd.cmd.includes('--password-store=basic'));
   assert.ok(chromeCmd.cmd.includes('--window-size=540,960'));
   assert.ok(chromeCmd.cmd.includes('>/dev/null 2>&1 &'));
   assert.ok(!ranCommands.some((c) => c.cmd.includes('apt-get')), 'must never run apt-get');
+  assert.ok(
+    ranCommands.some((c) => c.cmd.includes('SingletonLock') && c.cmd.includes('SingletonSocket') && c.cmd.includes('SingletonCookie')),
+    'must clean Chrome lock files before launch',
+  );
 
   const url = new URL(res.live_url);
   assert.equal(url.searchParams.get('reconnect'), 'true');
@@ -396,9 +435,111 @@ test('E2B clean chrome session uses 540x960, 15m auto-pause timeout, non-blockin
   assert.deepEqual(written, [{ text: 'secret-pass', opts: { chunkSize: 50, delayInMs: 15 } }]);
   assert.deepEqual(pressed, ['Return']);
 
-  const saved = await saveE2BProfileArchive('sbx_fast_1', { env, sandboxApi: fakeSandboxApi, waitFlushMs: 0 });
+  const saved = await saveE2BProfileArchive('sbx_fast_1', {
+    env,
+    sandboxApi: fakeSandboxApi,
+    waitFlushMs: 0,
+    extractStorageState: false,
+  });
   assert.equal(saved.ok, true);
   assert.ok(timeouts.includes(300_000), 'save must extend timeout first');
   assert.equal(paused, true, 'save must pause sandbox when supported');
+  assert.equal(saved.paused, true);
   assert.equal(killed, false);
+});
+
+test('shouldUseSavedE2BProfile routes authenticated domains and account tasks to E2B', () => {
+  assert.equal(shouldUseSavedE2BProfile('Best budget phones under 25000'), false);
+  assert.equal(shouldUseSavedE2BProfile('Open mail', 'https://mail.google.com/mail/u/0/#inbox'), true);
+  assert.equal(shouldUseSavedE2BProfile('Check doc', 'https://docs.google.com/document/d/123'), true);
+  assert.equal(shouldUseSavedE2BProfile('Check calendar', 'https://calendar.google.com'), true);
+  assert.equal(shouldUseSavedE2BProfile('Open repo', 'https://github.com/akshitonmars/MIMORE'), true);
+  assert.equal(shouldUseSavedE2BProfile('Read my latest unread Gmail emails'), true);
+  assert.equal(shouldUseSavedE2BProfile('Check my GitHub pull requests'), true);
+});
+
+test('createE2BDeskSession resumes paused VM with --password-store=basic, CDP 9222, lock cleanup, and pauses without killing', async () => {
+  const commands = [];
+  const writtenFiles = [];
+  let connectedId = '';
+  let createdFresh = false;
+  let paused = false;
+  let killed = false;
+
+  const makeFakeDesktop = (id) => ({
+    sandboxId: id,
+    commands: {
+      async run(cmd) {
+        commands.push(cmd);
+        if (cmd.includes('/json/version')) return { stdout: 'READY\n' };
+        return { stdout: '', disconnect: async () => {} };
+      },
+    },
+    files: {
+      async write(path, content) { writtenFiles.push({ path, content }); },
+      async read() { return Buffer.from('tar-bytes'); },
+    },
+    stream: {
+      async start() {},
+      getAuthKey() { return 'desk_auth'; },
+      getUrl(opts) {
+        return `https://vnc.e2b.dev/vnc.html?password=${opts.authKey}&view_only=${opts.viewOnly}`;
+      },
+    },
+    async setTimeout() {},
+    async pause() { paused = true; },
+    async kill() { killed = true; },
+  });
+
+  const fakeSandboxApi = {
+    async connect(id) {
+      connectedId = id;
+      if (id === 'sbx_expired') throw new Error('sandbox not found');
+      return makeFakeDesktop(id);
+    },
+    async create() {
+      createdFresh = true;
+      return makeFakeDesktop('sbx_fresh_99');
+    },
+  };
+
+  // Warm resume path
+  const resumed = await createE2BDeskSession({
+    pausedSandboxId: 'sbx_paused_42',
+    startUrl: 'https://mail.google.com',
+    env,
+    sandboxApi: fakeSandboxApi,
+  });
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.provider, 'e2b');
+  assert.equal(resumed.profile_restored, true);
+  assert.equal(resumed.resumed_from_paused, true);
+  assert.equal(connectedId, 'sbx_paused_42');
+  assert.equal(createdFresh, false);
+  assert.equal(resumed.cdp_endpoint, 'http://127.0.0.1:9222');
+  assert.ok(resumed.live_url.includes('password=desk_auth'));
+  assert.ok(commands.some((c) => c.includes('SingletonLock')));
+  assert.ok(commands.some((c) => c.includes('--password-store=basic') && c.includes('--remote-debugging-port=9222')));
+  assert.ok(writtenFiles.some((f) => f.path === '/tmp/mimore_cdp.py'));
+
+  const pausedRes = await pauseE2BSandbox('sbx_paused_42', { env, sandboxApi: fakeSandboxApi });
+  assert.equal(pausedRes.paused, true);
+  assert.equal(paused, true);
+  assert.equal(killed, false);
+
+  // Expired VM fallback path unpacks decrypted profile archive onto a fresh VM
+  const fallback = await createE2BDeskSession({
+    pausedSandboxId: 'sbx_expired',
+    archiveBuffer: Buffer.from('fake-tar-gz'),
+    startUrl: 'https://docs.google.com',
+    env,
+    sandboxApi: fakeSandboxApi,
+  });
+  assert.equal(fallback.ok, true);
+  assert.equal(createdFresh, true);
+  assert.equal(fallback.session_id, 'sbx_fresh_99');
+  assert.equal(fallback.profile_restored, true);
+  assert.equal(fallback.resumed_from_paused, false);
+  assert.ok(writtenFiles.some((f) => f.path === '/tmp/mimore_profile.tar.gz'));
+  assert.ok(commands.some((c) => c.includes('tar -xzf /tmp/mimore_profile.tar.gz -C /home/user/mimore_profile')));
 });

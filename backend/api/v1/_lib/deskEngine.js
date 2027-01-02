@@ -13,10 +13,20 @@ import { verifyClientAuth } from './auth.js';
 import {
   clearUserBrowserProfile,
   getUserBrowserProfile,
+  getUserVm,
   loadDecryptedProfileData,
   touchUserBrowserProfileLastUsed,
   upsertUserBrowserProfile,
+  upsertUserVm,
 } from './browserProfiles.js';
+import {
+  captureE2BScreenshot,
+  captureE2BSnapshot,
+  createE2BDeskSession,
+  highlightAndActE2B,
+  pauseE2BSandbox,
+  sendE2BCommands,
+} from './browserProvider.js';
 import {
   createApprovalRequest,
   createOrUpdateDeskJob,
@@ -1150,8 +1160,26 @@ export function classifyIrreversibleWebAction(label, url = '') {
   };
 }
 
+const AUTHENTICATED_DOMAINS_RE = /(?:^|\.)(?:mail\.google\.com|gmail\.com|docs\.google\.com|drive\.google\.com|calendar\.google\.com|sheets\.google\.com|slides\.google\.com|keep\.google\.com|accounts\.google\.com|github\.com|notion\.so|linkedin\.com|amazon\.(?:in|com)|flipkart\.com|x\.com|twitter\.com)$/i;
+const AUTHENTICATED_INTENT_RE = /\b(gmail|email|emails|inbox|unread|mail|google\s+(?:docs?|drive|calendar|sheets?|slides?|keep|account)|calendar|github|pull\s+requests?|my\s+(?:account|orders?|emails?|inbox|messages?|calendar|docs?|drive|repos?|prs?|issues?|cart|notifications?|saved)|logged[- ]?in|signed[- ]?in|sign\s+in|log\s+in|check\s+my)\b/i;
+
 export function shouldPersistBrowserProfile(text) {
   return PERSISTENT_PROFILE_INTENT_RE.test(String(text || ''));
+}
+
+export function shouldUseSavedE2BProfile(text, url = '') {
+  const rawUrl = String(url || '').trim();
+  if (rawUrl) {
+    try {
+      const host = new URL(rawUrl).hostname.toLowerCase();
+      if (AUTHENTICATED_DOMAINS_RE.test(host)) return true;
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  const msg = String(text || '');
+  if (AUTHENTICATED_INTENT_RE.test(msg)) return true;
+  return shouldPersistBrowserProfile(msg);
 }
 
 const EXPLICIT_FULL_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/i;
@@ -2730,6 +2758,18 @@ export async function handleDeskChatStream(req, res) {
   let latestStepText = 'Thinking';
   let latestThreadTitle = sanitizeThreadTitle('', lastUserMsg);
 
+  const pauseAndRecordE2BVm = async (sid) => {
+    const resPause = await pauseE2BSandbox(sid).catch(() => ({ ok: false, paused: false }));
+    if (resPause?.paused !== false) {
+      await upsertUserVm(auth.user.id, { sandboxId: sid, status: 'paused' }, { sql }).catch(() => {});
+    }
+    await upsertPersistedSessionState(sid, {
+      ownerUserId: auth.user.id,
+      status: 'released',
+      sql,
+    }).catch(() => {});
+  };
+
   const checkExplicitStop = async () => {
     if (explicitlyStopped) return true;
     const stopped = await isDeskJobStopped(jobId);
@@ -2739,7 +2779,11 @@ export async function handleDeskChatStream(req, res) {
       if (activeSessionId) {
         const sid = activeSessionId;
         activeSessionId = '';
-        releaseLiveSession(sid, { ownerUserId: auth.user.id }).catch(() => {});
+        if (activeSessionProvider === 'e2b') {
+          pauseAndRecordE2BVm(sid).catch(() => {});
+        } else {
+          releaseLiveSession(sid, { ownerUserId: auth.user.id }).catch(() => {});
+        }
       }
       return true;
     }
@@ -2875,15 +2919,32 @@ export async function handleDeskChatStream(req, res) {
   // Universal portable encrypted profile lookup (one isolated profile per owner_uid).
   let savedBrowserProfileId = '';
   let persistProfileForRun = false;
+  let useE2BProfileForRun = false;
+  let pausedUserVmId = '';
+  let decryptedProfileArchive = null;
   let hasPortableProfile = false;
+  const effectiveIntentUrl = seedUrl || extractExplicitUrlFromMessage(lastUserMsg);
   try {
     const profileRow = await getUserBrowserProfile(auth.user.id, { sql });
     if (profileRow?.status === 'ready') {
       savedBrowserProfileId = profileRow.steel_profile_id || '';
       hasPortableProfile = Boolean(profileRow.has_snapshot || profileRow.steel_profile_id);
       persistProfileForRun = shouldPersistBrowserProfile(lastUserMsg);
-      // Warm-decrypt sanity check without crashing if key is missing/rotated.
-      if (profileRow.has_snapshot) {
+      const wantsE2BAuth = shouldUseSavedE2BProfile(lastUserMsg, effectiveIntentUrl);
+      const hasE2BKey = Boolean(String(process.env.E2B_API_KEY || '').trim());
+      if (hasE2BKey && hasPortableProfile && wantsE2BAuth) {
+        const [vmRow, decrypted] = await Promise.all([
+          getUserVm(auth.user.id, { sql }).catch(() => null),
+          profileRow.has_snapshot ? loadDecryptedProfileData(auth.user.id, { sql }).catch(() => null) : Promise.resolve(null),
+        ]);
+        pausedUserVmId = vmRow?.sandbox_id || '';
+        decryptedProfileArchive = decrypted?.archiveBuffer || null;
+        if (pausedUserVmId || decryptedProfileArchive) {
+          useE2BProfileForRun = true;
+          activeSessionProvider = 'e2b';
+        }
+      } else if (profileRow.has_snapshot) {
+        // Warm-decrypt sanity check without crashing if key is missing/rotated.
         await loadDecryptedProfileData(auth.user.id, { sql }).catch(() => null);
       }
     }
@@ -2941,11 +3002,45 @@ export async function handleDeskChatStream(req, res) {
       signal: abortController.signal,
       isAborted: () => explicitlyStopped || abortController.signal.aborted,
       ownerUserId: auth.user.id,
-      browserProfileId: savedBrowserProfileId,
+      browserProfileId: useE2BProfileForRun ? '' : savedBrowserProfileId,
       persistBrowserProfile: persistProfileForRun,
+      ...(useE2BProfileForRun
+        ? {
+            createLiveSession: async () => {
+              const e2bRes = await createE2BDeskSession({
+                pausedSandboxId: pausedUserVmId,
+                archiveBuffer: decryptedProfileArchive,
+                startUrl: effectiveIntentUrl || 'about:blank',
+                onNewSandboxId: async (newSid) => {
+                  pausedUserVmId = newSid;
+                  await upsertUserVm(auth.user.id, { sandboxId: newSid, status: 'running' }, { sql });
+                },
+              });
+              if (e2bRes?.ok && e2bRes.session_id) {
+                activeSessionProvider = 'e2b';
+                await upsertUserVm(auth.user.id, { sandboxId: e2bRes.session_id, status: 'running' }, { sql }).catch(() => {});
+                await upsertPersistedSessionState(e2bRes.session_id, {
+                  ownerUserId: auth.user.id,
+                  status: 'running',
+                  currentUrl: effectiveIntentUrl || '',
+                  sql,
+                }).catch(() => {});
+                await touchUserBrowserProfileLastUsed(auth.user.id, { sql }).catch(() => {});
+              }
+              return e2bRes;
+            },
+            sendCommands: (sid, cmds, opts) => sendE2BCommands(sid, cmds, opts),
+            captureLiveSnapshot: (sid, opts) => captureE2BSnapshot(sid, opts),
+            captureSessionScreenshot: (sid, opts) => captureE2BScreenshot(sid, opts),
+            highlightAndAct: (sid, act, opts) => highlightAndActE2B(sid, act, opts),
+            releaseLiveSessionFn: async (sid) => {
+              await pauseAndRecordE2BVm(sid);
+            },
+          }
+        : {}),
       requestWebActionApproval,
       onBrowserProfileUsed: async (pid) => {
-        if (persistProfileForRun) {
+        if (persistProfileForRun && !useE2BProfileForRun) {
           await upsertUserBrowserProfile(
             auth.user.id,
             { steelProfileId: pid, status: 'ready', touchLastUsed: true },
@@ -2956,13 +3051,19 @@ export async function handleDeskChatStream(req, res) {
         }
       },
       onBrowserProfileExpired: async () => {
-        await clearUserBrowserProfile(auth.user.id, { sql });
+        if (!useE2BProfileForRun) {
+          await clearUserBrowserProfile(auth.user.id, { sql });
+        }
       },
       onLiveSessionCreated: (sid) => {
         activeSessionId = sid;
         if (explicitlyStopped) {
           activeSessionId = '';
-          releaseLiveSession(sid, { ownerUserId: auth.user.id }).catch(() => {});
+          if (activeSessionProvider === 'e2b') {
+            pauseAndRecordE2BVm(sid).catch(() => {});
+          } else {
+            releaseLiveSession(sid, { ownerUserId: auth.user.id }).catch(() => {});
+          }
         }
       },
       onChargeQuota: async (stepsCount = 1) => {
@@ -2994,7 +3095,11 @@ export async function handleDeskChatStream(req, res) {
     if (activeSessionId) {
       const sid = activeSessionId;
       activeSessionId = '';
-      await releaseLiveSession(sid, { ownerUserId: auth.user.id }).catch(() => {});
+      if (activeSessionProvider === 'e2b') {
+        await pauseAndRecordE2BVm(sid).catch(() => {});
+      } else {
+        await releaseLiveSession(sid, { ownerUserId: auth.user.id }).catch(() => {});
+      }
     }
     if (!res.writableEnded) {
       try {

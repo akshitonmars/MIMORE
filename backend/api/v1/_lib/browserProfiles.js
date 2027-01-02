@@ -28,6 +28,7 @@ import { readPersistedSessionState, upsertPersistedSessionState } from './steelB
 
 const DEFAULT_START_URL = 'https://accounts.google.com';
 let browserProfilesTableReady = false;
+let userVmsTableReady = false;
 
 function resolveSql(sqlOverride = null) {
   if (sqlOverride) return sqlOverride;
@@ -260,6 +261,89 @@ export async function touchUserBrowserProfileLastUsed(ownerUid, { sql = null } =
   }
 }
 
+export async function ensureUserVmsTable(sql) {
+  if (!sql || userVmsTableReady) return;
+  try {
+    await sql`
+      CREATE TABLE IF NOT EXISTS public.user_vms (
+        owner_uid uuid PRIMARY KEY,
+        sandbox_id text NOT NULL,
+        status text NOT NULL DEFAULT 'paused' CHECK (status IN ('running', 'paused', 'none')),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )
+    `;
+    userVmsTableReady = true;
+  } catch (err) {
+    console.warn('[browserProfiles] ensure user_vms skipped:', String(err?.message || err).slice(0, 120));
+  }
+}
+
+export async function getUserVm(ownerUid, { sql = null } = {}) {
+  const uid = String(ownerUid || '').trim();
+  const client = resolveSql(sql);
+  if (!uid || !client) return null;
+  try {
+    await ensureUserVmsTable(client);
+    const [row] = await client`
+      SELECT owner_uid::text AS owner_uid, sandbox_id, status, updated_at
+      FROM public.user_vms
+      WHERE owner_uid = ${uid}::uuid
+      LIMIT 1
+    `;
+    if (!row) return null;
+    const cleanId = sanitizeSessionId(row.sandbox_id);
+    if (!cleanId) return null;
+    return {
+      owner_uid: row.owner_uid,
+      sandbox_id: cleanId,
+      status: row.status === 'running' || row.status === 'paused' ? row.status : 'none',
+      updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null,
+    };
+  } catch (err) {
+    console.warn('[browserProfiles] get user_vms failed:', String(err?.message || err).slice(0, 100));
+    return null;
+  }
+}
+
+export async function upsertUserVm(ownerUid, { sandboxId = '', status = 'paused' } = {}, { sql = null } = {}) {
+  const uid = String(ownerUid || '').trim();
+  const cleanId = sanitizeSessionId(sandboxId);
+  const client = resolveSql(sql);
+  if (!uid || !cleanId || !client) return false;
+  const safeStatus = status === 'running' || status === 'paused' ? status : 'none';
+  try {
+    await ensureUserVmsTable(client);
+    await client`
+      INSERT INTO public.user_vms (owner_uid, sandbox_id, status, updated_at)
+      VALUES (${uid}::uuid, ${cleanId}, ${safeStatus}, now())
+      ON CONFLICT (owner_uid) DO UPDATE
+      SET sandbox_id = EXCLUDED.sandbox_id,
+          status = EXCLUDED.status,
+          updated_at = now()
+    `;
+    return true;
+  } catch (err) {
+    console.warn('[browserProfiles] upsert user_vms failed:', String(err?.message || err).slice(0, 100));
+    return false;
+  }
+}
+
+export async function clearUserVm(ownerUid, { sql = null } = {}) {
+  const uid = String(ownerUid || '').trim();
+  const client = resolveSql(sql);
+  if (!uid || !client) return false;
+  try {
+    await ensureUserVmsTable(client);
+    await client`
+      DELETE FROM public.user_vms
+      WHERE owner_uid = ${uid}::uuid
+    `;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function clearUserBrowserProfile(ownerUid, { sql = null } = {}) {
   const uid = String(ownerUid || '').trim();
   const client = resolveSql(sql);
@@ -270,6 +354,7 @@ export async function clearUserBrowserProfile(ownerUid, { sql = null } = {}) {
       DELETE FROM public.user_browser_profiles
       WHERE owner_uid = ${uid}::uuid
     `;
+    await clearUserVm(uid, { sql: client });
     return true;
   } catch (err) {
     console.warn('[browserProfiles] clear failed:', String(err?.message || err).slice(0, 100));
@@ -405,16 +490,25 @@ export async function handleSaveBrowserProfile(
   }
 
   const archiveEnc = encryptProfileBuffer(saved.archiveBuffer, env);
+  const storageStateEnc = saved.storageState
+    ? encryptProfileBuffer(Buffer.from(JSON.stringify(saved.storageState), 'utf8'), env)
+    : null;
   await upsertUserBrowserProfile(
     auth.user.id,
     {
       profileArchiveEnc: archiveEnc,
+      ...(storageStateEnc ? { storageStateEnc } : {}),
       provider: 'e2b',
       status: 'ready',
       touchLastUsed: true,
     },
     { sql },
   );
+  if (saved.paused !== false) {
+    await upsertUserVm(auth.user.id, { sandboxId: sessionId, status: 'paused' }, { sql });
+  } else {
+    await clearUserVm(auth.user.id, { sql });
+  }
   await upsertPersistedSessionState(sessionId, {
     ownerUserId: auth.user.id,
     status: 'released',
@@ -425,6 +519,8 @@ export async function handleSaveBrowserProfile(
     ok: true,
     connected: true,
     status: 'ready',
+    vm_paused: saved.paused !== false,
+    has_storage_state: Boolean(storageStateEnc),
     last_used_at: new Date().toISOString(),
   });
 }
@@ -460,6 +556,10 @@ export async function handleCancelBrowserProfileSession(
   }
 
   await killSandboxFn(sessionId, { env });
+  const existingVm = await getUserVm(auth.user.id, { sql });
+  if (existingVm?.sandbox_id === sessionId) {
+    await clearUserVm(auth.user.id, { sql });
+  }
   await upsertPersistedSessionState(sessionId, {
     ownerUserId: auth.user.id,
     status: 'released',
