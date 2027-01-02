@@ -2821,7 +2821,7 @@ export async function handleDeskChatStream(req, res) {
   if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
   const writeSse = (eventName, payload) => {
-    if (clientDisconnected || res.writableEnded) return;
+    if (clientDisconnected || res.writableEnded || res.destroyed) return;
     try {
       res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
     } catch {
@@ -2829,17 +2829,30 @@ export async function handleDeskChatStream(req, res) {
     }
   };
 
-  // Send periodic SSE heartbeat comments so HTTP/2 proxies (Vercel) and OkHttp
-  // never drop idle streams with `RST_STREAM PROTOCOL_ERROR` while E2B/Chrome works.
+  // Send periodic SSE heartbeat comments so proxies and clients keep the stream alive.
   const sseHeartbeatTimer = setInterval(() => {
-    if (clientDisconnected || res.writableEnded) return;
+    if (clientDisconnected || res.writableEnded || res.destroyed) {
+      clearInterval(sseHeartbeatTimer);
+      return;
+    }
     try {
       res.write(': keepalive\n\n');
     } catch {
       clientDisconnected = true;
+      clearInterval(sseHeartbeatTimer);
     }
   }, 8000);
   if (typeof sseHeartbeatTimer.unref === 'function') sseHeartbeatTimer.unref();
+  if (typeof res.on === 'function') {
+    res.on('error', () => {
+      clientDisconnected = true;
+      clearInterval(sseHeartbeatTimer);
+    });
+    res.on('close', () => {
+      clientDisconnected = true;
+      clearInterval(sseHeartbeatTimer);
+    });
+  }
 
   const emit = (eventName, payload) => {
     writeSse(eventName, payload);
@@ -2962,6 +2975,11 @@ export async function handleDeskChatStream(req, res) {
       useE2BProfileForRun = true;
       activeSessionProvider = 'e2b';
     }
+    console.log(
+      `[DeskBrowser] route_check hasE2BKey=${hasE2BKey} wantsE2BAuth=${wantsE2BAuth} ` +
+        `profileStatus=${profileRow?.status || 'none'} hasSnapshot=${hasSnapshotColumn} ` +
+        `pausedVm=${pausedUserVmId || 'none'} useE2B=${useE2BProfileForRun}`,
+    );
   } catch (err) {
     console.warn('[deskEngine] browser profile lookup skipped:', String(err?.message || err).slice(0, 100));
   }

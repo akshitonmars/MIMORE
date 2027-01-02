@@ -1050,11 +1050,13 @@ export async function sendSteelCommands(
     }
 
     if (!resp.ok) {
-      console.warn(`[steelBrowser] commands HTTP ${resp.status} for ${id}: ${String(data?.message || data?.error || rawText).slice(0, 120)}`);
+      const errVal = data?.message || data?.error || rawText;
+      const errStr = typeof errVal === 'string' ? errVal : JSON.stringify(errVal);
+      console.warn(`[steelBrowser] commands HTTP ${resp.status} for ${id}: ${String(errStr).slice(0, 160)}`);
       return {
         ok: false,
         status: resp.status,
-        error: String(data?.message || data?.error || `HTTP ${resp.status}`).slice(0, 120),
+        error: String(errStr || `HTTP ${resp.status}`).slice(0, 120),
         results: [],
       };
     }

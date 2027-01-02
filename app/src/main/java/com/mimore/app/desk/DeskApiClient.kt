@@ -22,6 +22,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.BufferedReader
@@ -39,6 +40,7 @@ class DeskApiClient @Inject constructor(
     private val client = OkHttpTransport.sharedClient
     private val streamClient by lazy {
         OkHttpTransport.sharedClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
             .readTimeout(260, TimeUnit.SECONDS)
             .callTimeout(300, TimeUnit.SECONDS)
             .build()
