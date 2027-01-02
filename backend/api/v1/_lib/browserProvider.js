@@ -30,14 +30,41 @@ const DEFAULT_START_URL = 'https://accounts.google.com';
 const E2B_DEFAULT_TIMEOUT_MS = 900_000;
 const E2B_SAVE_TIMEOUT_MS = 300_000;
 const CHROME_PROFILE_DIR = '/home/user/mimore_profile';
-const CHROME_ARCHIVE_PATH = '/tmp/profile.tar.gz';
+const CHROME_ARCHIVE_PATH = '/home/user/mimore_profile_export.tar.gz';
+const CHROME_RESTORE_ARCHIVE_PATH = '/home/user/mimore_profile_restore.tar.gz';
 const CHROME_CDP_PORT = 9222;
-const CHROME_CDP_HELPER_PATH = '/tmp/mimore_cdp.py';
+const CHROME_CDP_HELPER_PATH = '/home/user/mimore_cdp.py';
 const CLEAN_CHROME_LOCKS_CMD =
   `rm -f ${CHROME_PROFILE_DIR}/SingletonLock ${CHROME_PROFILE_DIR}/SingletonSocket ${CHROME_PROFILE_DIR}/SingletonCookie`;
 const CHROME_COMMON_FLAGS =
   `--user-data-dir=${CHROME_PROFILE_DIR} --password-store=basic ` +
   `--no-first-run --no-default-browser-check --disable-gpu --disable-dev-shm-usage`;
+const SLIM_TAR_EXCLUDES = [
+  '*/Cache*',
+  '*/Code Cache*',
+  '*/GPUCache*',
+  '*/GrShaderCache*',
+  '*/ShaderCache*',
+  '*/Service Worker*',
+  '*/IndexedDB*',
+  '*/File System*',
+  '*/Extensions*',
+  '*/component_crx_cache*',
+  '*/OptGuideOnDeviceModel*',
+  '*/optimization_guide_model_store*',
+  '*/WasmTtsEngine*',
+  '*/OnDeviceHeadSuggestModel*',
+  '*/Subresource Filter*',
+  '*/Safe Browsing*',
+  '*/BrowserMetrics*',
+  '*/hyphen-data*',
+  '*/Dictionaries*',
+  '*/PepperFlash*',
+  '*/Crashpad*',
+  '*.pma',
+  '*.crx',
+  'Singleton*',
+].map((p) => `--exclude='${p}'`).join(' ');
 
 // In-memory cache of live E2B Desk sandbox handles for low-latency commands on the warm worker.
 const activeE2BDeskHandles = new Map();
@@ -286,6 +313,20 @@ function extractDomainSafe(url) {
   }
 }
 
+async function writeCdpHelperFile(desktop) {
+  // Write via shell base64 as the sandbox user into /home/user to avoid /tmp permission denied errors.
+  const b64 = Buffer.from(MIMORE_CDP_PY, 'utf8').toString('base64');
+  try {
+    await desktop.commands.run(
+      `rm -f ${CHROME_CDP_HELPER_PATH} && printf %s ${shellEscapeSingle(b64)} | base64 -d > ${CHROME_CDP_HELPER_PATH} && chmod 644 ${CHROME_CDP_HELPER_PATH}`,
+    );
+  } catch {
+    if (desktop.files?.write) {
+      await desktop.files.write(CHROME_CDP_HELPER_PATH, MIMORE_CDP_PY);
+    }
+  }
+}
+
 async function runE2BCdpAction(desktop, payload) {
   const b64 = Buffer.from(JSON.stringify(payload || {})).toString('base64');
   const res = await desktop.commands.run(
@@ -391,9 +432,9 @@ export async function createE2BCleanChromeSession({
         archiveBuffer.byteOffset,
         archiveBuffer.byteOffset + archiveBuffer.byteLength,
       );
-      await desktop.files.write('/tmp/mimore_profile.tar.gz', arrayBuf);
+      await desktop.files.write(CHROME_RESTORE_ARCHIVE_PATH, arrayBuf);
       await desktop.commands.run(
-        `tar -xzf /tmp/mimore_profile.tar.gz -C ${CHROME_PROFILE_DIR} 2>/dev/null || true`,
+        `tar -xzf ${CHROME_RESTORE_ARCHIVE_PATH} -C ${CHROME_PROFILE_DIR} 2>/dev/null || true; rm -f ${CHROME_RESTORE_ARCHIVE_PATH}`,
       );
     } else {
       await desktop.commands.run(`mkdir -p ${CHROME_PROFILE_DIR}`);
@@ -521,22 +562,21 @@ export async function saveE2BProfileArchive(
     }
     await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
     await desktop.commands.run(
-      `tar --exclude='*/Cache/*' --exclude='*/Code Cache/*' --exclude='*/GPUCache/*' ` +
-        `--exclude='*/GrShaderCache/*' --exclude='*/ShaderCache/*' --exclude='*/Service Worker/CacheStorage/*' ` +
-        `--exclude='*/Crashpad/*' --exclude='Singleton*' ` +
-        `-czf ${CHROME_ARCHIVE_PATH} -C ${CHROME_PROFILE_DIR} .`,
+      `rm -f ${CHROME_ARCHIVE_PATH} && tar ${SLIM_TAR_EXCLUDES} -czf ${CHROME_ARCHIVE_PATH} -C ${CHROME_PROFILE_DIR} .`,
     );
 
     const bytes = await desktop.files.read(CHROME_ARCHIVE_PATH, { format: 'bytes' });
     const archiveBuffer = Buffer.from(bytes || []);
+    await desktop.commands.run(`rm -f ${CHROME_ARCHIVE_PATH}`).catch(() => {});
     if (archiveBuffer.length === 0) {
       return { ok: false, status: 502, error: 'Captured browser profile archive was empty.' };
     }
+    console.log(`[browserProvider] e2b=${id} archive_bytes=${archiveBuffer.length}`);
 
     // Optional Playwright storageState export AFTER clean sign-in finishes (for Steel fallback).
-    if (extractStorageState && desktop.files?.write) {
+    if (extractStorageState) {
       try {
-        await desktop.files.write(CHROME_CDP_HELPER_PATH, MIMORE_CDP_PY);
+        await writeCdpHelperFile(desktop);
         await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
         const cdpProc = await desktop.commands.run(
           `DISPLAY=:0 nohup google-chrome ${CHROME_COMMON_FLAGS} --headless=new ` +
@@ -651,6 +691,7 @@ async function resolveE2BDeskHandle(sessionId, { env = process.env, sandboxApi =
 export async function createE2BDeskSession({
   pausedSandboxId = '',
   archiveBuffer = null,
+  loadArchiveFallback = null,
   startUrl = 'about:blank',
   timeoutMs = E2B_DEFAULT_TIMEOUT_MS,
   env = process.env,
@@ -693,14 +734,17 @@ export async function createE2BDeskSession({
         timeoutMs,
       });
       await desktop.commands.run(`mkdir -p ${CHROME_PROFILE_DIR}`);
-      if (archiveBuffer && archiveBuffer.length > 0) {
-        const arrayBuf = archiveBuffer.buffer.slice(
-          archiveBuffer.byteOffset,
-          archiveBuffer.byteOffset + archiveBuffer.byteLength,
+      const fallbackBuf = archiveBuffer && archiveBuffer.length > 0
+        ? archiveBuffer
+        : (typeof loadArchiveFallback === 'function' ? await loadArchiveFallback().catch(() => null) : null);
+      if (fallbackBuf && fallbackBuf.length > 0) {
+        const arrayBuf = fallbackBuf.buffer.slice(
+          fallbackBuf.byteOffset,
+          fallbackBuf.byteOffset + fallbackBuf.byteLength,
         );
-        await desktop.files.write('/tmp/mimore_profile.tar.gz', arrayBuf);
+        await desktop.files.write(CHROME_RESTORE_ARCHIVE_PATH, arrayBuf);
         await desktop.commands.run(
-          `tar -xzf /tmp/mimore_profile.tar.gz -C ${CHROME_PROFILE_DIR} 2>/dev/null || true`,
+          `tar -xzf ${CHROME_RESTORE_ARCHIVE_PATH} -C ${CHROME_PROFILE_DIR} 2>/dev/null || true; rm -f ${CHROME_RESTORE_ARCHIVE_PATH}`,
         );
         profileRestored = true;
       }
@@ -721,10 +765,8 @@ export async function createE2BDeskSession({
       chromeHandle.disconnect().catch(() => {});
     }
 
-    // Write zero-dependency CDP helper and wait for localhost:9222 inside the sandbox.
-    if (desktop.files?.write) {
-      await desktop.files.write(CHROME_CDP_HELPER_PATH, MIMORE_CDP_PY);
-    }
+    // Write zero-dependency CDP helper into /home/user (owned by sandbox user) and wait for localhost:9222.
+    await writeCdpHelperFile(desktop);
     const cdpReady = await waitForCdpReady(desktop, { timeoutMs: 10_000 });
     if (!cdpReady) {
       console.warn(`[DeskBrowser] CDP port ${CHROME_CDP_PORT} did not become ready on ${desktop.sandboxId}`);

@@ -1727,6 +1727,7 @@ export async function runDeskChatStreamLoop({
       return created;
     }
     // Silent fallback to static /v1/scrape flow
+    console.warn(`[DeskBrowser] liveSession unavailable error=${String(created?.error || 'unknown').slice(0, 120)}`);
     liveSessionFailed = true;
     return null;
   };
@@ -2917,36 +2918,33 @@ export async function handleDeskChatStream(req, res) {
   writeSse('job', { job_id: jobId, thread_id: threadIdStr, status: 'running' });
 
   // Universal portable encrypted profile lookup (one isolated profile per owner_uid).
+  // Keep this lightweight — NEVER pull multi-MB archive blobs unless resuming a paused VM fails!
   let savedBrowserProfileId = '';
   let persistProfileForRun = false;
   let useE2BProfileForRun = false;
   let pausedUserVmId = '';
-  let decryptedProfileArchive = null;
   let hasPortableProfile = false;
+  let hasSnapshotColumn = false;
   const effectiveIntentUrl = seedUrl || extractExplicitUrlFromMessage(lastUserMsg);
+  const hasE2BKey = Boolean(String(process.env.E2B_API_KEY || '').trim());
+  const wantsE2BAuth = shouldUseSavedE2BProfile(lastUserMsg, effectiveIntentUrl);
   try {
-    const profileRow = await getUserBrowserProfile(auth.user.id, { sql });
+    const [profileRow, vmRow] = await Promise.all([
+      getUserBrowserProfile(auth.user.id, { sql }).catch(() => null),
+      hasE2BKey && wantsE2BAuth ? getUserVm(auth.user.id, { sql }).catch(() => null) : Promise.resolve(null),
+    ]);
+    if (vmRow?.sandbox_id) {
+      pausedUserVmId = vmRow.sandbox_id;
+    }
     if (profileRow?.status === 'ready') {
       savedBrowserProfileId = profileRow.steel_profile_id || '';
-      hasPortableProfile = Boolean(profileRow.has_snapshot || profileRow.steel_profile_id);
+      hasSnapshotColumn = Boolean(profileRow.has_snapshot);
+      hasPortableProfile = Boolean(hasSnapshotColumn || profileRow.steel_profile_id || pausedUserVmId);
       persistProfileForRun = shouldPersistBrowserProfile(lastUserMsg);
-      const wantsE2BAuth = shouldUseSavedE2BProfile(lastUserMsg, effectiveIntentUrl);
-      const hasE2BKey = Boolean(String(process.env.E2B_API_KEY || '').trim());
-      if (hasE2BKey && hasPortableProfile && wantsE2BAuth) {
-        const [vmRow, decrypted] = await Promise.all([
-          getUserVm(auth.user.id, { sql }).catch(() => null),
-          profileRow.has_snapshot ? loadDecryptedProfileData(auth.user.id, { sql }).catch(() => null) : Promise.resolve(null),
-        ]);
-        pausedUserVmId = vmRow?.sandbox_id || '';
-        decryptedProfileArchive = decrypted?.archiveBuffer || null;
-        if (pausedUserVmId || decryptedProfileArchive) {
-          useE2BProfileForRun = true;
-          activeSessionProvider = 'e2b';
-        }
-      } else if (profileRow.has_snapshot) {
-        // Warm-decrypt sanity check without crashing if key is missing/rotated.
-        await loadDecryptedProfileData(auth.user.id, { sql }).catch(() => null);
-      }
+    }
+    if (hasE2BKey && wantsE2BAuth && (pausedUserVmId || (profileRow?.status === 'ready' && hasSnapshotColumn))) {
+      useE2BProfileForRun = true;
+      activeSessionProvider = 'e2b';
     }
   } catch (err) {
     console.warn('[deskEngine] browser profile lookup skipped:', String(err?.message || err).slice(0, 100));
@@ -3009,7 +3007,10 @@ export async function handleDeskChatStream(req, res) {
             createLiveSession: async () => {
               const e2bRes = await createE2BDeskSession({
                 pausedSandboxId: pausedUserVmId,
-                archiveBuffer: decryptedProfileArchive,
+                loadArchiveFallback: async () => {
+                  const decrypted = await loadDecryptedProfileData(auth.user.id, { sql }).catch(() => null);
+                  return decrypted?.archiveBuffer || null;
+                },
                 startUrl: effectiveIntentUrl || 'about:blank',
                 onNewSandboxId: async (newSid) => {
                   pausedUserVmId = newSid;

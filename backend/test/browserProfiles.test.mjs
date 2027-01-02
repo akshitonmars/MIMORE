@@ -520,7 +520,7 @@ test('createE2BDeskSession resumes paused VM with --password-store=basic, CDP 92
   assert.ok(resumed.live_url.includes('password=desk_auth'));
   assert.ok(commands.some((c) => c.includes('SingletonLock')));
   assert.ok(commands.some((c) => c.includes('--password-store=basic') && c.includes('--remote-debugging-port=9222')));
-  assert.ok(writtenFiles.some((f) => f.path === '/tmp/mimore_cdp.py'));
+  assert.ok(commands.some((c) => c.includes('/home/user/mimore_cdp.py')));
 
   const pausedRes = await pauseE2BSandbox('sbx_paused_42', { env, sandboxApi: fakeSandboxApi });
   assert.equal(pausedRes.paused, true);
@@ -540,6 +540,6 @@ test('createE2BDeskSession resumes paused VM with --password-store=basic, CDP 92
   assert.equal(fallback.session_id, 'sbx_fresh_99');
   assert.equal(fallback.profile_restored, true);
   assert.equal(fallback.resumed_from_paused, false);
-  assert.ok(writtenFiles.some((f) => f.path === '/tmp/mimore_profile.tar.gz'));
-  assert.ok(commands.some((c) => c.includes('tar -xzf /tmp/mimore_profile.tar.gz -C /home/user/mimore_profile')));
+  assert.ok(writtenFiles.some((f) => f.path === '/home/user/mimore_profile_restore.tar.gz'));
+  assert.ok(commands.some((c) => c.includes('tar -xzf /home/user/mimore_profile_restore.tar.gz -C /home/user/mimore_profile')));
 });

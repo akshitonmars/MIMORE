@@ -130,7 +130,7 @@ export async function getUserBrowserProfile(ownerUid, { sql = null, includeEncry
       : await client`
           SELECT owner_uid::text AS owner_uid, steel_profile_id, provider, status,
                  account_hint, last_used_at, updated_at,
-                 (storage_state_enc <> '' OR profile_archive_enc <> '' OR profile_archive_path <> '' OR steel_profile_id <> '') AS has_snapshot
+                 (octet_length(storage_state_enc) > 0 OR octet_length(profile_archive_enc) > 0 OR profile_archive_path <> '' OR steel_profile_id <> '') AS has_snapshot
           FROM public.user_browser_profiles
           WHERE owner_uid = ${uid}::uuid
           LIMIT 1
@@ -489,14 +489,21 @@ export async function handleSaveBrowserProfile(
     return res.status(502).json({ ok: false, error: saved?.error || 'Could not save browser login.' });
   }
 
-  const archiveEnc = encryptProfileBuffer(saved.archiveBuffer, env);
+  const MAX_ARCHIVE_ENC_BYTES = 18_000_000;
+  let archiveEnc = encryptProfileBuffer(saved.archiveBuffer, env);
+  let archiveStored = true;
+  if (archiveEnc.length > MAX_ARCHIVE_ENC_BYTES) {
+    console.warn(`[browserProfiles] archive too large for Neon (${archiveEnc.length} bytes); storing storageState + paused VM only`);
+    archiveEnc = null;
+    archiveStored = false;
+  }
   const storageStateEnc = saved.storageState
     ? encryptProfileBuffer(Buffer.from(JSON.stringify(saved.storageState), 'utf8'), env)
     : null;
-  await upsertUserBrowserProfile(
+  const savedProfileRow = await upsertUserBrowserProfile(
     auth.user.id,
     {
-      profileArchiveEnc: archiveEnc,
+      ...(archiveEnc !== null ? { profileArchiveEnc: archiveEnc } : {}),
       ...(storageStateEnc ? { storageStateEnc } : {}),
       provider: 'e2b',
       status: 'ready',
@@ -515,10 +522,15 @@ export async function handleSaveBrowserProfile(
     sql,
   });
 
+  if (!savedProfileRow && saved.paused === false) {
+    return res.status(502).json({ ok: false, error: 'Could not persist browser login profile.' });
+  }
+
   return res.status(200).json({
     ok: true,
     connected: true,
     status: 'ready',
+    archive_stored: archiveStored,
     vm_paused: saved.paused !== false,
     has_storage_state: Boolean(storageStateEnc),
     last_used_at: new Date().toISOString(),
