@@ -608,9 +608,10 @@ export async function saveE2BProfileArchive(
       try {
         await writeCdpHelperFile(desktop);
         await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
+        // Avoid --headless=new side effects: keep DISPLAY=:0 consistent when exporting cookies.
         const cdpProc = await desktop.commands.run(
-          `DISPLAY=:0 nohup google-chrome ${CHROME_COMMON_FLAGS} --headless=new ` +
-            `--remote-debugging-port=${CHROME_CDP_PORT} "about:blank" >/dev/null 2>&1 &`,
+          `DISPLAY=:0 nohup google-chrome ${CHROME_COMMON_FLAGS} ` +
+            `--remote-debugging-port=${CHROME_CDP_PORT} --window-size=1280,800 --window-position=0,0 "about:blank" >/dev/null 2>&1 &`,
           { background: true, timeoutMs: 0 },
         );
         if (cdpProc && typeof cdpProc.disconnect === 'function') {
@@ -621,6 +622,11 @@ export async function saveE2BProfileArchive(
           const out = await runE2BCdpAction(desktop, { action: 'cookies' });
           if (out?.ok && Array.isArray(out?.storageState?.cookies)) {
             storageState = out.storageState;
+            const cNames = new Set(storageState.cookies.map((c) => c?.name).filter(Boolean));
+            const hasGoogleAuth = ['SID', '__Secure-1PSID', 'SAPISID', 'SSID'].some((n) => cNames.has(n));
+            console.log(
+              `[DeskBrowser] save_cookie_check count=${storageState.cookies.length} hasGoogleAuth=${hasGoogleAuth} hasSID=${cNames.has('SID')} has1PSID=${cNames.has('__Secure-1PSID')}`,
+            );
           }
         }
       } catch (err) {
@@ -797,9 +803,22 @@ export async function createE2BDeskSession({
 
     // Write zero-dependency CDP helper into /home/user (owned by sandbox user) and wait for localhost:9222.
     await writeCdpHelperFile(desktop);
+    const dirCheck = await desktop.commands.run(
+      `stat -c '%n:%s' ${CHROME_PROFILE_DIR}/Default/Network/Cookies ${CHROME_PROFILE_DIR}/Default/Cookies ${CHROME_PROFILE_DIR}/Local\\ State 2>/dev/null || true`,
+    ).catch(() => ({ stdout: '' }));
+    console.log(`[DeskBrowser] profile_files=${String(dirCheck?.stdout || '').trim().replace(/\s+/g, ',') || 'none'}`);
     const cdpReady = await waitForCdpReady(desktop, { timeoutMs: 10_000 });
     if (!cdpReady) {
       console.warn(`[DeskBrowser] CDP port ${CHROME_CDP_PORT} did not become ready on ${desktop.sandboxId}`);
+    } else {
+      const ck = await runE2BCdpAction(desktop, { action: 'cookies' }).catch(() => null);
+      if (ck?.ok && Array.isArray(ck?.storageState?.cookies)) {
+        const cNames = new Set(ck.storageState.cookies.map((c) => c?.name).filter(Boolean));
+        const hasGoogleAuth = ['SID', '__Secure-1PSID', 'SAPISID', 'SSID'].some((n) => cNames.has(n));
+        console.log(
+          `[DeskBrowser] desk_cookie_check count=${ck.storageState.cookies.length} hasGoogleAuth=${hasGoogleAuth} hasSID=${cNames.has('SID')} has1PSID=${cNames.has('__Secure-1PSID')}`,
+        );
+      }
     }
 
     // 4. Restart stale x11vnc/websockify on resumed VMs so the reconnected SDK instance
@@ -924,6 +943,7 @@ export async function captureE2BSnapshot(sessionId, { fallbackUrl = '', env = pr
     const safeUrl = isSafePublicHttpUrl(pageUrl) ? pageUrl : fallbackUrl;
     const title = String(evalObj?.title || extractDomainSafe(safeUrl)).trim().slice(0, 120);
     const rawBody = String(evalObj?.text || '').trim();
+    console.log(`[DeskBrowser] snapshot_meta host=${extractDomainSafe(safeUrl) || 'unknown'} textLen=${rawBody.length}`);
     const markdown = truncateMarkdown(rawBody, 16000);
     const links = filterRelevantLinks(evalObj?.links || [], safeUrl, 25);
     const maxScroll = Math.max(0, Number(evalObj?.maxScroll) || 0);

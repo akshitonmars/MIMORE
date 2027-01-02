@@ -2335,7 +2335,9 @@ export async function runDeskChatStreamLoop({
         temperature: 0.2,
         signal,
       });
-      const reply = stripTrailingSourcesSection(String(synthRes?.text || '').trim());
+      const rawReply = String(synthRes?.text || '').trim();
+      const cleanedAuth = extractFollowUpsAndCleanMarkdown(rawReply, { lastUserMsg });
+      const reply = cleanedAuth.markdown;
       if (checkAborted()) return;
       if (reply) {
         const charged = !checkAborted() && Boolean(await onChargeQuota(Math.max(1, stepsSummary.length)));
@@ -2345,7 +2347,7 @@ export async function runDeskChatStreamLoop({
           steps_summary: stepsSummary,
           error: false,
           quota_charged: charged,
-          ...buildDoneMeta(1, []),
+          ...buildDoneMeta(1, cleanedAuth.followUps),
         });
         return;
       }
