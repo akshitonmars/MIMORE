@@ -1721,6 +1721,7 @@ export async function runDeskChatStreamLoop({
       onLiveSessionCreated(created.session_id);
       emit('live_session', {
         session_id: created.session_id,
+        provider: created.provider || 'steel',
         view_only_url: created.view_only_url,
         interactive_url: created.interactive_url,
       });
@@ -2816,7 +2817,6 @@ export async function handleDeskChatStream(req, res) {
   res.statusCode = 200;
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
@@ -2828,6 +2828,18 @@ export async function handleDeskChatStream(req, res) {
       clientDisconnected = true;
     }
   };
+
+  // Send periodic SSE heartbeat comments so HTTP/2 proxies (Vercel) and OkHttp
+  // never drop idle streams with `RST_STREAM PROTOCOL_ERROR` while E2B/Chrome works.
+  const sseHeartbeatTimer = setInterval(() => {
+    if (clientDisconnected || res.writableEnded) return;
+    try {
+      res.write(': keepalive\n\n');
+    } catch {
+      clientDisconnected = true;
+    }
+  }, 8000);
+  if (typeof sseHeartbeatTimer.unref === 'function') sseHeartbeatTimer.unref();
 
   const emit = (eventName, payload) => {
     writeSse(eventName, payload);
@@ -2848,7 +2860,11 @@ export async function handleDeskChatStream(req, res) {
       checkExplicitStop().catch(() => {});
     } else if (eventName === 'live_session' && payload?.session_id) {
       activeSessionId = payload.session_id;
-      activeSessionProvider = payload.provider === 'e2b' ? 'e2b' : 'steel';
+      if (payload.provider === 'e2b') {
+        activeSessionProvider = 'e2b';
+      } else if (activeSessionProvider !== 'e2b') {
+        activeSessionProvider = 'steel';
+      }
       lastLiveUrls = {
         session_id: payload.session_id,
         provider: activeSessionProvider,
@@ -3093,6 +3109,7 @@ export async function handleDeskChatStream(req, res) {
       quota_charged: false,
     });
   } finally {
+    clearInterval(sseHeartbeatTimer);
     if (activeSessionId) {
       const sid = activeSessionId;
       activeSessionId = '';

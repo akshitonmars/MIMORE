@@ -155,8 +155,11 @@ class SimpleWS:
         self.sock.sendall(bytes(header) + masked)
 
     def recv_text(self):
+        chunks = []
+        in_fragment = False
         while True:
             b0, b1 = self._recv_exact(2)
+            fin = bool(b0 & 0x80)
             opcode = b0 & 0x0F
             length = b1 & 0x7F
             if length == 126:
@@ -175,10 +178,19 @@ class SimpleWS:
                 hdr.extend(m)
                 self.sock.sendall(bytes(hdr))
                 continue
+            if opcode == 10:
+                continue
             if opcode == 8:
                 raise RuntimeError('WS closed by peer')
             if opcode == 1:
-                return data.decode('utf-8', errors='replace')
+                chunks = [data]
+                in_fragment = not fin
+                if fin:
+                    return data.decode('utf-8', errors='replace')
+            elif opcode == 0 and in_fragment:
+                chunks.append(data)
+                if fin:
+                    return b''.join(chunks).decode('utf-8', errors='replace')
 
     def call(self, method, params=None):
         self.seq += 1
@@ -336,8 +348,13 @@ async function runE2BCdpAction(desktop, payload) {
   const lines = raw.split('\n').filter(Boolean);
   const last = lines[lines.length - 1] || '{}';
   try {
-    return JSON.parse(last);
+    const parsed = JSON.parse(last);
+    if (payload?.action && payload.action !== 'type') {
+      console.log(`[DeskBrowser] cdp action=${payload.action} ok=${Boolean(parsed?.ok)}${parsed?.error ? ` err=${String(parsed.error).slice(0, 80)}` : ''}`);
+    }
+    return parsed;
   } catch {
+    console.warn(`[DeskBrowser] cdp invalid json action=${payload?.action || 'unknown'}`);
     return { ok: false, error: 'Invalid CDP helper response' };
   }
 }
