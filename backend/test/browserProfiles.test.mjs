@@ -466,36 +466,47 @@ test('createE2BDeskSession resumes paused VM with --password-store=basic, CDP 92
   let paused = false;
   let killed = false;
 
-  const makeFakeDesktop = (id) => ({
-    sandboxId: id,
-    commands: {
-      async run(cmd) {
-        commands.push(cmd);
-        if (cmd.includes('/json/version')) return { stdout: 'READY\n' };
-        return { stdout: '', disconnect: async () => {} };
+  const makeFakeDesktop = (id, { staleStream = false } = {}) => {
+    let streamStarted = false;
+    let streamAttempt = 0;
+    return {
+      sandboxId: id,
+      commands: {
+        async run(cmd) {
+          commands.push(cmd);
+          if (cmd.includes('/json/version')) return { stdout: 'READY\n' };
+          return { stdout: '', disconnect: async () => {} };
+        },
       },
-    },
-    files: {
-      async write(path, content) { writtenFiles.push({ path, content }); },
-      async read() { return Buffer.from('tar-bytes'); },
-    },
-    stream: {
-      async start() {},
-      getAuthKey() { return 'desk_auth'; },
-      getUrl(opts) {
-        return `https://vnc.e2b.dev/vnc.html?password=${opts.authKey}&view_only=${opts.viewOnly}`;
+      files: {
+        async write(path, content) { writtenFiles.push({ path, content }); },
+        async read() { return Buffer.from('tar-bytes'); },
       },
-    },
-    async setTimeout() {},
-    async pause() { paused = true; },
-    async kill() { killed = true; },
-  });
+      stream: {
+        async start() {
+          streamAttempt += 1;
+          if (staleStream && streamAttempt === 1) throw new Error('Stream is already running');
+          streamStarted = true;
+        },
+        getAuthKey() {
+          if (!streamStarted) throw new Error('Unable to retrieve stream auth key, check if requireAuth is enabled');
+          return 'desk_auth';
+        },
+        getUrl(opts) {
+          return `https://vnc.e2b.dev/vnc.html?password=${opts.authKey}&view_only=${opts.viewOnly}`;
+        },
+      },
+      async setTimeout() {},
+      async pause() { paused = true; },
+      async kill() { killed = true; },
+    };
+  };
 
   const fakeSandboxApi = {
     async connect(id) {
       connectedId = id;
       if (id === 'sbx_expired') throw new Error('sandbox not found');
-      return makeFakeDesktop(id);
+      return makeFakeDesktop(id, { staleStream: true });
     },
     async create() {
       createdFresh = true;

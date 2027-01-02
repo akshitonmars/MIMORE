@@ -772,13 +772,20 @@ export async function createE2BDeskSession({
       console.warn(`[DeskBrowser] CDP port ${CHROME_CDP_PORT} did not become ready on ${desktop.sandboxId}`);
     }
 
-    // 4. Start live desktop stream (ignore if already running on a resumed VM).
+    // 4. Restart stale x11vnc/websockify on resumed VMs so the reconnected SDK instance
+    // owns a fresh stream URL + authKey (otherwise getAuthKey()/getUrl() throw in memory).
     try {
+      await desktop.commands.run(
+        'if pgrep -x x11vnc >/dev/null || pgrep -f websockify >/dev/null; then pkill -x x11vnc || true; pkill -f websockify || true; sleep 0.4; fi',
+      ).catch(() => {});
       await desktop.stream.start({ requireAuth: true });
     } catch (streamErr) {
       const msg = String(streamErr?.message || streamErr);
-      if (!/already running/i.test(msg)) {
-        console.warn('[DeskBrowser] stream.start warning:', msg.slice(0, 100));
+      if (/already running/i.test(msg)) {
+        await desktop.commands.run('pkill -9 -x x11vnc || true; pkill -9 -f websockify || true; sleep 0.5').catch(() => {});
+        await desktop.stream.start({ requireAuth: true });
+      } else {
+        throw streamErr;
       }
     }
 
