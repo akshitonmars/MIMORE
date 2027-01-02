@@ -8,10 +8,18 @@ import {
   handleCreateBrowserProfileSession,
   handleDeleteBrowserProfile,
   handleGetBrowserProfile,
+  handleKeepAliveBrowserProfileSession,
   handleSaveBrowserProfile,
   sanitizeProfileId,
 } from '../api/v1/_lib/browserProfiles.js';
-import { createSession, resolveBrowserProvider } from '../api/v1/_lib/browserProvider.js';
+import {
+  createE2BCleanChromeSession,
+  createSession,
+  keepAliveE2BSandbox,
+  resolveBrowserProvider,
+  saveE2BProfileArchive,
+  typeInE2BSession,
+} from '../api/v1/_lib/browserProvider.js';
 import {
   classifyIrreversibleWebAction,
   IRREVERSIBLE_ACTION_GUARDRAIL_NOTE,
@@ -176,6 +184,25 @@ test('GET -> POST session -> POST save -> POST cancel -> DELETE portable encrypt
   assert.equal(resReady.body.profile_archive_enc, undefined);
   assert.equal(resReady.body.storage_state_enc, undefined);
 
+  // Keepalive extends timeout to 15 minutes
+  let keepAliveCalled = null;
+  const resKeepAlive = mockRes();
+  await handleKeepAliveBrowserProfileSession(
+    { method: 'POST', headers: {}, body: { session_id: 'sbx_clean_001' } },
+    resKeepAlive,
+    {
+      env,
+      sql,
+      verifyUserFn: verifyUserOk,
+      verifyClientFn: verifyClientOk,
+      keepAliveFn: async (sid, opts) => { keepAliveCalled = { sid, timeoutMs: opts.timeoutMs }; return { ok: true, timeout_ms: opts.timeoutMs }; },
+    },
+  );
+  assert.equal(resKeepAlive.statusCode, 200);
+  assert.equal(resKeepAlive.body.timeout_ms, 900_000);
+  assert.equal(keepAliveCalled.sid, 'sbx_clean_001');
+  assert.equal(keepAliveCalled.timeoutMs, 900_000);
+
   // Send keyboard input to active E2B session
   let capturedInput = null;
   const resInput = mockRes();
@@ -280,4 +307,98 @@ test('createSteelLiveSession attaches profileId, respects persistProfile, and fa
   assert.equal(bodies[0].profileId, 'prof_stale');
   assert.equal(bodies[0].persistProfile, false);
   assert.equal(bodies[1].profileId, undefined);
+});
+
+test('E2B clean chrome session uses 540x960, 15m auto-pause timeout, non-blocking Chrome, reconnect URL, keepalive, input, and pause-on-save', async () => {
+  let createOpts = null;
+  const ranCommands = [];
+  const timeouts = [];
+  const written = [];
+  const pressed = [];
+  let paused = false;
+  let killed = false;
+
+  const fakeDesktop = {
+    sandboxId: 'sbx_fast_1',
+    commands: {
+      async run(cmd, opts) {
+        ranCommands.push({ cmd, opts });
+        return { stdout: '', disconnect: async () => {} };
+      },
+    },
+    files: {
+      async write() {},
+      async read() { return Buffer.from('tar-bytes'); },
+    },
+    stream: {
+      async start() {},
+      getAuthKey() { return 'tok'; },
+      getUrl(opts) {
+        assert.equal(opts.autoConnect, true);
+        assert.equal(opts.viewOnly, false);
+        assert.equal(opts.resize, 'scale');
+        return 'https://vnc.e2b.dev/vnc.html?autoconnect=true&resize=scale&password=tok';
+      },
+    },
+    async setTimeout(ms) { timeouts.push(ms); },
+    async write(text, opts) { written.push({ text, opts }); },
+    async press(key) { pressed.push(key); },
+    async pause() { paused = true; },
+    async kill() { killed = true; },
+  };
+
+  const fakeSandboxApi = {
+    async create(opts) {
+      createOpts = opts;
+      return fakeDesktop;
+    },
+    async connect() {
+      return fakeDesktop;
+    },
+  };
+
+  const res = await createE2BCleanChromeSession({
+    startUrl: 'https://accounts.google.com',
+    env,
+    sandboxApi: fakeSandboxApi,
+  });
+
+  assert.equal(res.ok, true);
+  assert.deepEqual(createOpts.resolution, [540, 960]);
+  assert.equal(createOpts.timeoutMs, 900_000);
+  assert.deepEqual(createOpts.lifecycle, { onTimeout: 'pause' });
+  assert.deepEqual(createOpts.network, { allowPublicTraffic: true });
+
+  const chromeCmd = ranCommands.find((c) => c.cmd.includes('google-chrome'));
+  assert.ok(chromeCmd, 'expected google-chrome launch command');
+  assert.equal(chromeCmd.opts?.background, true);
+  assert.ok(chromeCmd.cmd.includes('nohup google-chrome'));
+  assert.ok(chromeCmd.cmd.includes('--user-data-dir=/home/user/mimore_profile'));
+  assert.ok(chromeCmd.cmd.includes('--window-size=540,960'));
+  assert.ok(chromeCmd.cmd.includes('>/dev/null 2>&1 &'));
+  assert.ok(!ranCommands.some((c) => c.cmd.includes('apt-get')), 'must never run apt-get');
+
+  const url = new URL(res.live_url);
+  assert.equal(url.searchParams.get('reconnect'), 'true');
+  assert.equal(url.searchParams.get('reconnect_delay'), '1000');
+
+  const ka = await keepAliveE2BSandbox('sbx_fast_1', { env, sandboxApi: fakeSandboxApi });
+  assert.equal(ka.ok, true);
+  assert.equal(timeouts.at(-1), 900_000);
+
+  const inp = await typeInE2BSession('sbx_fast_1', {
+    text: 'secret-pass',
+    key: 'Return',
+    env,
+    sandboxApi: fakeSandboxApi,
+  });
+  assert.equal(inp.ok, true);
+  assert.deepEqual(written, [{ text: 'secret-pass', opts: { chunkSize: 50, delayInMs: 15 } }]);
+  assert.deepEqual(pressed, ['Return']);
+
+  const saved = await saveE2BProfileArchive('sbx_fast_1', { env, sandboxApi: fakeSandboxApi, waitFlushMs: 0 });
+  assert.equal(saved.ok, true);
+  assert.ok(timeouts.includes(300_000), 'save must extend timeout first');
+  assert.equal(paused, true, 'save must pause sandbox when supported');
+  assert.equal(killed, false);
 });

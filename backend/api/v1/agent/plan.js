@@ -5,6 +5,7 @@ import {
   handleCreateBrowserProfileSession,
   handleDeleteBrowserProfile,
   handleGetBrowserProfile,
+  handleKeepAliveBrowserProfileSession,
   handleSaveBrowserProfile,
 } from '../_lib/browserProfiles.js';
 import {
@@ -93,6 +94,9 @@ export default async function handler(req, res) {
   }
   if (route === 'browser-profile-cancel' || url.startsWith('/browser-profile/cancel') || url.startsWith('/v1/browser-profile/cancel')) {
     return handleCancelBrowserProfileSession(req, res);
+  }
+  if (route === 'browser-profile-keepalive' || url.startsWith('/browser-profile/keepalive') || url.startsWith('/v1/browser-profile/keepalive')) {
+    return handleKeepAliveBrowserProfileSession(req, res);
   }
   if (route === 'browser-profile-input' || url.startsWith('/browser-profile/input') || url.startsWith('/v1/browser-profile/input')) {
     return handleBrowserProfileInput(req, res);

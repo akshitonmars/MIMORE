@@ -6,6 +6,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -22,7 +23,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +46,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,7 +64,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -72,9 +80,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mimore.app.muse.BrowserProfileSession
 import com.mimore.app.muse.BrowserProfileStatus
 import com.mimore.app.ui.components.MimoreCloseIcon
@@ -82,16 +94,20 @@ import com.mimore.app.ui.components.springyPressScale
 import com.mimore.app.ui.theme.FigtreeFontFamily
 import com.mimore.app.ui.theme.MimoreTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private val SIGN_IN_DARK_BG = Color(0xFF121210)
+private const val KEEPALIVE_INTERVAL_MS = 90_000L
 
 /**
  * Full-screen frameless interactive browser sheet for E2B Desktop "Clean Chrome" Google Sign-In.
- * - Hardware-accelerated WebView with pinch-to-zoom + smooth panning so desktop login pages
- *   are comfortable to tap and type in above the keyboard.
- * - Calls `POST /browser-profile/save` on Save (`Saving encrypted login…`) and
- *   `POST /browser-profile/cancel` immediately on Cancel / Back / dispose to kill the sandbox.
+ * - Keeps sign-in inside Mimore's WebView (hardware-accelerated by default, with a software-layer
+ *   fallback toggle hidden in the overflow menu alongside an external Chrome fallback).
+ * - Sends a `POST /browser-profile/keepalive` heartbeat every 90s while open.
+ * - Reloads `liveUrl` on `ON_RESUME` after returning from another app (e.g. 2FA SMS/authenticator).
+ * - Always-ready native mobile quick-type bar directly above the bottom Save bar so Gboard,
+ *   clipboard paste, and Android autofill work natively via `POST /browser-profile/input`.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -100,6 +116,7 @@ fun BrowserProfileSignInSheet(
     isAddingSites: Boolean = false,
     onStartSession: suspend (String) -> Result<BrowserProfileSession>,
     onSaveSession: suspend (String) -> Result<BrowserProfileStatus>,
+    onKeepAliveSession: suspend (String) -> Result<Unit> = { Result.success(Unit) },
     onSendInput: suspend (String, String, Boolean, String) -> Result<Unit> = { _, _, _, _ -> Result.success(Unit) },
     onCancelSession: (String) -> Unit,
     onSaved: (BrowserProfileStatus) -> Unit,
@@ -107,6 +124,7 @@ fun BrowserProfileSignInSheet(
 ) {
     val p = MimoreTheme.palette
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val saveInteraction = remember { MutableInteractionSource() }
 
@@ -119,7 +137,10 @@ fun BrowserProfileSignInSheet(
     var isSaving by remember { mutableStateOf(false) }
     var saveCompleted by remember { mutableStateOf(false) }
     var cancelSent by remember { mutableStateOf(false) }
-    var typingExpanded by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var useSoftwareLayer by remember { mutableStateOf(false) }
+    var wasPaused by remember { mutableStateOf(false) }
+
     var typedText by remember { mutableStateOf("") }
     var maskInput by remember { mutableStateOf(false) }
     var isSendingInput by remember { mutableStateOf(false) }
@@ -155,6 +176,39 @@ fun BrowserProfileSignInSheet(
         if (session != null && !pageReady) {
             delay(4500)
             pageReady = true
+        }
+    }
+
+    // Keepalive heartbeat every 90s so the E2B VM never expires while signing in or checking 2FA.
+    LaunchedEffect(session?.sessionId, saveCompleted, cancelSent) {
+        val activeId = session?.sessionId ?: return@LaunchedEffect
+        if (saveCompleted || cancelSent) return@LaunchedEffect
+        while (isActive && !saveCompleted && !cancelSent) {
+            delay(KEEPALIVE_INTERVAL_MS)
+            if (!isActive || saveCompleted || cancelSent) break
+            onKeepAliveSession(activeId)
+        }
+    }
+
+    // Auto-reload liveUrl when returning from another app (e.g. 2FA SMS / authenticator).
+    DisposableEffect(lifecycleOwner, session?.liveUrl) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> wasPaused = true
+                Lifecycle.Event.ON_RESUME -> {
+                    val activeUrl = session?.liveUrl
+                    if (wasPaused && !activeUrl.isNullOrBlank() && !saveCompleted && !isSaving) {
+                        wasPaused = false
+                        streamBannerError = null
+                        webViewRef?.loadUrl(activeUrl)
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -202,7 +256,7 @@ fun BrowserProfileSignInSheet(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-            // Minimal quiet top bar
+            // Minimal quiet top bar (external Chrome & software render fallback tucked into overflow menu)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -221,26 +275,89 @@ fun BrowserProfileSignInSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                val openExternalUrl = session?.liveUrl
-                if (!openExternalUrl.isNullOrBlank()) {
-                    Text(
-                        text = "Open in Chrome",
-                        fontFamily = FigtreeFontFamily,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = p.secondaryText,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(openExternalUrl)),
+
+                val activeSessionForMenu = session
+                if (activeSessionForMenu != null) {
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !isSaving) { menuExpanded = true }
+                                .semantics { contentDescription = "More browser options" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "⋮",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = p.secondaryText,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = p.elevatedSurface,
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Reload view",
+                                        fontFamily = FigtreeFontFamily,
+                                        fontSize = 13.sp,
+                                        color = p.primaryText,
                                     )
-                                }
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    streamBannerError = null
+                                    webViewRef?.loadUrl(activeSessionForMenu.liveUrl)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (useSoftwareLayer) "Use hardware rendering" else "Fix black screen (software)",
+                                        fontFamily = FigtreeFontFamily,
+                                        fontSize = 13.sp,
+                                        color = p.primaryText,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    val next = !useSoftwareLayer
+                                    useSoftwareLayer = next
+                                    webViewRef?.apply {
+                                        setLayerType(
+                                            if (next) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
+                                            null,
+                                        )
+                                        loadUrl(activeSessionForMenu.liveUrl)
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Open in Chrome (fallback)",
+                                        fontFamily = FigtreeFontFamily,
+                                        fontSize = 13.sp,
+                                        color = p.secondaryText,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(activeSessionForMenu.liveUrl)),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
+
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -253,7 +370,7 @@ fun BrowserProfileSignInSheet(
                 }
             }
 
-            // Full-bleed WebView viewport (no Compose clip layer over noVNC <canvas> to avoid black frames)
+            // Full-bleed WebView viewport (no Compose clip layer over noVNC <canvas>)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -266,9 +383,16 @@ fun BrowserProfileSignInSheet(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             WebView(ctx).apply {
-                                // Use WebView's default compositor — forcing LAYER_TYPE_HARDWARE inside Compose
-                                // can render noVNC's rapidly updated 2D <canvas> black on some Android GPUs.
+                                // Explicit MATCH_PARENT so noVNC's 100vh canvas never collapses to 0px.
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
                                 setBackgroundColor(AndroidColor.parseColor("#121210"))
+                                setLayerType(
+                                    if (useSoftwareLayer) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
+                                    null,
+                                )
                                 isFocusable = true
                                 isFocusableInTouchMode = true
                                 isVerticalScrollBarEnabled = false
@@ -280,7 +404,6 @@ fun BrowserProfileSignInSheet(
                                     domStorageEnabled = true
                                     databaseEnabled = true
                                     mediaPlaybackRequiresUserGesture = false
-                                    // Match noVNC's own mobile viewport meta so resize=scale fits 720x1280 cleanly
                                     setSupportZoom(true)
                                     builtInZoomControls = true
                                     displayZoomControls = false
@@ -306,7 +429,6 @@ fun BrowserProfileSignInSheet(
                                         super.onPageFinished(view, url)
                                         Log.d("BrowserSignInWV", "onPageFinished: $url")
                                         pageReady = true
-                                        // Force noVNC to recalculate canvas scale after Compose finishes laying out WebView
                                         val nudgeJs = """
                                             (function(){
                                               try {
@@ -357,6 +479,10 @@ fun BrowserProfileSignInSheet(
                             }
                         },
                         update = { view ->
+                            val targetLayer = if (useSoftwareLayer) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE
+                            if (view.layerType != targetLayer) {
+                                view.setLayerType(targetLayer, null)
+                            }
                             if (view.url.isNullOrBlank()) {
                                 view.loadUrl(activeSession.liveUrl)
                             }
@@ -447,100 +573,102 @@ fun BrowserProfileSignInSheet(
                 }
             }
 
-            // Native Gboard typing bar — sends text/keys directly into Chrome via E2B (zero VNC keyboard bugs!)
+            // Native Mobile Quick-Type Bar — always visible directly above the bottom Save bar
+            // so Gboard, clipboard paste, and Android autofill work natively without fighting noVNC.
             val activeForInput = session
-            if (typingExpanded && activeForInput != null && !isSaving) {
-                fun dispatchTyped(pressEnter: Boolean) {
+            if (activeForInput != null && !isSaving && errorMessage == null) {
+                fun dispatchText(pressReturn: Boolean) {
                     val value = typedText
-                    if (value.isEmpty() && !pressEnter) return
+                    if (value.isEmpty() && !pressReturn) return
                     isSendingInput = true
+                    typedText = ""
                     scope.launch {
-                        onSendInput(activeForInput.sessionId, value, pressEnter, "")
-                        typedText = ""
+                        onSendInput(
+                            activeForInput.sessionId,
+                            value,
+                            pressReturn,
+                            if (pressReturn) "Return" else "",
+                        )
                         isSendingInput = false
                     }
                 }
+
+                fun dispatchKey(keyName: String) {
+                    if (isSendingInput) return
+                    isSendingInput = true
+                    scope.launch {
+                        onSendInput(activeForInput.sessionId, "", false, keyName)
+                        isSendingInput = false
+                    }
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(p.secondaryBackground)
+                        .background(SIGN_IN_DARK_BG)
+                        .border(width = 0.5.dp, color = Color(0xFF262522))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(p.elevatedSurface)
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .background(Color(0xFF1C1B18))
+                            .padding(start = 11.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (typedText.isEmpty()) {
-                            Text(
-                                text = "Type email, password, or code…",
-                                fontFamily = FigtreeFontFamily,
-                                fontSize = 13.5.sp,
-                                color = p.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (typedText.isEmpty()) {
+                                Text(
+                                    text = "Tap a box above, then type here…",
+                                    fontFamily = FigtreeFontFamily,
+                                    fontSize = 12.5.sp,
+                                    color = Color(0xFF7D7972),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = typedText,
+                                onValueChange = { typedText = it },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    fontFamily = FigtreeFontFamily,
+                                    fontSize = 13.5.sp,
+                                    color = Color(0xFFF2EFE9),
+                                ),
+                                cursorBrush = SolidColor(p.accent),
+                                visualTransformation = if (maskInput) PasswordVisualTransformation() else VisualTransformation.None,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { dispatchText(pressReturn = true) }),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        BasicTextField(
-                            value = typedText,
-                            onValueChange = { typedText = it },
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                fontFamily = FigtreeFontFamily,
-                                fontSize = 14.sp,
-                                color = p.primaryText,
-                            ),
-                            cursorBrush = SolidColor(p.accent),
-                            visualTransformation = if (maskInput) PasswordVisualTransformation() else VisualTransformation.None,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { dispatchTyped(pressEnter = true) }),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .clickable { maskInput = !maskInput }
+                                .semantics {
+                                    contentDescription = if (maskInput) "Show typed text" else "Mask typed password"
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            EyeToggleIcon(
+                                masked = maskInput,
+                                tint = if (maskInput) p.accent else Color(0xFF8C8880),
+                                size = 15.dp,
+                            )
+                        }
                     }
-                    Text(
-                        text = if (maskInput) "Show" else "Hide",
-                        fontFamily = FigtreeFontFamily,
-                        fontSize = 11.5.sp,
-                        color = p.mutedText,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { maskInput = !maskInput }
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        text = "⌫",
-                        fontSize = 15.sp,
-                        color = p.secondaryText,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(enabled = !isSendingInput) {
-                                scope.launch {
-                                    onSendInput(activeForInput.sessionId, "", false, "backspace")
-                                }
-                            }
-                            .padding(horizontal = 7.dp, vertical = 5.dp),
-                    )
-                    Text(
-                        text = "↵",
-                        fontSize = 15.sp,
-                        color = p.secondaryText,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(enabled = !isSendingInput) {
-                                scope.launch {
-                                    onSendInput(activeForInput.sessionId, "", false, "enter")
-                                }
-                            }
-                            .padding(horizontal = 6.dp, vertical = 5.dp),
-                    )
+
                     Surface(
                         color = if (!isSendingInput) p.accent else p.surface,
-                        shape = CircleShape,
-                        modifier = Modifier.clickable(enabled = !isSendingInput) { dispatchTyped(pressEnter = false) },
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier.clickable(enabled = !isSendingInput) { dispatchText(pressReturn = false) },
                     ) {
                         Text(
                             text = if (isSendingInput) "…" else "Send",
@@ -548,7 +676,37 @@ fun BrowserProfileSignInSheet(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = p.onAccent,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
+
+                    Surface(
+                        color = Color(0xFF1E1D1A),
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier
+                            .clickable(enabled = !isSendingInput) { dispatchKey("BackSpace") }
+                            .semantics { contentDescription = "Backspace" },
+                    ) {
+                        Text(
+                            text = "⌫",
+                            fontSize = 14.sp,
+                            color = Color(0xFFD8D3C9),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        )
+                    }
+
+                    Surface(
+                        color = Color(0xFF1E1D1A),
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier
+                            .clickable(enabled = !isSendingInput) { dispatchKey("Return") }
+                            .semantics { contentDescription = "Return" },
+                    ) {
+                        Text(
+                            text = "↵",
+                            fontSize = 14.sp,
+                            color = Color(0xFFD8D3C9),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                         )
                     }
                 }
@@ -558,31 +716,17 @@ fun BrowserProfileSignInSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .background(p.background)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val canSave = session != null && !isOpening && !isSaving && errorMessage == null
-                Surface(
-                    color = if (typingExpanded) p.elevatedSurface else p.surface,
-                    shape = CircleShape,
-                    modifier = Modifier.clickable(enabled = canSave) { typingExpanded = !typingExpanded },
-                ) {
-                    Text(
-                        text = if (typingExpanded) "Hide keys" else "Keyboard",
-                        fontFamily = FigtreeFontFamily,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = p.primaryText,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                    )
-                }
 
                 Text(
-                    text = if (isSaving) "Saving encrypted login…" else "Sign in, then Save",
+                    text = if (isSaving) "Saving encrypted login…" else "Sign in, then tap Save",
                     fontFamily = FigtreeFontFamily,
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     lineHeight = 16.sp,
                     color = p.mutedText,
                     maxLines = 1,
@@ -628,6 +772,37 @@ fun BrowserProfileSignInSheet(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun EyeToggleIcon(
+    masked: Boolean,
+    tint: Color,
+    size: Dp,
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val cy = h / 2f
+        val stroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+        val eyePath = Path().apply {
+            moveTo(w * 0.08f, cy)
+            quadraticTo(w * 0.5f, h * 0.14f, w * 0.92f, cy)
+            quadraticTo(w * 0.5f, h * 0.86f, w * 0.08f, cy)
+            close()
+        }
+        drawPath(eyePath, color = tint, style = stroke)
+        drawCircle(color = tint, radius = w * 0.12f, center = Offset(w * 0.5f, cy))
+        if (masked) {
+            drawLine(
+                color = tint,
+                start = Offset(w * 0.16f, h * 0.84f),
+                end = Offset(w * 0.84f, h * 0.16f),
+                strokeWidth = 1.4.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
         }
     }
 }
