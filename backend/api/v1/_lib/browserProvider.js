@@ -36,6 +36,44 @@ const CHROME_CDP_PORT = 9222;
 const CHROME_CDP_HELPER_PATH = '/home/user/mimore_cdp.py';
 const CLEAN_CHROME_LOCKS_CMD =
   `rm -f ${CHROME_PROFILE_DIR}/SingletonLock ${CHROME_PROFILE_DIR}/SingletonSocket ${CHROME_PROFILE_DIR}/SingletonCookie`;
+// Gracefully terminate ONLY the main Chrome browser process(es) (NOT --type=utility/NetworkService subprocesses!)
+// so Chromium properly flushes all in-memory session cookies to SQLite before exiting.
+const GRACEFUL_STOP_CHROME_CMD = [
+  'for p in $(pgrep -x chrome || true); do',
+  '  if [ -r "/proc/$p/cmdline" ] && ! tr "\\0" " " < "/proc/$p/cmdline" | grep -q -- "--type="; then',
+  '    kill -TERM "$p" 2>/dev/null || true;',
+  '  fi;',
+  'done;',
+  'for i in $(seq 1 20); do',
+  '  pgrep -x chrome >/dev/null || break;',
+  '  sleep 0.3;',
+  'done;',
+  'if pgrep -x chrome >/dev/null; then pkill -TERM -x chrome || true; sleep 0.8; fi',
+].join(' ');
+const CHECK_SQLITE_COOKIES_PY = `
+import glob, json, os, sqlite3, sys
+paths = sorted(glob.glob('/home/user/mimore_profile/*/Cookies') + glob.glob('/home/user/mimore_profile/*/Network/Cookies'))
+auth_names = {'SID', '__Secure-1PSID', 'SAPISID', 'SSID', 'HSID', 'APISID', '__Secure-3PSID'}
+total = 0
+auth_hits = set()
+files = []
+for p in paths:
+    size = os.path.getsize(p) if os.path.exists(p) else 0
+    rows = 0
+    try:
+        con = sqlite3.connect(f'file:{p}?mode=ro&immutable=1', uri=True)
+        cur = con.execute("SELECT name, host_key FROM cookies")
+        for name, host in cur.fetchall():
+            rows += 1
+            if name in auth_names and 'google' in str(host):
+                auth_hits.add(name)
+        con.close()
+    except Exception:
+        pass
+    total += rows
+    files.append(f'{p}:{size}:{rows}')
+print(json.dumps({'total': total, 'hasGoogleAuth': len(auth_hits) > 0, 'authNames': sorted(auth_hits), 'files': files}))
+`.trim();
 const CHROME_COMMON_FLAGS =
   `--user-data-dir=${CHROME_PROFILE_DIR} --password-store=basic ` +
   `--no-first-run --no-default-browser-check --disable-gpu --disable-dev-shm-usage`;
@@ -236,10 +274,19 @@ def main():
     payload = json.loads(sys.stdin.read() or '{}')
     action = payload.get('action', '')
     if action == 'cookies':
-        ver = http_json('/json/version')
-        ws = SimpleWS(ver['webSocketDebuggerUrl'], timeout=10.0)
+        # Prefer Network.getAllCookies on a page target (captures HttpOnly + __Secure-* cookies reliably).
         try:
+            target = pick_target()
+            ws = SimpleWS(target['webSocketDebuggerUrl'], timeout=10.0)
+            try:
+                res = ws.call('Network.getAllCookies')
+            except Exception:
+                res = ws.call('Storage.getCookies')
+        except Exception:
+            ver = http_json('/json/version')
+            ws = SimpleWS(ver['webSocketDebuggerUrl'], timeout=10.0)
             res = ws.call('Storage.getCookies')
+        try:
             cookies = []
             for c in res.get('cookies', []):
                 same_site = c.get('sameSite')
@@ -349,6 +396,19 @@ async function writeCdpHelperFile(desktop) {
     if (desktop.files?.write) {
       await desktop.files.write(CHROME_CDP_HELPER_PATH, MIMORE_CDP_PY);
     }
+  }
+}
+
+async function checkSqliteCookiesOnVm(desktop) {
+  try {
+    const b64 = Buffer.from(CHECK_SQLITE_COOKIES_PY, 'utf8').toString('base64');
+    const res = await desktop.commands.run(
+      `printf %s ${shellEscapeSingle(b64)} | base64 -d | python3 -`,
+    );
+    const raw = String(res?.stdout || '').trim().split('\n').filter(Boolean).pop() || '{}';
+    return JSON.parse(raw);
+  } catch {
+    return { total: 0, hasGoogleAuth: false, authNames: [], files: [] };
   }
 }
 
@@ -588,22 +648,32 @@ export async function saveE2BProfileArchive(
     if (typeof desktop.setTimeout === 'function') {
       await desktop.setTimeout(E2B_SAVE_TIMEOUT_MS).catch(() => {});
     }
-    // Gracefully stop Chrome and wait up to 5s for all processes to exit so SQLite flushes Cookies completely.
-    await desktop.commands.run(
-      'pkill -TERM chrome || true; for i in $(seq 1 15); do pgrep -x chrome >/dev/null || break; sleep 0.3; done',
-    );
+    // Gracefully stop ONLY the main Chrome browser PID so NetworkService flushes all cookies to SQLite!
+    const preStopProc = await desktop.commands.run(
+      `ps -eo pid,user,comm | grep -i chrom | head -n 8 || true`,
+    ).catch(() => ({ stdout: '' }));
+    console.log(`[DeskBrowser] pre_stop_procs=${String(preStopProc?.stdout || '').trim().replace(/\s+/g, ',') || 'none'}`);
+    await desktop.commands.run(GRACEFUL_STOP_CHROME_CMD);
     if (waitFlushMs > 0) {
       await new Promise((r) => setTimeout(r, Math.min(800, waitFlushMs)));
     }
     await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
 
-    let cookieCount = 0;
-    // Optional Playwright storageState export + Google auth cookie verification AFTER clean sign-in finishes.
+    // Check SQLite cookie DB directly FIRST (zero Chrome relaunch needed, zero cookie side effects!).
+    const dbCheck = await checkSqliteCookiesOnVm(desktop);
+    console.log(
+      `[DeskBrowser] save_db_check total=${dbCheck.total} hasGoogleAuth=${dbCheck.hasGoogleAuth} ` +
+        `authNames=${(dbCheck.authNames || []).join(',') || 'none'} files=${(dbCheck.files || []).join(',') || 'none'}`,
+    );
+
+    let cookieCount = Number(dbCheck.total || 0);
+    hasGoogleAuth = Boolean(dbCheck.hasGoogleAuth);
+
+    // Optional Playwright storageState export + secondary CDP cookie check AFTER graceful flush.
     if (extractStorageState) {
       try {
         await writeCdpHelperFile(desktop);
         await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
-        // Avoid --headless=new side effects: keep DISPLAY=:0 consistent when exporting cookies.
         const cdpProc = await desktop.commands.run(
           `DISPLAY=:0 nohup google-chrome ${CHROME_COMMON_FLAGS} ` +
             `--remote-debugging-port=${CHROME_CDP_PORT} --window-size=1280,800 --window-position=0,0 "about:blank" >/dev/null 2>&1 &`,
@@ -617,27 +687,27 @@ export async function saveE2BProfileArchive(
           const out = await runE2BCdpAction(desktop, { action: 'cookies' });
           if (out?.ok && Array.isArray(out?.storageState?.cookies)) {
             storageState = out.storageState;
-            cookieCount = storageState.cookies.length;
+            cookieCount = Math.max(cookieCount, storageState.cookies.length);
             const cNames = new Set(storageState.cookies.map((c) => c?.name).filter(Boolean));
-            hasGoogleAuth = ['SID', '__Secure-1PSID', 'SAPISID', 'SSID'].some((n) => cNames.has(n));
+            const cdpGoogleAuth = ['SID', '__Secure-1PSID', 'SAPISID', 'SSID', 'HSID', 'APISID'].some((n) => cNames.has(n));
+            if (cdpGoogleAuth) hasGoogleAuth = true;
             console.log(
-              `[DeskBrowser] save_cookie_check count=${cookieCount} hasGoogleAuth=${hasGoogleAuth} hasSID=${cNames.has('SID')} has1PSID=${cNames.has('__Secure-1PSID')}`,
+              `[DeskBrowser] save_cookie_check count=${storageState.cookies.length} hasGoogleAuth=${cdpGoogleAuth} ` +
+                `names=${[...cNames].slice(0, 12).join(',') || 'none'}`,
             );
           }
         }
       } catch (err) {
         console.warn('[browserProvider] storageState export skipped:', String(err?.message || err).slice(0, 100));
       } finally {
-        await desktop.commands.run(
-          'pkill -TERM chrome || true; for i in $(seq 1 12); do pgrep -x chrome >/dev/null || break; sleep 0.3; done',
-        ).catch(() => {});
+        await desktop.commands.run(GRACEFUL_STOP_CHROME_CMD).catch(() => {});
         await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
       }
     }
 
-    // If cookies were verified via CDP and Google auth cookies are missing, do NOT overwrite saved profile or close the VM.
-    // Re-open clean Chrome on accounts.google.com so the user can finish signing in right away.
-    if (extractStorageState && storageState !== null && !hasGoogleAuth) {
+    // Only reject if BOTH SQLite AND CDP confirm zero Google auth cookies.
+    const verifiedEmpty = (dbCheck.files?.length > 0 && !dbCheck.hasGoogleAuth) || (storageState !== null && !hasGoogleAuth);
+    if (extractStorageState && verifiedEmpty && !hasGoogleAuth) {
       returningNotSignedIn = true;
       await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
       const relaunch = await desktop.commands.run(
@@ -826,8 +896,8 @@ export async function createE2BDeskSession({
       }
     }
 
-    // 3. Stop any previous non-CDP Chrome cleanly, remove lock files, launch Chrome with CDP.
-    await desktop.commands.run('if pgrep -x chrome >/dev/null; then pkill -TERM chrome || true; sleep 1.2; fi').catch(() => {});
+    // 3. Gracefully stop ONLY the main Chrome browser PID (flushes SQLite cookies), clean locks, launch Chrome with CDP.
+    await desktop.commands.run(`if pgrep -x chrome >/dev/null; then ${GRACEFUL_STOP_CHROME_CMD}; fi`).catch(() => {});
     await desktop.commands.run(CLEAN_CHROME_LOCKS_CMD).catch(() => {});
 
     const urlArg = shellEscapeSingle(safeUrl);
