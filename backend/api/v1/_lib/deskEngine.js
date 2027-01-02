@@ -1124,7 +1124,7 @@ export function extractFollowUpsAndCleanMarkdown(rawMarkdown, { checklist = [], 
   return { markdown: text, followUps };
 }
 
-const PASSIVE_REFUSAL_RE = /\b(i haven['’]t fetched|i have not fetched|i haven['’]t searched|i can perform a quick (?:web )?search|if you['’]d like me to (?:search|check|look up|fetch)|just let me know to proceed|would you like me to (?:search|check|browse|fetch)|i don['’]t have live (?:access|browsing|internet)|let me know if you want me to look)\b/i;
+const PASSIVE_REFUSAL_RE = /\b(i haven['’]t fetched|i have not fetched|i haven['’]t searched|i can perform a quick (?:web )?search|if you['’]d like me to (?:search|check|look up|fetch)|just let me know to proceed|would you like me to (?:search|check|browse|fetch)|i don['’]t have live (?:access|browsing|internet)|let me know if you want me to look|i can['’]t access|i cannot access|i can['’]t check|unable to access your)\b/i;
 
 export function isPassiveRefusalText(text) {
   return PASSIVE_REFUSAL_RE.test(String(text || ''));
@@ -1161,7 +1161,7 @@ export function classifyIrreversibleWebAction(label, url = '') {
 }
 
 const AUTHENTICATED_DOMAINS_RE = /(?:^|\.)(?:mail\.google\.com|gmail\.com|docs\.google\.com|drive\.google\.com|calendar\.google\.com|sheets\.google\.com|slides\.google\.com|keep\.google\.com|accounts\.google\.com|github\.com|notion\.so|linkedin\.com|amazon\.(?:in|com)|flipkart\.com|x\.com|twitter\.com)$/i;
-const AUTHENTICATED_INTENT_RE = /\b(gmail|email|emails|inbox|unread|mail|google\s+(?:docs?|drive|calendar|sheets?|slides?|keep|account)|calendar|github|pull\s+requests?|my\s+(?:account|orders?|emails?|inbox|messages?|calendar|docs?|drive|repos?|prs?|issues?|cart|notifications?|saved)|logged[- ]?in|signed[- ]?in|sign\s+in|log\s+in|check\s+my)\b/i;
+const AUTHENTICATED_INTENT_RE = /\b(gmail|e-?mails?|inbox|unread|mails?|messages?|google\s+(?:docs?|drive|calendar|sheets?|slides?|keep|account)|calendar|github|pull\s+requests?|my\s+(?:account|orders?|emails?|inbox|messages?|mails?|calendar|docs?|drive|repos?|prs?|issues?|cart|notifications?|saved)|logged[- ]?in|signed[- ]?in|sign\s+in|log\s+in|check\s+my)\b/i;
 
 export function shouldPersistBrowserProfile(text) {
   return PERSISTENT_PROFILE_INTENT_RE.test(String(text || ''));
@@ -1185,7 +1185,7 @@ export function shouldUseSavedE2BProfile(text, url = '') {
 export function inferAuthenticatedSeedUrl(text) {
   const msg = String(text || '').trim();
   if (!msg) return '';
-  if (/\b(gmail|e-?mails?|inbox|unread|mail)\b/i.test(msg)) {
+  if (/\b(gmail|e-?mails?|inbox|unread|mails?|messages?)\b/i.test(msg)) {
     return 'https://mail.google.com/mail/u/0/#inbox';
   }
   if (/\b(google\s+calendar|calendar)\b/i.test(msg)) {
@@ -2259,11 +2259,20 @@ export async function runDeskChatStreamLoop({
   const wantsLogin = isLoginOrCredentialRequest(lastUserMsg);
   let directAuthenticatedPageRead = false;
 
+  console.log(
+    `[DeskBrowser] loop_start signedIn=${signedInE2BActive} seed=${effectiveSeedUrl ? extractDomain(effectiveSeedUrl) : 'none'} ` +
+      `wantsLogin=${wantsLogin} aborted=${checkAborted()} remainingMs=${remainingMs()}`,
+  );
+
   if (effectiveSeedUrl) {
     if (shouldGenerateTitle) {
       generatedTitle = extractDomain(effectiveSeedUrl);
     }
     const seeded = await inspectWithSteel(effectiveSeedUrl, { forceHandoffOnBlock: true });
+    console.log(
+      `[DeskBrowser] seed_result ok=${Boolean(seeded?.ok)} skipped=${Boolean(seeded?.skipped)} ` +
+        `aborted=${Boolean(seeded?.aborted)} needsBrowser=${Boolean(seeded?.needs_user_browser)} readPages=${readPages.length}`,
+    );
     if (seeded.aborted || seeded.terminated) return;
 
     if (wantsLogin) {
